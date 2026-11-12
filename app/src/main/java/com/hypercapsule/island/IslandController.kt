@@ -1,0 +1,344 @@
+package com.hypercapsule.island
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.hypercapsule.island.sources.MediaSource
+import com.hypercapsule.island.sources.NotificationSource
+import com.hypercapsule.island.sources.SystemEventsSource
+import com.hypercapsule.island.sources.TorchSource
+import com.hypercapsule.shared.ActivityKind
+import com.hypercapsule.shared.Config
+import com.hypercapsule.shared.EventType
+import com.hypercapsule.shared.Ipc
+import com.hypercapsule.xposed.Hooks
+import com.hypercapsule.xposed.StatusBarBridge
+import de.robv.android.xposed.XposedBridge
+import java.util.concurrent.ConcurrentHashMap
+
+/** What the island is showing right now. */
+sealed interface Display {
+    val key: String
+
+    data object Hidden : Display { override val key = "hidden" }
+    data class Event(val event: IslandEvent) : Display { override val key = "event-${event.seq}" }
+    data class Compact(val activity: LiveActivity, val secondary: LiveActivity?) : Display {
+        override val key = "compact-${activity.id}"
+    }
+    data class Expanded(val activity: LiveActivity) : Display { override val key = "expanded-${activity.id}" }
+}
+
+class IslandController(val ctx: Context) {
+    val main = Handler(Looper.getMainLooper())
+
+    var config by mutableStateOf(Config()); private set
+
+    // Geometry (window == screen coordinates; the window sits at 0,0).
+    var cutout by mutableStateOf<Rect?>(null)
+    var screenWidth by mutableIntStateOf(0)
+    var statusBarVisible by mutableStateOf(true)
+
+    // System state.
+    private var shadeOpen by mutableStateOf(false)
+    private var keyguard by mutableStateOf(false)
+    private var dozing by mutableStateOf(false)
+    private var bouncer by mutableStateOf(false)
+    private var screenOn by mutableStateOf(true)
+
+    // Content.
+    private val activities = mutableStateMapOf<String, LiveActivity>()
+    var event by mutableStateOf<IslandEvent?>(null); private set
+    private val eventQueue = ArrayDeque<IslandEvent>()
+    var expanded by mutableStateOf(false); private set
+    private var pinnedId by mutableStateOf<String?>(null)
+
+    /** Notification keys currently shown by the island (read from the chips hook). */
+    private val shownKeys = ConcurrentHashMap.newKeySet<String>()
+
+    val notifications = NotificationSource(this)
+    private val media = MediaSource(this)
+    private val torch = TorchSource(this)
+    private val events = SystemEventsSource(this)
+    internal val windowRef = IslandWindow(ctx, this)
+
+    private val eventTimeout = Runnable { advanceEvent() }
+    private val autoCollapse = Runnable { collapse() }
+
+    fun start() {
+        loadConfig()
+        registerReceivers()
+        windowRef.attach()
+        notifications.start()
+        media.start()
+        torch.start()
+        events.start()
+        Hooks.status["island"] = "running"
+    }
+
+    // ---------------------------------------------------------------- state
+
+    val systemAllows: Boolean
+        get() {
+            val c = config
+            return c.enabled && screenOn && !shadeOpen && !dozing && !bouncer &&
+                (!keyguard || c.showOnLockscreen) && cutout != null
+        }
+
+    fun ordered(): List<LiveActivity> {
+        val c = config
+        val prio = c.priority
+        return activities.values
+            .filter { it.kind in c.activities }
+            .sortedWith(compareBy<LiveActivity>(
+                { if (it.id == pinnedId) 0 else 1 },
+                { if (it.incoming) 0 else 1 },
+                { prio.indexOf(it.kind).let { i -> if (i < 0) 99 else i } },
+            ))
+    }
+
+    fun liveById(id: String): LiveActivity? = activities[id]
+
+    val display: Display
+        get() {
+            if (!systemAllows) return Display.Hidden
+            val list = ordered()
+            val primary = list.firstOrNull()
+            if (expanded && primary != null) return Display.Expanded(primary)
+            event?.let { return Display.Event(it) }
+            // Like Hyper Island, the compact island follows the status bar (hidden in full-screen apps).
+            if (primary != null && statusBarVisible) return Display.Compact(primary, list.getOrNull(1))
+            return Display.Hidden
+        }
+
+    fun handlesNotification(key: String) = key in shownKeys
+
+    // ---------------------------------------------------------------- activities
+
+    fun upsert(a: LiveActivity, notificationKey: String? = null) {
+        val wasIncoming = activities[a.id]?.incoming == true
+        activities[a.id] = a
+        if (notificationKey != null) {
+            if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey
+        }
+        if (a.incoming && !wasIncoming && config.expandIncomingCalls && a.kind in config.activities) {
+            pinnedId = a.id
+            expand(autoCollapse = false)
+        }
+        if (!a.incoming && wasIncoming && expanded) scheduleAutoCollapse()
+    }
+
+    fun remove(id: String, notificationKey: String? = null) {
+        activities.remove(id)
+        notificationKey?.let { shownKeys -= it }
+        if (pinnedId == id) pinnedId = null
+        if (expanded && ordered().isEmpty()) collapse()
+    }
+
+    /** Tracks media notification keys so the stock media chip is hidden too. */
+    fun markShown(key: String, shown: Boolean) {
+        if (shown) shownKeys += key else shownKeys -= key
+    }
+
+    // ---------------------------------------------------------------- events
+
+    fun postEvent(e: IslandEvent) {
+        val c = config
+        if (!c.enabled || e.type !in c.events || !systemAllows) return
+        // Newer state of the same thing replaces anything still waiting.
+        eventQueue.removeAll { it.type.group == e.type.group }
+        if (event?.type?.group == e.type.group) {
+            event = e
+            main.removeCallbacks(eventTimeout)
+            main.postDelayed(eventTimeout, c.eventDurationMs)
+            return
+        }
+        eventQueue.addLast(e)
+        if (event == null && !expanded) advanceEvent()
+    }
+
+    private fun advanceEvent() {
+        main.removeCallbacks(eventTimeout)
+        event = eventQueue.removeFirstOrNull()
+        if (event != null) main.postDelayed(eventTimeout, config.eventDurationMs)
+    }
+
+    fun onChargingStarted(level: Int): Boolean {
+        val c = config
+        if (!c.enabled || EventType.CHARGING_STARTED !in c.events) return false
+        main.post { postEvent(SystemEventsSource.charging(level)) }
+        return c.replaceChargingAnimation
+    }
+
+    // ---------------------------------------------------------------- gestures
+
+    fun onTap() {
+        when {
+            expanded -> collapse()
+            event != null -> { haptic(); advanceEvent() }
+            ordered().isNotEmpty() -> expand()
+        }
+    }
+
+    fun onLongPress() {
+        val showingEvent = !expanded && event != null
+        val target = if (showingEvent) event?.open else ordered().firstOrNull()?.open
+        haptic(long = true)
+        collapse()
+        if (showingEvent) advanceEvent()
+        target?.invoke()
+    }
+
+    fun onSwipe(up: Boolean) {
+        if (up) {
+            if (expanded) collapse() else if (event != null) advanceEvent()
+        } else if (!expanded && ordered().isNotEmpty()) {
+            expand()
+        }
+    }
+
+    fun onSecondaryTap() {
+        val second = ordered().getOrNull(1) ?: return
+        haptic()
+        pinnedId = second.id
+    }
+
+    /** Any touch inside the expanded card keeps it open a little longer. */
+    fun onInteraction() {
+        if (expanded) scheduleAutoCollapse()
+    }
+
+    fun runAction(action: IslandAction) {
+        haptic()
+        action.run()
+        scheduleAutoCollapse()
+    }
+
+    private fun expand(autoCollapse: Boolean = true) {
+        if (!systemAllows) return
+        haptic()
+        main.removeCallbacks(eventTimeout)
+        event?.let { eventQueue.addFirst(it) }
+        event = null
+        expanded = true
+        if (autoCollapse) scheduleAutoCollapse() else main.removeCallbacks(this.autoCollapse)
+    }
+
+    fun collapse() {
+        main.removeCallbacks(autoCollapse)
+        if (!expanded) return
+        expanded = false
+        if (event == null) main.postDelayed({ if (event == null && !expanded) advanceEvent() }, 350)
+    }
+
+    private fun scheduleAutoCollapse() {
+        main.removeCallbacks(autoCollapse)
+        val primary = ordered().firstOrNull()
+        if (primary?.incoming == true) return // stay open while ringing
+        main.postDelayed(autoCollapse, config.autoCollapseMs)
+    }
+
+    fun haptic(long: Boolean = false) {
+        if (!config.haptics) return
+        windowRef.view?.performHapticFeedback(
+            if (long) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK
+        )
+    }
+
+    // ---------------------------------------------------------------- system
+
+    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
+        this.shadeOpen = shadeOpen
+        this.keyguard = keyguard
+        this.dozing = dozing
+        this.bouncer = bouncer
+        if (!systemAllows) {
+            collapse()
+            eventQueue.clear()
+            if (event != null) advanceEvent()
+        }
+        refreshFootprint()
+    }
+
+    private var lastFootprint = 0
+
+    /** The UI reports how wide the status bar gap around the camera should be. */
+    fun reportFootprint(px: Int) {
+        lastFootprint = px
+        refreshFootprint()
+    }
+
+    private fun refreshFootprint() {
+        val want = if (config.reflowStatusBar && systemAllows) lastFootprint else 0
+        StatusBarBridge.request(want)
+    }
+
+    private fun loadConfig() {
+        Thread {
+            val json = runCatching {
+                ctx.contentResolver.query(Ipc.CONFIG_URI, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.onFailure { XposedBridge.log("HyperCapsule: config read failed: $it") }.getOrNull()
+            val cfg = Config.fromJson(json)
+            main.post { applyConfig(cfg) }
+        }.start()
+    }
+
+    private fun applyConfig(c: Config) {
+        config = c
+        // Re-evaluate which notification keys we own under the new settings.
+        notifications.refreshAll()
+        if (!systemAllows) collapse()
+        refreshFootprint()
+    }
+
+    private fun registerReceivers() {
+        val filter = IntentFilter().apply {
+            addAction(Ipc.ACTION_CONFIG_CHANGED)
+            addAction(Ipc.ACTION_PREVIEW)
+            addAction(Intent.ACTION_USER_UNLOCKED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        ctx.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
+                    Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
+                    Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
+                    Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
+                }
+            }
+        }, filter, Context.RECEIVER_EXPORTED)
+    }
+
+    private fun preview(what: String) {
+        when {
+            what == "charging" -> postEvent(SystemEventsSource.charging(73))
+            what.startsWith("event:") -> runCatching { EventType.valueOf(what.removePrefix("event:")) }
+                .getOrNull()?.let { postEvent(SystemEventsSource.sample(ctx, it)) }
+            what == "activity" -> {
+                val id = "preview-activity"
+                upsert(SystemEventsSource.sampleActivity(this, id))
+                main.postDelayed({ remove(id) }, 15_000)
+            }
+            what == "clear" -> {
+                remove("preview-activity")
+                eventQueue.clear()
+                advanceEvent()
+            }
+        }
+    }
+
+    fun log(msg: String) = XposedBridge.log("HyperCapsule: $msg")
+}

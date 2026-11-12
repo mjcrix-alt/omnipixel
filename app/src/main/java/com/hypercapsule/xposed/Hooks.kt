@@ -1,0 +1,138 @@
+package com.hypercapsule.xposed
+
+import android.app.Application
+import android.service.notification.StatusBarNotification
+import android.view.View
+import com.hypercapsule.island.Island
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+
+/**
+ * All SystemUI-specific hooks live here. Every hook is installed independently and
+ * every callback is wrapped so a failure can never throw into SystemUI.
+ *
+ * Targets were mapped against Pixel 10 Pro, Android 17, build DP11.261002.005.
+ * See docs/HOOKS.md for what each hook does and how to re-target after an update.
+ */
+object Hooks {
+    /** hook name -> "ok" or an error message; reported to the settings app. */
+    val status = linkedMapOf<String, String>()
+
+    private const val PHONE_STATUS_BAR_VIEW = "com.android.systemui.statusbar.phone.PhoneStatusBarView"
+    private const val ANIMATION_SCHEDULER = "com.android.systemui.statusbar.events.SystemStatusAnimationSchedulerImpl"
+    private const val STATUS_EVENT = "com.android.systemui.statusbar.events.StatusEvent"
+    private const val CHIPS_COMPOSABLE = "com.android.systemui.statusbar.chips.ui.compose.OngoingActivityChipsKt"
+    private const val CHIPS_MODEL = "com.android.systemui.statusbar.chips.ui.model.MultipleOngoingActivityChipsModel"
+    private const val SHADE_WINDOW_CONTROLLER = "com.android.systemui.shade.NotificationShadeWindowControllerImpl"
+    private const val SHADE_WINDOW_STATE = "com.android.systemui.shade.NotificationShadeWindowState"
+    private const val NOTIFICATION_LISTENER = "com.android.systemui.statusbar.NotificationListener"
+    private const val APPLICATION = "com.android.systemui.application.impl.SystemUIApplicationImpl"
+
+    @Volatile var chargingHookActive = false
+        private set
+
+    fun install(cl: ClassLoader, safe: Boolean, guard: SafeMode) {
+        hook("startup") {
+            XposedHelpers.findAndHookMethod(APPLICATION, cl, "onCreate", after {
+                Island.start(it.thisObject as Application, safe, guard)
+            })
+        }
+        if (safe) return
+
+        hook("statusBarLayout") {
+            XposedHelpers.findAndHookMethod(PHONE_STATUS_BAR_VIEW, cl, "onAttachedToWindow", after {
+                StatusBarBridge.register(it.thisObject as View)
+            })
+            XposedHelpers.findAndHookMethod(PHONE_STATUS_BAR_VIEW, cl, "updateCutoutLocation", after {
+                StatusBarBridge.onSystemLayout(it.thisObject as View)
+            })
+        }
+
+        hook("chargingAnimation") {
+            val statusEvent = XposedHelpers.findClass(STATUS_EVENT, cl)
+            XposedHelpers.findAndHookMethod(ANIMATION_SCHEDULER, cl, "onStatusEvent", statusEvent, before { p ->
+                val ev = p.args[0] ?: return@before
+                if (ev.javaClass.simpleName != "BatteryEvent") return@before
+                val level = runCatching { XposedHelpers.getIntField(ev, "batteryLevel") }.getOrDefault(-1)
+                if (Island.onChargingStarted(level)) p.result = null // swallow the stock animation
+            })
+            chargingHookActive = true
+        }
+
+        hook("stockChips") {
+            val modelCls = XposedHelpers.findClass(CHIPS_MODEL, cl)
+            val ctor = modelCls.getConstructor(List::class.java, List::class.java, List::class.java)
+            val n = XposedBridge.hookAllMethods(XposedHelpers.findClass(CHIPS_COMPOSABLE, cl), "OngoingActivityChips", before { p ->
+                val model = p.args.firstOrNull() ?: return@before
+                if (!modelCls.isInstance(model)) return@before
+                p.args[0] = filterChips(model, ctor) ?: return@before
+            }).size
+            check(n > 0) { "OngoingActivityChips not found" }
+        }
+
+        hook("shadeState") {
+            XposedHelpers.findAndHookMethod(SHADE_WINDOW_CONTROLLER, cl, "apply",
+                XposedHelpers.findClass(SHADE_WINDOW_STATE, cl), after { p ->
+                    val s = p.args[0] ?: return@after
+                    fun b(name: String) = runCatching { XposedHelpers.getBooleanField(s, name) }.getOrDefault(false)
+                    Island.onShadeState(
+                        shadeOpen = b("shadeOrQsExpanded") || b("qsExpanded") || (b("panelVisible") && !b("keyguardShowing")),
+                        keyguard = b("keyguardShowing") && !b("keyguardOccluded"),
+                        dozing = b("dozing"),
+                        bouncer = b("bouncerShowing"),
+                    )
+                })
+        }
+
+        hook("notifications") {
+            val cls = XposedHelpers.findClass(NOTIFICATION_LISTENER, cl)
+            XposedBridge.hookAllConstructors(cls, after { Island.notificationListener = it.thisObject })
+            val posted = XposedBridge.hookAllMethods(cls, "onNotificationPosted", after { p ->
+                (p.args.firstOrNull() as? StatusBarNotification)?.let(Island::onNotificationPosted)
+            }).size
+            val removed = XposedBridge.hookAllMethods(cls, "onNotificationRemoved", after { p ->
+                (p.args.firstOrNull() as? StatusBarNotification)?.let(Island::onNotificationRemoved)
+            }).size
+            check(posted > 0 && removed > 0) { "listener methods not found" }
+        }
+    }
+
+    /** Drop stock chips the island is already showing; keep everything else (screen record, cast…). */
+    private fun filterChips(model: Any, ctor: java.lang.reflect.Constructor<*>): Any? {
+        if (!Island.shouldHideStockChips()) return null
+        fun filter(name: String): List<Any?>? {
+            val list = XposedHelpers.getObjectField(model, name) as? List<*> ?: return null
+            return list.filter { chip ->
+                if (chip == null || !chip.javaClass.name.endsWith("\$Active")) return@filter true
+                val key = runCatching { XposedHelpers.getObjectField(chip, "notificationKey") as? String }.getOrNull()
+                key == null || !Island.handlesNotification(key)
+            }
+        }
+        val active = filter("active") ?: return null
+        val overflow = filter("overflow") ?: return null
+        val inactive = XposedHelpers.getObjectField(model, "inactive") as? List<*> ?: return null
+        return ctor.newInstance(active, overflow, inactive)
+    }
+
+    private inline fun hook(name: String, block: () -> Unit) {
+        status[name] = try {
+            block(); "ok"
+        } catch (t: Throwable) {
+            XposedBridge.log("HyperCapsule: hook '$name' failed: $t")
+            "failed: ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    private fun before(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            try { fn(param) } catch (t: Throwable) { XposedBridge.log("HyperCapsule: $t") }
+        }
+    }
+
+    private fun after(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            try { fn(param) } catch (t: Throwable) { XposedBridge.log("HyperCapsule: $t") }
+        }
+    }
+}

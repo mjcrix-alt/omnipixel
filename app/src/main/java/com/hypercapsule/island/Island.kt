@@ -1,0 +1,83 @@
+package com.hypercapsule.island
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.service.notification.StatusBarNotification
+import com.hypercapsule.shared.Ipc
+import com.hypercapsule.xposed.Hooks
+import com.hypercapsule.xposed.SafeMode
+import de.robv.android.xposed.XposedBridge
+
+/** Static entry points called from the hooks. Everything is forwarded to the main thread. */
+object Island {
+    @Volatile var notificationListener: Any? = null
+    @Volatile private var controller: IslandController? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var safeMode = false
+
+    fun start(app: Application, safe: Boolean, guard: SafeMode) {
+        safeMode = safe
+        registerControlReceiver(app, guard)
+        main.postDelayed({ guard.markStable() }, SafeMode.STABLE_MS)
+        if (safe) return
+        // Let SystemUI finish bringing up the status bar before adding our window.
+        main.postDelayed({
+            try {
+                controller = IslandController(app).also { it.start() }
+            } catch (t: Throwable) {
+                Hooks.status["island"] = "failed: $t"
+                XposedBridge.log("HyperCapsule: island start failed: $t")
+            }
+        }, 2500)
+    }
+
+    /** @return true if the stock charging animation should be swallowed. */
+    fun onChargingStarted(level: Int): Boolean =
+        runCatching { controller?.onChargingStarted(level) ?: false }.getOrDefault(false)
+
+    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) =
+        post { it.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
+
+    fun onNotificationPosted(sbn: StatusBarNotification) = post { it.notifications.onPosted(sbn) }
+    fun onNotificationRemoved(sbn: StatusBarNotification) = post { it.notifications.onRemoved(sbn) }
+
+    fun handlesNotification(key: String): Boolean = controller?.handlesNotification(key) ?: false
+    fun shouldHideStockChips(): Boolean = controller?.config?.let { it.enabled && it.hideStockChips } ?: false
+
+    private fun post(fn: (IslandController) -> Unit) {
+        main.post {
+            val c = controller ?: return@post
+            try { fn(c) } catch (t: Throwable) { XposedBridge.log("HyperCapsule: $t") }
+        }
+    }
+
+    private fun registerControlReceiver(app: Application, guard: SafeMode) {
+        val filter = IntentFilter().apply {
+            addAction(Ipc.ACTION_PING)
+            addAction(Ipc.ACTION_REARM)
+        }
+        app.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Ipc.ACTION_REARM -> guard.rearm()
+                    Ipc.ACTION_PING -> {
+                        val report = buildString {
+                            appendLine("Build: ${Build.ID} (${Build.VERSION.RELEASE})")
+                            Hooks.status.forEach { (k, v) -> appendLine("$k: $v") }
+                            if (controller != null) appendLine("island: running")
+                        }
+                        context.sendBroadcast(Intent(Ipc.ACTION_STATUS).setPackage(Ipc.MODULE_PKG)
+                            .putExtra(Ipc.EXTRA_STATUS, report.trim())
+                            .putExtra(Ipc.EXTRA_SAFE_MODE, safeMode))
+                    }
+                }
+            }
+        }, filter, Context.RECEIVER_EXPORTED)
+    }
+}

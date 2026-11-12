@@ -1,0 +1,141 @@
+package com.hypercapsule.shared
+
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Contract between the settings app (module process) and the hooks running in SystemUI. */
+object Ipc {
+    const val MODULE_PKG = "com.hypercapsule"
+    const val SYSTEMUI_PKG = "com.android.systemui"
+    const val AUTHORITY = "com.hypercapsule.config"
+    val CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/config")
+
+    /** App -> SystemUI: settings changed, re-read the provider. */
+    const val ACTION_CONFIG_CHANGED = "com.hypercapsule.CONFIG_CHANGED"
+    /** App -> SystemUI: please report hook status. */
+    const val ACTION_PING = "com.hypercapsule.PING"
+    /** SystemUI -> App: hook status report. */
+    const val ACTION_STATUS = "com.hypercapsule.STATUS"
+    /** App -> SystemUI: leave safe mode on next SystemUI start. */
+    const val ACTION_REARM = "com.hypercapsule.REARM"
+    /** App -> SystemUI: show a preview (calibration / testing). */
+    const val ACTION_PREVIEW = "com.hypercapsule.PREVIEW"
+
+    const val EXTRA_STATUS = "status"
+    const val EXTRA_SAFE_MODE = "safe_mode"
+    const val EXTRA_PREVIEW = "preview"
+}
+
+/** Brief pop-ups (Mini Capsule events in MT Capsule terms). */
+enum class EventType(val label: String, val group: String) {
+    WIFI_CONNECTED("Wi-Fi connected", "Wi-Fi"),
+    WIFI_DISCONNECTED("Wi-Fi disconnected", "Wi-Fi"),
+    HOTSPOT_ON("Hotspot enabled", "Hotspot"),
+    HOTSPOT_OFF("Hotspot disabled", "Hotspot"),
+    VPN_ON("VPN enabled", "VPN"),
+    VPN_OFF("VPN disabled", "VPN"),
+    HEADPHONES_CONNECTED("Headphones connected", "Headphones"),
+    HEADPHONES_DISCONNECTED("Headphones disconnected", "Headphones"),
+    BT_ON("Bluetooth enabled", "Bluetooth"),
+    BT_OFF("Bluetooth disabled", "Bluetooth"),
+    AIRPLANE_ON("Airplane mode on", "Airplane mode"),
+    AIRPLANE_OFF("Airplane mode off", "Airplane mode"),
+    SOUND_MODE("Sound mode", "Sound"),
+    ADAPTIVE_BRIGHTNESS("Adaptive brightness", "Display"),
+    DARK_THEME("Dark theme", "Display"),
+    ROTATE_ON("Auto-rotate enabled", "Display rotation"),
+    ROTATE_OFF("Auto-rotate disabled", "Display rotation"),
+    USB_ATTACHED("USB device connected", "USB device"),
+    USB_DETACHED("USB device disconnected", "USB device"),
+    CHARGING_STARTED("Charging started", "Battery"),
+}
+
+/** Persistent island content (Dynamic cards in MT Capsule terms). */
+enum class ActivityKind(val label: String, val description: String) {
+    CALL("Calls", "Incoming and ongoing phone or messenger calls"),
+    TIMER("Timer & stopwatch", "Clock timers and stopwatches"),
+    LIVE_UPDATE("Live Updates & progress", "Maps, Play Store, Telegram and other progress"),
+    MEDIA("Media player", "While media is playing"),
+    FLASHLIGHT("Flashlight", "While the flashlight is on"),
+}
+
+data class Config(
+    val enabled: Boolean = true,
+    val events: Set<EventType> = EventType.entries.toSet(),
+    val activities: Set<ActivityKind> = ActivityKind.entries.toSet(),
+    val priority: List<ActivityKind> = listOf(
+        ActivityKind.CALL, ActivityKind.TIMER, ActivityKind.LIVE_UPDATE,
+        ActivityKind.MEDIA, ActivityKind.FLASHLIGHT,
+    ),
+    /** Swallow the stock status-bar battery chip animation when charging starts. */
+    val replaceChargingAnimation: Boolean = true,
+    /** Hide stock status-bar chips for things the island is already showing. */
+    val hideStockChips: Boolean = true,
+    /** Push the clock and status icons aside to make room for the island. */
+    val reflowStatusBar: Boolean = true,
+    val showOnLockscreen: Boolean = true,
+    /** Auto-expand the island for incoming calls (Hyper Island behaviour). */
+    val expandIncomingCalls: Boolean = true,
+    val eventDurationMs: Long = 2500,
+    val autoCollapseMs: Long = 6000,
+    val haptics: Boolean = true,
+    // Calibration around the punch-hole (dp).
+    val offsetXDp: Float = 0f,
+    val offsetYDp: Float = 0f,
+    val holePadHDp: Float = 6f,
+    val holePadVDp: Float = 5f,
+) {
+    fun toJson(): String = JSONObject().apply {
+        put("enabled", enabled)
+        put("events", JSONArray(events.map { it.name }))
+        put("activities", JSONArray(activities.map { it.name }))
+        put("priority", JSONArray(priority.map { it.name }))
+        put("replaceChargingAnimation", replaceChargingAnimation)
+        put("hideStockChips", hideStockChips)
+        put("reflowStatusBar", reflowStatusBar)
+        put("showOnLockscreen", showOnLockscreen)
+        put("expandIncomingCalls", expandIncomingCalls)
+        put("eventDurationMs", eventDurationMs)
+        put("autoCollapseMs", autoCollapseMs)
+        put("haptics", haptics)
+        put("offsetXDp", offsetXDp.toDouble())
+        put("offsetYDp", offsetYDp.toDouble())
+        put("holePadHDp", holePadHDp.toDouble())
+        put("holePadVDp", holePadVDp.toDouble())
+    }.toString()
+
+    companion object {
+        fun fromJson(s: String?): Config {
+            if (s.isNullOrBlank()) return Config()
+            return runCatching {
+                val o = JSONObject(s)
+                val d = Config()
+                fun <E : Enum<E>> names(key: String, values: Array<E>, def: Collection<E>): List<E> {
+                    val arr = o.optJSONArray(key) ?: return def.toList()
+                    return (0 until arr.length()).mapNotNull { i -> values.firstOrNull { it.name == arr.optString(i) } }
+                }
+                val prio = names("priority", ActivityKind.entries.toTypedArray(), d.priority)
+                Config(
+                    enabled = o.optBoolean("enabled", d.enabled),
+                    events = names("events", EventType.entries.toTypedArray(), d.events).toSet(),
+                    activities = names("activities", ActivityKind.entries.toTypedArray(), d.activities).toSet(),
+                    // Keep any kinds added in newer versions at the end of the user's order.
+                    priority = prio + ActivityKind.entries.filter { it !in prio },
+                    replaceChargingAnimation = o.optBoolean("replaceChargingAnimation", d.replaceChargingAnimation),
+                    hideStockChips = o.optBoolean("hideStockChips", d.hideStockChips),
+                    reflowStatusBar = o.optBoolean("reflowStatusBar", d.reflowStatusBar),
+                    showOnLockscreen = o.optBoolean("showOnLockscreen", d.showOnLockscreen),
+                    expandIncomingCalls = o.optBoolean("expandIncomingCalls", d.expandIncomingCalls),
+                    eventDurationMs = o.optLong("eventDurationMs", d.eventDurationMs),
+                    autoCollapseMs = o.optLong("autoCollapseMs", d.autoCollapseMs),
+                    haptics = o.optBoolean("haptics", d.haptics),
+                    offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
+                    offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
+                    holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),
+                    holePadVDp = o.optDouble("holePadVDp", d.holePadVDp.toDouble()).toFloat(),
+                )
+            }.getOrElse { Config() }
+        }
+    }
+}

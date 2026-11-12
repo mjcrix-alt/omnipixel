@@ -1,0 +1,44 @@
+# SystemUI hooks
+
+Mapped against **Pixel 10 Pro · Android 17 · build DP11.261002.005** (SystemUIGoogle.apk,
+single DEX v041 container, class names not obfuscated).
+
+Only these five areas depend on SystemUI internals. Everything else (calls, timers,
+Live Updates, media, flashlight, Wi-Fi, Bluetooth, etc.) uses public Android APIs or
+SystemUI's notification listener, so it should survive monthly updates.
+
+Each hook is installed independently in `Hooks.kt`. A failed hook is reported in the
+app's status card (e.g. `stockChips: failed: NoSuchMethodError …`) and the rest keep
+working.
+
+| Hook | Target | Purpose | If it breaks |
+|---|---|---|---|
+| `startup` | `com.android.systemui.application.impl.SystemUIApplicationImpl#onCreate` | Starts the island | Nothing works — fix first |
+| `statusBarLayout` | `com.android.systemui.statusbar.phone.PhoneStatusBarView#onAttachedToWindow`, `#updateCutoutLocation`; field `mCutoutSpace` | Widens the cutout spacer so the clock and icons slide aside | Island draws over the clock/icons |
+| `chargingAnimation` | `com.android.systemui.statusbar.events.SystemStatusAnimationSchedulerImpl#onStatusEvent(StatusEvent)`; event class `BatteryEvent`, field `batteryLevel` | Swallows the stock plug-in battery chip animation, shows the island instead | Both animations play |
+| `stockChips` | `com.android.systemui.statusbar.chips.ui.compose.OngoingActivityChipsKt#OngoingActivityChips(MultipleOngoingActivityChipsModel, …)`; model ctor `(List active, List overflow, List inactive)`; chip class `OngoingActivityChipModel$Active`, field `notificationKey` | Hides stock call / Live Update / media chips the island already shows (screen-record, cast, share stay) | Duplicate chip beside the island |
+| `shadeState` | `com.android.systemui.shade.NotificationShadeWindowControllerImpl#apply(NotificationShadeWindowState)`; boolean fields `shadeOrQsExpanded`, `qsExpanded`, `panelVisible`, `keyguardShowing`, `keyguardOccluded`, `dozing`, `bouncerShowing` | Hides the island when the shade is open, on AOD, or on the bouncer | Island stays visible over the shade |
+| `notifications` | `com.android.systemui.statusbar.NotificationListener` ctor, `#onNotificationPosted`, `#onNotificationRemoved` | Source for calls, timers, Live Updates | No calls/timers/Live Updates |
+
+The island itself is a separate window (`TYPE_NAVIGATION_BAR_PANEL`, 2024) added from
+SystemUI's process. Its touchable area is restricted with the hidden
+`ViewTreeObserver.OnComputeInternalInsetsListener` (reported as `touchRegion` in the status card).
+
+## Re-targeting after an update
+
+```sh
+adb shell pm path com.android.systemui
+adb pull /system_ext/priv-app/SystemUIGoogle/SystemUIGoogle.apk
+# jadx needs checksum verification off for DEX v041 containers:
+jadx -Pdex-input.verify-checksum=no --no-res -d out SystemUIGoogle.apk
+```
+
+Then search `out/sources` for the class/method names in the table above and update
+`Hooks.kt` where they moved.
+
+## Safety
+
+`SafeMode` counts SystemUI starts in SystemUI's device-protected data dir and resets the
+count after 30 s of uptime. Three quick starts in a row (a crash loop) and the module only
+installs the startup hook plus a small receiver; the app shows **Safe mode** with a
+**Re-arm & restart SystemUI** button. Disabling the module in LSPosed and rebooting always works too.

@@ -1,0 +1,53 @@
+package com.hypercapsule.xposed
+
+import com.hypercapsule.shared.Ipc
+import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.io.File
+
+class HookEntry : IXposedHookLoadPackage {
+    override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
+        if (lp.packageName != Ipc.SYSTEMUI_PKG) return
+        // SystemUI has helper processes (e.g. :screenshot); only the main one draws the status bar.
+        if (lp.processName != Ipc.SYSTEMUI_PKG) return
+
+        val dir = lp.appInfo?.deviceProtectedDataDir ?: lp.appInfo?.dataDir
+        val guard = SafeMode(File(dir ?: "/data/user_de/0/${Ipc.SYSTEMUI_PKG}", "hypercapsule_guard"))
+        val safe = guard.enterAndCheck()
+        if (safe) XposedBridge.log("HyperCapsule: SystemUI crash loop detected, starting in safe mode")
+        Hooks.install(lp.classLoader, safe, guard)
+    }
+}
+
+/**
+ * Crash-loop guard. Each SystemUI start increments a counter; it is reset after
+ * [STABLE_MS] of uptime. Three quick starts in a row (i.e. SystemUI keeps crashing)
+ * puts the module into safe mode, where only a tiny receiver is installed so the
+ * settings app can re-arm it.
+ */
+class SafeMode(private val file: File) {
+    var active = false
+        private set
+
+    fun enterAndCheck(): Boolean {
+        val count = runCatching { file.readText().trim().toInt() }.getOrDefault(0)
+        active = count >= MAX_QUICK_STARTS
+        if (!active) runCatching { file.writeText((count + 1).toString()) }
+        return active
+    }
+
+    /** Called once SystemUI has been up for [STABLE_MS]. */
+    fun markStable() {
+        if (!active) runCatching { file.writeText("0") }
+    }
+
+    fun rearm() {
+        runCatching { file.writeText("0") }
+    }
+
+    companion object {
+        const val MAX_QUICK_STARTS = 3
+        const val STABLE_MS = 30_000L
+    }
+}

@@ -1,0 +1,173 @@
+package com.hypercapsule.island
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Region
+import android.view.Gravity
+import android.view.View
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import android.view.WindowManager
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.hypercapsule.shared.Ipc
+import com.hypercapsule.xposed.Hooks
+import java.lang.reflect.Proxy
+import kotlin.math.roundToInt
+
+/**
+ * A full-width, transparent window across the top of the screen, owned by SystemUI.
+ * Only the island's own bounds are touchable (via the same internal-insets mechanism
+ * SystemUI uses for its own overlays), so the rest of the strip passes touches through.
+ */
+class IslandWindow(private val ctx: Context, private val controller: IslandController) {
+    var view: ComposeView? = null
+        private set
+    private val wm = ctx.getSystemService(WindowManager::class.java)
+    private val owner = IslandOwner()
+    private val touchRect = Rect()
+    private var regionSupported = false
+
+    fun attach() {
+        val moduleCtx = moduleContext(ctx)
+        val v = ComposeView(moduleCtx).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent { IslandRoot(controller) }
+            setOnApplyWindowInsetsListener { _, insets -> onInsets(insets); insets }
+        }
+        view = v
+
+        val density = ctx.resources.displayMetrics.density
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            (WINDOW_HEIGHT_DP * density).roundToInt(),
+            TYPE_NAVIGATION_BAR_PANEL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+            title = "HyperCapsule"
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            setTrustedOverlay()
+        }
+
+        regionSupported = installTouchRegion(v)
+        if (!regionSupported) {
+            // Without a touchable region the window would eat every touch in the strip.
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            Hooks.status["touchRegion"] = "unavailable (island is display-only)"
+        } else {
+            Hooks.status["touchRegion"] = "ok"
+        }
+
+        owner.resume()
+        wm.addView(v, lp)
+        screenWidthFromWm()
+    }
+
+    private fun onInsets(insets: WindowInsets) {
+        val cut = insets.displayCutout?.boundingRectTop
+        controller.cutout = cut?.takeIf { !it.isEmpty }?.let { Rect(it) }
+        controller.statusBarVisible = insets.isVisible(WindowInsets.Type.statusBars())
+        screenWidthFromWm()
+    }
+
+    private fun screenWidthFromWm() {
+        controller.screenWidth = wm.currentWindowMetrics.bounds.width()
+    }
+
+    /** Called by the UI with the island's bounds in window coordinates. */
+    fun setTouchBounds(r: Rect?) {
+        val next = r ?: Rect()
+        if (next == touchRect) return
+        touchRect.set(next)
+        // Ask the view root to recompute internal insets (and so the touchable region).
+        view?.requestLayout()
+    }
+
+    @Suppress("PrivateApi")
+    private fun installTouchRegion(v: View): Boolean = runCatching {
+        val iface = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
+        val infoCls = Class.forName("android.view.ViewTreeObserver\$InternalInsetsInfo")
+        val setTouchable = infoCls.getMethod("setTouchableInsets", Int::class.javaPrimitiveType)
+        val regionField = infoCls.getField("touchableRegion")
+        val touchableRegionMode = infoCls.getField("TOUCHABLE_INSETS_REGION").getInt(null)
+        val listener = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { proxy, method, args ->
+            when (method.name) {
+                "onComputeInternalInsets" -> {
+                    val info = args!![0]
+                    setTouchable.invoke(info, touchableRegionMode)
+                    (regionField.get(info) as Region).set(touchRect)
+                    null
+                }
+                "equals" -> proxy === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "HyperCapsuleInsets"
+                else -> null
+            }
+        }
+        ViewTreeObserver::class.java.getMethod("addOnComputeInternalInsetsListener", iface)
+            .invoke(v.viewTreeObserver, listener)
+        true
+    }.getOrElse {
+        controller.log("touch region unavailable: $it")
+        false
+    }
+
+    private fun WindowManager.LayoutParams.setTrustedOverlay() {
+        // Hidden API; SystemUI windows may be trusted overlays so touches aren't obscured-flagged.
+        runCatching { javaClass.getMethod("setTrustedOverlay").invoke(this) }
+    }
+
+    /**
+     * Compose (bundled in this module) looks up its own string/id resources through the
+     * view's context. Hand it a context whose Resources are the module's, while everything
+     * else (window manager, display, theme) still comes from SystemUI.
+     */
+    private fun moduleContext(base: Context): Context {
+        val res = runCatching {
+            base.createPackageContext(Ipc.MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY).resources
+        }.getOrNull() ?: return base
+        return object : ContextWrapper(base) {
+            override fun getResources(): Resources = res
+        }
+    }
+
+    private class IslandOwner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this)
+        private val saved = SavedStateRegistryController.create(this)
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+
+        init { saved.performRestore(null) }
+
+        fun resume() {
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+    }
+
+    companion object {
+        /** WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL (hidden): above the status bar. */
+        private const val TYPE_NAVIGATION_BAR_PANEL = 2024
+        /** Tall enough for the expanded card; only the island itself is touchable. */
+        private const val WINDOW_HEIGHT_DP = 320
+    }
+}

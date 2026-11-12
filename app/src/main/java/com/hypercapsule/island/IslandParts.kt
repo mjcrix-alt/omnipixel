@@ -1,0 +1,380 @@
+package com.hypercapsule.island
+
+import android.os.SystemClock
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.hypercapsule.shared.ActivityKind
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+
+// ------------------------------------------------------------------ glyphs
+
+@Composable
+fun GlyphView(g: Glyph, size: Dp) {
+    when (g) {
+        is Glyph.Vector -> Image(
+            painter = rememberVectorPainter(g.icon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(g.tone.color()),
+            modifier = Modifier.size(size),
+        )
+        is Glyph.Picture -> Image(
+            bitmap = remember(g.bitmap) { g.bitmap.asImageBitmap() },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size).clip(if (g.circle) CircleShape else RoundedCornerShape(size * 0.3f)),
+        )
+        is Glyph.Mono -> Image(
+            bitmap = remember(g.bitmap) { g.bitmap.asImageBitmap() },
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(g.argb?.let { Color(it) } ?: Tone.Primary.color()),
+            modifier = Modifier.size(size * 0.86f),
+        )
+    }
+}
+
+@Composable
+fun TrailingView(t: Trailing, h: Dp) {
+    val fontSize = (h.value * 0.42f).sp
+    when (t) {
+        Trailing.None -> Spacer(Modifier.size(1.dp))
+        is Trailing.Text -> BasicText(
+            t.text,
+            style = Expressive.text(fontSize, color = t.tone.color()),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp),
+        )
+        is Trailing.Chrono -> BasicText(
+            chronoText(t.base, t.countDown),
+            style = Expressive.text(fontSize, color = t.tone.color(), tabular = true),
+            maxLines = 1,
+        )
+        is Trailing.Progress -> ProgressRing(t.fraction, h * 0.56f)
+        is Trailing.Equalizer -> Equalizer(t.playing, h * 0.5f)
+        is Trailing.Level -> BasicText(
+            "${t.percent}%",
+            style = Expressive.text(fontSize, weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = Expressive.Positive, tabular = true),
+            maxLines = 1,
+        )
+    }
+}
+
+/** Ticks once a second, aligned to the second boundary. */
+@Composable
+fun chronoText(base: Long, countDown: Boolean): String {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(base, countDown) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1000 - (now % 1000) + 5)
+        }
+    }
+    val ms = if (countDown) base - now + 999 else now - base
+    return formatDuration(abs(ms).coerceAtLeast(0L))
+}
+
+fun formatDuration(ms: Long): String {
+    val total = ms / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+@Composable
+fun ProgressRing(fraction: Float, size: Dp, stroke: Dp = 3.dp) {
+    val track = LocalScheme.current.surfaceContainerHighest
+    val color = Tone.Primary.color()
+    val indeterminate = fraction < 0f
+    val spin = if (indeterminate) {
+        val t = rememberInfiniteTransition(label = "spin")
+        t.animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "a").value
+    } else 0f
+    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), Expressive.spatialSlow(), label = "p")
+    Canvas(Modifier.size(size)) {
+        val sw = stroke.toPx()
+        val d = this.size.minDimension - sw
+        val tl = Offset(sw / 2, sw / 2)
+        drawArc(track, 0f, 360f, false, tl, Size(d, d), style = Stroke(sw))
+        if (indeterminate) drawArc(color, spin - 90f, 90f, false, tl, Size(d, d), style = Stroke(sw, cap = StrokeCap.Round))
+        else drawArc(color, -90f, 360f * animated, false, tl, Size(d, d), style = Stroke(sw, cap = StrokeCap.Round))
+    }
+}
+
+/** Three bouncing bars while playing, resting low when paused. */
+@Composable
+fun Equalizer(playing: Boolean, height: Dp) {
+    val color = Tone.Primary.color()
+    val t = rememberInfiniteTransition(label = "eq")
+    val bars = listOf(520, 380, 610).map { period ->
+        t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(period), RepeatMode.Reverse), label = "b$period")
+    }
+    val rest by animateFloatAsState(if (playing) 1f else 0f, Expressive.effectsSlow(), label = "rest")
+    Canvas(Modifier.size(width = height * 0.9f, height = height)) {
+        val w = size.width / 5
+        bars.forEachIndexed { i, a ->
+            val frac = 0.22f + (a.value - 0.22f) * rest
+            val bh = size.height * frac
+            drawRoundRect(
+                color,
+                topLeft = Offset(i * 2 * w, (size.height - bh) / 2),
+                size = Size(w, bh),
+                cornerRadius = CornerRadius(w / 2, w / 2),
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ expanded card
+
+@Composable
+fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
+    Column(
+        Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (a.kind == ActivityKind.MEDIA && a.media != null) {
+            MediaCard(a, a.media, c)
+        } else {
+            Header(a)
+            a.progress?.let { LinearBar(it) }
+            a.strength?.let { StrengthRow(it, c) }
+            if (a.actions.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    a.actions.take(3).forEach { act ->
+                        ActionButton(act, Modifier.weight(1f)) { c.runAction(act) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(a: LiveActivity) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(LocalScheme.current.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlyphView(a.leading, if (a.leading is Glyph.Picture) 48.dp else 28.dp)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(a.title, style = Expressive.text(17.sp, color = Tone.OnSurface.color()), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            a.subtitle?.takeIf { it.isNotBlank() }?.let {
+                BasicText(it, style = Expressive.text(14.sp, FontWeightNormal, Tone.Muted.color()), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        when (val t = a.trailing) {
+            is Trailing.Chrono -> BasicText(
+                chronoText(t.base, t.countDown),
+                style = Expressive.text(30.sp, color = t.tone.color(), tabular = true),
+            )
+            is Trailing.Level -> BasicText("${t.percent}%", style = Expressive.text(30.sp, color = Expressive.Positive, tabular = true))
+            is Trailing.Text -> if (a.kind == ActivityKind.LIVE_UPDATE) {
+                BasicText(t.text, style = Expressive.text(20.sp, color = Tone.Primary.color()), maxLines = 1)
+            }
+            else -> Unit
+        }
+    }
+}
+
+private val FontWeightNormal = androidx.compose.ui.text.font.FontWeight.Normal
+
+@Composable
+private fun LinearBar(fraction: Float) {
+    val track = LocalScheme.current.surfaceContainerHighest
+    val color = Tone.Primary.color()
+    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), Expressive.spatialSlow(), label = "bar")
+    val indeterminate = fraction < 0f
+    val shimmer = if (indeterminate) {
+        rememberInfiniteTransition(label = "ind").animateFloat(-0.3f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "s").value
+    } else 0f
+    Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+        val r = CornerRadius(size.height / 2, size.height / 2)
+        drawRoundRect(track, cornerRadius = r)
+        if (indeterminate) {
+            drawRoundRect(color, topLeft = Offset(size.width * shimmer.coerceAtLeast(0f), 0f),
+                size = Size(size.width * 0.3f, size.height), cornerRadius = r)
+        } else {
+            drawRoundRect(color, size = Size(size.width * animated, size.height), cornerRadius = r)
+        }
+    }
+}
+
+/** Filled button whose corners tighten while pressed — the M3 Expressive shape morph. */
+@Composable
+private fun ActionButton(action: IslandAction, modifier: Modifier, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val corner by animateDpAsState(if (pressed) 14.dp else 26.dp, Expressive.spatialFast(), label = "btn")
+    val (bg, fg) = action.tone.buttonColors()
+    Row(
+        modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(corner))
+            .background(bg)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        action.icon?.let {
+            Image(rememberVectorPainter(it), null, colorFilter = ColorFilter.tint(fg), modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        BasicText(action.label, style = Expressive.text(15.sp, color = fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun IconButtonX(icon: ImageVector, size: Dp, tone: Tone, filled: Boolean, square: Boolean = false, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    // Play/pause morphs between circle (paused) and rounded square (playing), like the M3 Expressive media controls.
+    val corner by animateDpAsState(
+        when { pressed -> size * 0.22f; square -> size * 0.3f; else -> size / 2 },
+        Expressive.spatialFast(), label = "ib",
+    )
+    val (bg, fg) = if (filled) tone.buttonColors() else Color.Transparent to tone.color()
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(corner)).background(bg)
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(fg), modifier = Modifier.size(size * 0.5f))
+    }
+}
+
+@Composable
+private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController) {
+    val (level, max, set) = s
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        IconButtonX(Icons.Rounded.Remove, 44.dp, Tone.Secondary, filled = true) {
+            c.onInteraction(); set((level - 1).coerceAtLeast(1))
+        }
+        Box(Modifier.weight(1f)) { LinearBar(level / max.toFloat()) }
+        IconButtonX(Icons.Rounded.Add, 44.dp, Tone.Secondary, filled = true) {
+            c.onInteraction(); set((level + 1).coerceAtMost(max))
+        }
+    }
+}
+
+// ------------------------------------------------------------------ media
+
+@Composable
+private fun MediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val art = a.leading
+        Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(LocalScheme.current.surfaceContainerHigh),
+            contentAlignment = Alignment.Center) {
+            GlyphView(art, if (art is Glyph.Picture) 64.dp else 32.dp)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(a.title, style = Expressive.text(17.sp, color = Tone.OnSurface.color()), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            a.subtitle?.let {
+                BasicText(it, style = Expressive.text(14.sp, FontWeightNormal, Tone.Muted.color()), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Equalizer(m.playing, 22.dp)
+    }
+
+    if (m.durationMs > 0) {
+        var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(m.playing, m.updatedAtElapsed) {
+            while (m.playing) { now = SystemClock.elapsedRealtime(); delay(250) }
+        }
+        val pos = if (m.playing) m.positionMs + ((now - m.updatedAtElapsed) * m.speed).toLong() else m.positionMs
+        val clamped = pos.coerceIn(0, m.durationMs)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LinearBar(clamped / m.durationMs.toFloat())
+            Row {
+                BasicText(formatDuration(clamped), style = Expressive.text(12.sp, color = Tone.Muted.color(), tabular = true))
+                Spacer(Modifier.weight(1f))
+                BasicText(formatDuration(m.durationMs), style = Expressive.text(12.sp, color = Tone.Muted.color(), tabular = true))
+            }
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButtonX(Icons.Rounded.SkipPrevious, 52.dp, Tone.OnSurface, filled = false) {
+            c.onInteraction(); m.previous?.invoke()
+        }
+        IconButtonX(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, 64.dp, Tone.Primary,
+            filled = true, square = m.playing) {
+            c.onInteraction(); m.playPause()
+        }
+        IconButtonX(Icons.Rounded.SkipNext, 52.dp, Tone.OnSurface, filled = false) {
+            c.onInteraction(); m.next?.invoke()
+        }
+    }
+}

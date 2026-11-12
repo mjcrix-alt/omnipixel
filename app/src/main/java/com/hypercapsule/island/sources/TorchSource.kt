@@ -1,0 +1,63 @@
+package com.hypercapsule.island.sources
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import com.hypercapsule.island.Glyph
+import com.hypercapsule.island.IslandAction
+import com.hypercapsule.island.IslandController
+import com.hypercapsule.island.LiveActivity
+import com.hypercapsule.island.Tone
+import com.hypercapsule.island.Trailing
+import com.hypercapsule.shared.ActivityKind
+
+/** Flashlight on → island with off button and strength control (where supported). */
+class TorchSource(private val c: IslandController) {
+    private val cm = c.ctx.getSystemService(CameraManager::class.java)
+    private val on = mutableSetOf<String>()
+
+    fun start() {
+        runCatching {
+            cm.registerTorchCallback(object : CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                    if (enabled) on += cameraId else on -= cameraId
+                    update()
+                }
+
+                override fun onTorchStrengthLevelChanged(cameraId: String, newStrengthLevel: Int) = update()
+            }, c.main)
+        }.onFailure { c.log("torch: $it") }
+    }
+
+    private fun update() {
+        val id = on.firstOrNull()
+        if (id == null) { c.remove(ID); return }
+        val max = runCatching {
+            cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL) ?: 1
+        }.getOrDefault(1)
+        val level = runCatching { cm.getTorchStrengthLevel(id) }.getOrDefault(max)
+        c.upsert(
+            LiveActivity(
+                id = ID,
+                kind = ActivityKind.FLASHLIGHT,
+                leading = Glyph.Vector(Icons.Rounded.FlashlightOn, Tone.Tertiary),
+                trailing = Trailing.Text(if (max > 1) "${(level * 100f / max).toInt()}%" else "On"),
+                title = "Flashlight",
+                subtitle = if (max > 1) "Brightness ${(level * 100f / max).toInt()}%" else null,
+                actions = listOf(
+                    IslandAction("Turn off", Icons.Rounded.FlashlightOff, Tone.Primary) {
+                        runCatching { cm.setTorchMode(id, false) }
+                    }
+                ),
+                strength = if (max > 1) Triple(level, max) { lv: Int ->
+                    runCatching { cm.turnOnTorchWithStrengthLevel(id, lv) }
+                    Unit
+                } else null,
+            )
+        )
+    }
+
+    companion object { const val ID = "torch" }
+}
