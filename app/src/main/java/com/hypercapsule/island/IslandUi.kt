@@ -60,7 +60,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +116,8 @@ fun IslandRoot(c: IslandController) {
 private data class Geo(
     val holeW: Dp, val h: Dp, val top: Dp, val cx: Dp, val screenW: Dp,
     val cutoutBottom: Dp, val leadW: Dp, val cardW: Dp,
+    /** The camera hole itself: diameter and centre (no calibration offsets). */
+    val hole: Dp, val holeCx: Dp, val holeCy: Dp,
 ) {
     /** Left edge of the compact pill (fixed, so the camera gap stays over the hole). */
     val pillLeft get() = cx - holeW / 2 - leadW
@@ -141,10 +145,19 @@ private fun IslandSurface(c: IslandController) {
             cutoutBottom = g.cutoutBottom.dp,
             leadW = g.leadW.dp,
             cardW = c.screenWidth.toDp() - 24.dp,
+            hole = g.hole.dp,
+            holeCx = g.holeCx.dp,
+            holeCy = g.holeCy.dp,
         )
     }
 
-    val display = c.display
+    // While the system hides the island (shade, AOD, lock screen), keep drawing what was last
+    // shown so it can shrink away into the camera, instead of morphing its content to hidden.
+    val allowed = c.systemAllows
+    val lastShown = remember { arrayOfNulls<Display>(1) }
+    val liveDisplay = c.display
+    if (allowed) lastShown[0] = liveDisplay
+    val display = if (allowed) liveDisplay else (lastShown[0] ?: Display.Hidden)
     val isExpanded = display is Display.Expanded
     val isHidden = display is Display.Hidden
     val bubbles = (display as? Display.Compact)?.bubbles.orEmpty()
@@ -162,8 +175,18 @@ private fun IslandSurface(c: IslandController) {
 
     // Hide the whole window when there's nothing to draw (shade open, AOD, faded out), so it
     // isn't composited over the shade and SystemUI's main thread isn't animating it.
+    // 0 = in place, 1 = tucked into the camera. Quick and layer-only on the way out (the shade
+    // is animating on the same thread); springs back out with a little overshoot.
+    val away = remember { Animatable(if (allowed) 0f else 1f) }
+    LaunchedEffect(allowed) {
+        if (allowed) away.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 380f))
+        else away.animateTo(1f, tween(HIDE_MS, easing = FastOutLinearInEasing))
+    }
     val windowShown by remember {
-        derivedStateOf { c.systemAllows && !(c.display is Display.Hidden && alphaState.value < 0.01f) }
+        derivedStateOf {
+            (c.systemAllows || away.value < 0.999f) &&
+                !(c.systemAllows && c.display is Display.Hidden && alphaState.value < 0.01f)
+        }
     }
     LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
 
@@ -210,9 +233,10 @@ private fun IslandSurface(c: IslandController) {
         with(density) {
             val holeW = geo.holeW.toPx()
             val lead = geo.leadW.toPx()
-            val bubbleW = bubbles.size * (BUBBLE_GAP + geo.h).toPx()
-            val right = compactW - lead - holeW + bubbleW
-            val side = max(lead, right)
+            val bubbleW = (BUBBLE_GAP + geo.h).toPx()
+            val right = compactW - lead - holeW + if (bubbles.isNotEmpty()) bubbleW else 0f
+            val left = lead + if (bubbles.size >= 2) bubbleW else 0f
+            val side = max(left, right)
             c.reportFootprint((holeW + 2 * side + 8.dp.toPx()).roundToInt())
         }
     }
@@ -226,7 +250,7 @@ private fun IslandSurface(c: IslandController) {
 
     // Nothing to draw while the system hides us: skip the whole tree (no animations or
     // blur running on SystemUI's main thread while the shade is being dragged).
-    if (!c.systemAllows) return
+    if (!(allowed || away.value < 0.999f)) return
 
     Layout(
         content = {
@@ -331,11 +355,33 @@ private fun IslandSurface(c: IslandController) {
                     }
                 }
 
-                bubbles.forEach { b ->
+                // First extra activity on the right of the pill…
+                bubbles.getOrNull(0)?.let { b ->
+                    Spacer(Modifier.width(BUBBLE_GAP))
                     key(b.id) {
                         Bubble(
                             a = c.liveById(b.id) ?: b,
                             geo = geo,
+                            side = 1,
+                            hidden = swapping,
+                            appearInstantly = swapping,
+                            alpha = { alpha },
+                            c = c,
+                            onBounds = { r -> bubbleBounds.update { it + (b.id to r) } },
+                            onGone = { bubbleBounds.update { it - b.id } },
+                            onSwipedOnto = { dx -> releaseDx[b.id] = dx },
+                        )
+                    }
+                }
+            }
+            // …and the second on its left (placed explicitly, so the pill doesn't move).
+            bubbles.getOrNull(1)?.let { b ->
+                key(b.id) {
+                    Box(Modifier.layoutId(ID_LEFT)) {
+                        Bubble(
+                            a = c.liveById(b.id) ?: b,
+                            geo = geo,
+                            side = -1,
                             hidden = swapping,
                             appearInstantly = swapping,
                             alpha = { alpha },
@@ -349,14 +395,35 @@ private fun IslandSurface(c: IslandController) {
             }
             // Drawn above (and outside the clips of) the pill and the bubbles.
             if (swapping && swap != null) {
-                SwapOverlay(swap, swapProgress, geo, { compactW }, { alpha }, c)
+                Box(Modifier.layoutId(ID_OVERLAY)) {
+                    SwapOverlay(swap, swapProgress, geo, { compactW }, { alpha }, c)
+                }
             }
         },
     ) { measurables, constraints ->
         val p = measurables.first().measure(Constraints())
-        val overlay = measurables.getOrNull(1)?.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
+        val left = measurables.firstOrNull { it.layoutId == ID_LEFT }?.measure(Constraints())
+        val overlay = measurables.firstOrNull { it.layoutId == ID_OVERLAY }
+            ?.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
+        val holeX = geo.holeCx.toPx()
+        val holeY = geo.holeCy.toPx()
+        val holeD = geo.hole.toPx()
+        // Shrink a piece into the camera hole as `away` goes 0 -> 1 (layer-only, read at draw).
+        fun Placeable.PlacementScope.placeTucked(pl: Placeable, px: Int, py: Int, z: Float = 0f) =
+            pl.placeWithLayer(px, py, zIndex = z) {
+                val a = away.value
+                if (a != 0f && pl.width > 0 && pl.height > 0) {
+                    transformOrigin = TransformOrigin((holeX - px) / pl.width, (holeY - py) / pl.height)
+                    scaleX = 1f + (holeD / pl.width - 1f) * a
+                    scaleY = 1f + (holeD / pl.height - 1f) * a
+                    alpha = (1f - a * a).coerceIn(0f, 1f)
+                }
+            }
         layout(constraints.maxWidth, constraints.maxHeight) {
-            p.place(x.dp.roundToPx(), geo.top.roundToPx())
+            val px = x.dp.roundToPx()
+            val top = geo.top.roundToPx()
+            placeTucked(p, px, top)
+            left?.let { placeTucked(it, px - (BUBBLE_GAP + geo.h).roundToPx(), top) }
             overlay?.place(0, 0, zIndex = 1f)
         }
     }
@@ -395,6 +462,8 @@ private fun TrailingSlot(trailing: Trailing, geo: Geo, modifier: Modifier = Modi
 private fun Bubble(
     a: LiveActivity,
     geo: Geo,
+    /** Which side of the pill it sits on: +1 right, -1 left. It's dragged the other way. */
+    side: Int,
     hidden: Boolean,
     appearInstantly: Boolean,
     alpha: () -> Float,
@@ -410,32 +479,43 @@ private fun Bubble(
     val appear = remember { Animatable(if (appearInstantly) 1f else 0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, Expressive.bouncyFast()) }
     DisposableEffect(Unit) { onDispose(onGone) }
+    val towards = -side.toFloat() // direction of the pill along x
 
+    // The touch target is taller than the bubble (it extends below it), since thumbs land low.
     Box(
         Modifier
-            .padding(start = BUBBLE_GAP)
-            .size(geo.h)
+            .size(geo.h, geo.h + BUBBLE_TOUCH_EXTRA)
+            .onGloballyPositioned { onBounds(it.boundsInWindow()) }
             // Gestures sit outside the moving layer, so finger positions (and fling velocity)
             // are measured in steady coordinates while the bubble follows the finger.
             .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
-            .pointerInput(a.id) {
+            .pointerInput(a.id, side) {
                 val threshold = (geo.h * SWAP_DISTANCE).toPx()
                 val flingVelocity = SWAP_FLING.toPx()
                 val velocity = VelocityTracker()
+                // Raw finger travel, accumulated here: reading the Animatable instead would
+                // drop every move event that arrives before the next frame.
+                var travel = Offset.Zero
                 var armed = false
+                fun shown(t: Offset): Offset {
+                    val along = t.x * towards // + towards the pill
+                    val x = if (along >= 0f) t.x else t.x * 0.3f // resist moving away
+                    return Offset(x, rubber(t.y * 0.35f, (geo.h * 0.4f).toPx()))
+                }
                 fun springBack() = scope.launch {
                     launch { dx.animateTo(0f, Expressive.bouncyFast()) }
                     dy.animateTo(0f, Expressive.bouncyFast())
                 }
-                // Any direction: thumbs naturally drag down-and-left. Only x decides the swap.
+                // Any direction: thumbs drag diagonally. Only travel towards the pill counts.
                 detectDragGestures(
-                    onDragStart = { armed = false; velocity.resetTracking() },
+                    onDragStart = { travel = Offset.Zero; armed = false; velocity.resetTracking() },
                     onDragEnd = {
-                        val vx = velocity.calculateVelocity().x
-                        val flung = vx < -flingVelocity && dx.value < -threshold * 0.25f
-                        if (dx.value < -threshold || flung) {
+                        val v = velocity.calculateVelocity().x * towards
+                        val along = travel.x * towards
+                        val flung = v > flingVelocity && along > threshold * 0.25f
+                        if (along > threshold || flung) {
                             if (!armed) haptics(Haptic.Tick)
-                            onSwipedOnto(dx.value)
+                            onSwipedOnto(shown(travel).x)
                             c.onBubbleSwipe(a.id)
                             // Normally this bubble leaves composition as it becomes the main
                             // activity; spring back in case the swap didn't happen.
@@ -446,27 +526,31 @@ private fun Bubble(
                 ) { change, d ->
                     change.consume()
                     velocity.addPosition(change.uptimeMillis, change.position)
-                    // Free to the left (towards the pill), rubber-banded elsewhere.
-                    val nextX = dx.value + if (dx.value + d.x > 0f) d.x * 0.3f else d.x
-                    val nextY = dy.value + d.y * 0.25f
-                    scope.launch { dx.snapTo(nextX); dy.snapTo(rubber(nextY, (geo.h * 0.4f).toPx())) }
-                    val past = nextX < -threshold
+                    travel += d
+                    val o = shown(travel)
+                    scope.launch { dx.snapTo(o.x); dy.snapTo(o.y) }
+                    val past = travel.x * towards > threshold
                     if (past != armed) { armed = past; if (past) haptics(Haptic.Tick) }
                 }
-            }
-            .graphicsLayer {
-                translationX = dx.value
-                translationY = dy.value
-                val s = 0.4f + 0.6f * appear.value
-                scaleX = s; scaleY = s
-                this.alpha = if (hidden) 0f else alpha() * appear.value.coerceIn(0f, 1f)
-                shape = CircleShape
-                clip = true
-            }
-            .background(Expressive.Island)
-            .onGloballyPositioned { onBounds(it.boundsInWindow()) },
-        contentAlignment = Alignment.Center,
-    ) { GlyphView(a.leading, geo.h * BUBBLE_GLYPH) }
+            },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            Modifier
+                .size(geo.h)
+                .graphicsLayer {
+                    translationX = dx.value
+                    translationY = dy.value
+                    val s = 0.4f + 0.6f * appear.value
+                    scaleX = s; scaleY = s
+                    this.alpha = if (hidden) 0f else alpha() * appear.value.coerceIn(0f, 1f)
+                    shape = CircleShape
+                    clip = true
+                }
+                .background(Expressive.Island),
+            contentAlignment = Alignment.Center,
+        ) { GlyphView(a.leading, geo.h * BUBBLE_GLYPH) }
+    }
 }
 
 /** A reorder of the compact activities, captured when it starts. */
@@ -504,8 +588,12 @@ private class Slots(geo: Geo, d: Density) {
     val top = with(d) { geo.top.toPx() }
     val height = h
 
-    fun left(index: Int, pillW: Float) =
-        if (index == 0) pillLeft else pillLeft + pillW + gap + (index - 1) * (h + gap)
+    /** 0 = pill, 1 = bubble right of it, 2 = bubble left of it. */
+    fun left(index: Int, pillW: Float) = when (index) {
+        0 -> pillLeft
+        1 -> pillLeft + pillW + gap
+        else -> pillLeft - gap - h
+    }
 
     fun width(index: Int, pillW: Float) = if (index == 0) pillW else h
 
@@ -607,6 +695,12 @@ private fun SwapOverlay(
 private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
 
 private const val BUBBLE_GLYPH = 0.6f
+/** Extra touch height below each bubble (thumbs tend to land low). */
+private val BUBBLE_TOUCH_EXTRA = 14.dp
+/** Tucking into the camera when the shade opens. */
+private const val HIDE_MS = 170
+private const val ID_LEFT = "leftBubble"
+private const val ID_OVERLAY = "swapOverlay"
 /** Drag a bubble this far left (× pill height) to swap it in. */
 private const val SWAP_DISTANCE = 0.5f
 /** …or flick it left at least this fast (per second). */
