@@ -50,9 +50,42 @@ class ConfigProvider : ContentProvider() {
 
 /** Root helpers (the phone is rooted; LSPosed needs it anyway). */
 object Root {
-    fun restartSystemUi(): Boolean = run("killall com.android.systemui || pkill -f com.android.systemui")
+    /**
+     * Kills SystemUI so the system restarts it (it's a persistent process). Blocking — call off
+     * the main thread. Returns null on success, otherwise a message to show the user.
+     */
+    fun restartSystemUi(): String? {
+        // pidof matches the exact process name (not :screenshot etc.); fall back to killall/pkill.
+        val cmd = "pid=\$(pidof com.android.systemui); " +
+            "if [ -n \"\$pid\" ]; then kill \$pid; " +
+            "else killall com.android.systemui || pkill -f com.android.systemui; fi"
+        val (code, out) = try {
+            exec(cmd)
+        } catch (e: java.io.IOException) {
+            return "Couldn't run su — is the phone rooted? (${e.message})"
+        } catch (e: Exception) {
+            return "Restart failed: ${e.message}"
+        }
+        return when {
+            code == 0 -> null
+            code == null -> "Timed out waiting for root — approve HyperCapsule in your root manager"
+            out.contains("denied", true) || out.contains("not allowed", true) || out.contains("permission", true) ->
+                "Root denied — grant HyperCapsule root in Magisk / KernelSU / APatch"
+            else -> "Restart failed (exit $code)${if (out.isNotBlank()) ": ${out.trim().take(200)}" else ""}"
+        }
+    }
 
-    private fun run(cmd: String): Boolean = runCatching {
-        Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor() == 0
-    }.getOrDefault(false)
+    /** Runs [cmd] as root. Returns (exit code or null on timeout, combined output). */
+    private fun exec(cmd: String): Pair<Int?, String> {
+        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        p.outputStream.close()
+        val out = StringBuilder()
+        val reader = Thread { runCatching { out.append(p.inputStream.bufferedReader().readText()) } }
+            .apply { isDaemon = true; start() }
+        // Generous timeout: the user may need to answer a root prompt the first time.
+        val done = p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+        if (!done) { p.destroy(); return null to "" }
+        reader.join(1000)
+        return p.exitValue() to out.toString()
+    }
 }

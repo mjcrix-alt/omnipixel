@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hypercapsule.shared.Ipc
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
     private var status by mutableStateOf<String?>(null)
@@ -41,10 +43,11 @@ class MainActivity : ComponentActivity() {
                     onChange = { ConfigStore.save(this, it) },
                     onPing = ::ping,
                     onPreview = { ConfigStore.broadcast(this, Ipc.ACTION_PREVIEW, it) },
-                    onRestartSystemUi = { Root.restartSystemUi() },
+                    onRestartSystemUi = { restartSystemUi() },
                     onRearm = {
                         ConfigStore.broadcast(this, Ipc.ACTION_REARM)
-                        Root.restartSystemUi()
+                        // Give SystemUI a moment to receive the re-arm broadcast before killing it.
+                        restartSystemUi(delayMs = 750)
                     },
                 )
             }
@@ -60,6 +63,15 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         unregisterReceiver(statusReceiver)
         super.onStop()
+    }
+
+    private fun restartSystemUi(delayMs: Long = 0) {
+        Toast.makeText(this, "Restarting SystemUI…", Toast.LENGTH_SHORT).show()
+        thread(name = "restart-systemui") {
+            if (delayMs > 0) Thread.sleep(delayMs)
+            val error = Root.restartSystemUi()
+            if (error != null) runOnUiThread { Toast.makeText(this, error, Toast.LENGTH_LONG).show() }
+        }
     }
 
     private fun ping() {
