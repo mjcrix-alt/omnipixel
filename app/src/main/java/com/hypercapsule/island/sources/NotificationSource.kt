@@ -13,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import com.hypercapsule.island.Glyph
 import com.hypercapsule.island.Island
@@ -60,6 +62,7 @@ class NotificationSource(private val c: IslandController) {
             c.media.onMediaNotificationRemoved(sbn.key)
         }
         if (tracked.remove(sbn.key) != null) c.remove(sbn.key, sbn.key)
+        recordStart.remove(sbn.key)
     }
 
     fun onPosted(sbn: StatusBarNotification) {
@@ -93,10 +96,39 @@ class NotificationSource(private val c: IslandController) {
 
         return when {
             callType != 0 || (n.category == Notification.CATEGORY_CALL && ongoing) -> call(sbn, n, x, callType)
+            isScreenRecord(sbn, n) -> screenRecord(sbn, n, x)
             isTimer(sbn, n, x, ongoing) -> timer(sbn, n, x)
             isLiveUpdate(n, x, ongoing) -> liveUpdate(sbn, n, x)
             else -> null
         }
+    }
+
+    /** SystemUI's own screen recorder: ongoing notification on its `screen_record` channel. */
+    private fun isScreenRecord(sbn: StatusBarNotification, n: Notification): Boolean {
+        val running = n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE) != 0
+        return running && sbn.packageName == Ipc.SYSTEMUI_PKG && n.channelId == SCREEN_RECORD_CHANNEL
+    }
+
+    private val recordStart = mutableMapOf<String, Long>()
+
+    private fun screenRecord(sbn: StatusBarNotification, n: Notification, x: Bundle): LiveActivity {
+        // The recorder's notification shows a chronometer from `when`; fall back to first sighting.
+        val start = if (x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0) n.`when`
+        else recordStart.getOrPut(sbn.key) { sbn.postTime }
+        val stop = n.actions?.firstOrNull { it.title?.toString()?.contains("stop", ignoreCase = true) == true }
+            ?: n.actions?.firstOrNull()
+        return LiveActivity(
+            id = sbn.key,
+            kind = ActivityKind.SCREEN_RECORD,
+            leading = Glyph.Vector(Icons.Rounded.FiberManualRecord, Tone.Negative),
+            trailing = Trailing.Chrono(start, countDown = false, tone = Tone.Negative),
+            title = x.text(Notification.EXTRA_TITLE) ?: "Screen recording",
+            subtitle = x.text(Notification.EXTRA_TEXT),
+            actions = listOfNotNull(stop?.let { a ->
+                IslandAction(a.title?.toString() ?: "Stop", Icons.Rounded.Stop, Tone.Negative) { a.actionIntent?.sendFromIsland() }
+            }),
+            open = n.contentIntent?.let { pi -> { pi.sendFromIsland() } },
+        )
     }
 
     private fun isTimer(sbn: StatusBarNotification, n: Notification, x: Bundle, ongoing: Boolean): Boolean {
@@ -245,6 +277,8 @@ class NotificationSource(private val c: IslandController) {
     }.getOrNull()
 
     companion object {
+        /** Channel of SystemUI's screen recorder notifications. */
+        private const val SCREEN_RECORD_CHANNEL = "screen_record"
         /** Notification.FLAG_PROMOTED_ONGOING (API 36): the Live Updates flag. */
         private const val FLAG_PROMOTED_ONGOING = 0x00040000
         private const val EXTRA_REQUEST_PROMOTED = "android.requestPromotedOngoing"

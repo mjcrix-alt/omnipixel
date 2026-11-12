@@ -109,13 +109,28 @@ object Hooks {
             return list.filter { chip ->
                 if (chip == null || !chip.javaClass.name.endsWith("\$Active")) return@filter true
                 val key = runCatching { XposedHelpers.getObjectField(chip, "notificationKey") as? String }.getOrNull()
-                key == null || !Island.handlesNotification(key)
+                if (key != null && Island.handlesNotification(key)) return@filter false
+                // Screen recording has no notification key on its chip; match the chip's own key.
+                val chipKey = runCatching { XposedHelpers.getObjectField(chip, "key") as? String }.getOrNull()
+                logChipOnce(chip, chipKey, key)
+                !(chipKey == SCREEN_RECORD_CHIP_KEY && Island.handlesScreenRecord())
             }
         }
         val active = filter("active") ?: return null
         val overflow = filter("overflow") ?: return null
         val inactive = XposedHelpers.getObjectField(model, "inactive") as? List<*> ?: return null
         return ctor.newInstance(active, overflow, inactive)
+    }
+
+    private const val SCREEN_RECORD_CHIP_KEY = "ScreenRecord"
+    private val seenChips = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Logs each distinct stock chip once (key, notification key, fields) to help re-targeting. */
+    private fun logChipOnce(chip: Any, chipKey: String?, notificationKey: String?) {
+        val id = "${chip.javaClass.name}|$chipKey|${notificationKey != null}"
+        if (!seenChips.add(id)) return
+        val fields = runCatching { chip.javaClass.declaredFields.joinToString { it.name } }.getOrDefault("?")
+        log("chip: key=$chipKey notificationKey=$notificationKey fields=[$fields]")
     }
 
     private inline fun hook(name: String, block: () -> Unit) {

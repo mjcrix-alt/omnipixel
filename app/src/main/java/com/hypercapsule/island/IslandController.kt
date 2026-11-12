@@ -125,6 +125,10 @@ class IslandController(val ctx: Context) {
 
     fun handlesNotification(key: String) = key in shownKeys
 
+    /** True while the island is showing a screen recording (so the stock chip can go). */
+    fun handlesScreenRecord() = ActivityKind.SCREEN_RECORD in config.activities &&
+        activities.values.any { it.kind == ActivityKind.SCREEN_RECORD }
+
     /** One-line snapshot of why the island shows what it shows (for the status card). */
     fun debugState(): String = buildString {
         append("display=").append(display.key)

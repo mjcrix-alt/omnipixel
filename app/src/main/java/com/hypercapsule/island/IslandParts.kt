@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -161,14 +162,21 @@ fun ProgressRing(fraction: Float, size: Dp, stroke: Dp = 3.dp) {
 }
 
 /** Three bouncing bars while playing, resting low when paused. */
+private val EQ_PERIODS = listOf(520, 380, 610)
+private val EQ_IDLE: List<State<Float>> = List(3) { androidx.compose.runtime.mutableFloatStateOf(0.25f) }
+
 @Composable
 fun Equalizer(playing: Boolean, height: Dp) {
     val color = Tone.Primary.color()
-    val t = rememberInfiniteTransition(label = "eq")
-    val bars = listOf(520, 380, 610).map { period ->
-        t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(period), RepeatMode.Reverse), label = "b$period")
-    }
     val rest by animateFloatAsState(if (playing) 1f else 0f, Expressive.effectsSlow(), label = "rest")
+    // Only run the bars' clock while they're visibly moving: an idle infinite transition
+    // would redraw the whole island window every frame while media is paused.
+    val bars: List<State<Float>> = if (playing || rest > 0.001f) {
+        val t = rememberInfiniteTransition(label = "eq")
+        EQ_PERIODS.map { period ->
+            t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(period), RepeatMode.Reverse), label = "b$period")
+        }
+    } else EQ_IDLE
     Canvas(Modifier.size(width = height * 0.9f, height = height)) {
         val w = size.width / 5
         bars.forEachIndexed { i, a ->

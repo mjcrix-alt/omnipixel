@@ -54,6 +54,7 @@ enum class EventType(val label: String, val group: String) {
 /** Persistent island content (Dynamic cards in MT Capsule terms). */
 enum class ActivityKind(val label: String, val description: String) {
     CALL("Calls", "Incoming and ongoing phone or messenger calls"),
+    SCREEN_RECORD("Screen recording", "While the screen is being recorded (replaces the status bar chip)"),
     TIMER("Timer & stopwatch", "Clock timers and stopwatches"),
     LIVE_UPDATE("Live Updates & progress", "Maps, Play Store, Telegram and other progress"),
     MEDIA("Media player", "While media is playing"),
@@ -65,7 +66,7 @@ data class Config(
     val events: Set<EventType> = EventType.entries.toSet(),
     val activities: Set<ActivityKind> = ActivityKind.entries.toSet(),
     val priority: List<ActivityKind> = listOf(
-        ActivityKind.CALL, ActivityKind.TIMER, ActivityKind.LIVE_UPDATE,
+        ActivityKind.CALL, ActivityKind.SCREEN_RECORD, ActivityKind.TIMER, ActivityKind.LIVE_UPDATE,
         ActivityKind.MEDIA, ActivityKind.FLASHLIGHT,
     ),
     /** Swallow the stock status-bar battery chip animation when charging starts. */
@@ -116,12 +117,17 @@ data class Config(
                     return (0 until arr.length()).mapNotNull { i -> values.firstOrNull { it.name == arr.optString(i) } }
                 }
                 val prio = names("priority", ActivityKind.entries.toTypedArray(), d.priority)
+                // Kinds added in a newer version (absent from the saved priority list) are new
+                // to this user: enable them and slot them in at their default position.
+                val added = ActivityKind.entries.filter { it !in prio }
+                val mergedPrio = prio.toMutableList().apply {
+                    added.forEach { k -> add(d.priority.indexOf(k).coerceIn(0, size), k) }
+                }
                 Config(
                     enabled = o.optBoolean("enabled", d.enabled),
                     events = names("events", EventType.entries.toTypedArray(), d.events).toSet(),
-                    activities = names("activities", ActivityKind.entries.toTypedArray(), d.activities).toSet(),
-                    // Keep any kinds added in newer versions at the end of the user's order.
-                    priority = prio + ActivityKind.entries.filter { it !in prio },
+                    activities = names("activities", ActivityKind.entries.toTypedArray(), d.activities).toSet() + added,
+                    priority = mergedPrio,
                     replaceChargingAnimation = o.optBoolean("replaceChargingAnimation", d.replaceChargingAnimation),
                     hideStockChips = o.optBoolean("hideStockChips", d.hideStockChips),
                     reflowStatusBar = o.optBoolean("reflowStatusBar", d.reflowStatusBar),

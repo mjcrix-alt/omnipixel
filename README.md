@@ -10,7 +10,7 @@ Built for a rooted **Pixel 10 Pro on Android 17** (build DP11.261002.005). See
 ## What it shows
 
 **Live activities** (stay while happening, priority is reorderable): calls (incoming calls
-auto-expand with Answer/Decline), timers & stopwatch, Live Updates & progress (Maps, Play Store,
+auto-expand with Answer/Decline), screen recording (replaces the status bar chip, with Stop), timers & stopwatch, Live Updates & progress (Maps, Play Store,
 Telegram…), media, flashlight.
 
 **Brief pop-ups**: Wi-Fi, hotspot, VPN, Bluetooth, headphones (with battery), airplane mode,

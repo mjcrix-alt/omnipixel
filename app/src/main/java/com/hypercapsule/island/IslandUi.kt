@@ -6,6 +6,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -29,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,12 +45,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hypercapsule.shared.IslandGeometry
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -72,6 +81,7 @@ private data class Geo(
     val cutoutBottom: Dp, val leadW: Dp, val cardW: Dp,
 )
 
+@OptIn(FlowPreview::class)
 @Composable
 private fun IslandSurface(c: IslandController) {
     val density = LocalDensity.current
@@ -107,44 +117,60 @@ private fun IslandSurface(c: IslandController) {
     val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.spatial(), label = "corner")
     val alpha by animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
 
-    var pillBounds by remember { mutableStateOf<GRect?>(null) }
-    var bubbleBounds by remember { mutableStateOf<GRect?>(null) }
-
-    // Touchable region = pill (+ bubble); nothing while hidden.
-    LaunchedEffect(pillBounds, bubbleBounds, isHidden) {
-        val r = if (isHidden) null else listOfNotNull(pillBounds, bubbleBounds)
-            .map { Rect(it.left.toInt(), it.top.toInt(), it.right.roundToInt(), it.bottom.roundToInt()) }
-            .reduceOrNull { a, b -> Rect(a).apply { union(b) } }
-        c.windowTouch(r)
+    // Bounds change on every animation frame. Keep them out of Compose state (writing state
+    // here would recompose the whole island each frame) and apply the touch region once the
+    // island has settled, instead of relayouting the window every frame.
+    val pillBounds = remember { MutableStateFlow<GRect?>(null) }
+    val bubbleBounds = remember { MutableStateFlow<GRect?>(null) }
+    LaunchedEffect(isHidden) {
+        if (isHidden) { c.windowTouch(null); return@LaunchedEffect }
+        combine(pillBounds, bubbleBounds) { p, b ->
+            listOfNotNull(p, b)
+                .map { Rect(it.left.toInt(), it.top.toInt(), it.right.roundToInt(), it.bottom.roundToInt()) }
+                .reduceOrNull { a, r -> Rect(a).apply { union(r) } }
+        }.debounce(TOUCH_SETTLE_MS).collect { c.windowTouch(it) }
     }
 
+    // Width of the compact content at its *target* size (AnimatedContent measures the new
+    // content at full size straight away), so the status bar makes room once, up front,
+    // rather than being relaid out on every frame of the animation.
+    var compactW by remember { mutableIntStateOf(0) }
+    val hasSecondary = (display as? Display.Compact)?.secondary != null
+
     // Status bar gap: symmetric around the camera, wide enough for the wider side.
-    LaunchedEffect(pillBounds, bubbleBounds, display.key) {
-        val pb = pillBounds
+    LaunchedEffect(compactW, hasSecondary, display.key, isHidden, geo) {
         if (display is Display.Expanded) return@LaunchedEffect // keep last compact footprint
-        if (isHidden || pb == null) { c.reportFootprint(0); return@LaunchedEffect }
+        if (isHidden || compactW <= 0) { c.reportFootprint(0); return@LaunchedEffect }
         with(density) {
             val holeW = geo.holeW.toPx()
-            val camLeft = geo.cx.toPx() - holeW / 2
-            val camRight = camLeft + holeW
-            val right = max(pb.right, bubbleBounds?.right ?: 0f)
-            val side = max(camLeft - pb.left, right - camRight)
+            val lead = geo.leadW.toPx()
+            val bubble = if (hasSecondary) (6.dp + geo.h).toPx() else 0f
+            val right = compactW - lead - holeW + bubble
+            val side = max(lead, right)
             c.reportFootprint((holeW + 2 * side + 8.dp.toPx()).roundToInt())
         }
     }
+
+    // Ask for the display's top refresh rate while the island is morphing.
+    LaunchedEffect(display.key) { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS) }
 
     Layout(
         content = {
             Row(verticalAlignment = Alignment.Top) {
                 Box(
                     Modifier
-                        .graphicsLayer { this.alpha = alpha }
-                        .clip(RoundedCornerShape(corner))
+                        // Alpha and corner are read inside the layer block, so animating them
+                        // only updates the layer, without recomposition.
+                        .graphicsLayer {
+                            this.alpha = alpha
+                            shape = RoundedCornerShape(corner)
+                            clip = true
+                        }
                         .background(Expressive.Island)
-                        .onGloballyPositioned { pillBounds = it.boundsInWindow() }
+                        .onGloballyPositioned { pillBounds.value = it.boundsInWindow() }
                         .pointerInput(Unit) {
                             detectTapGestures(
-                                onPress = { c.onInteraction() },
+                                onPress = { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS); c.onInteraction() },
                                 onTap = { c.onTap() },
                                 onLongPress = { c.onLongPress() },
                             )
@@ -164,18 +190,26 @@ private fun IslandSurface(c: IslandController) {
                         targetState = display,
                         contentKey = { it.key },
                         transitionSpec = {
-                            (fadeIn(Expressive.effects()) + scaleIn(Expressive.spatialFast(), initialScale = 0.9f)) togetherWith
-                                (fadeOut(Expressive.effects()) + scaleOut(Expressive.effects(), targetScale = 0.95f)) using
+                            // Old content leaves quickly, new content arrives just after, so the
+                            // two never overlap mid-morph; the container size does the stretching.
+                            (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_OUT_MS, easing = LinearOutSlowInEasing)) +
+                                scaleIn(Expressive.spatialFast(), initialScale = 0.92f)) togetherWith
+                                (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
+                                    scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.96f)) using
                                 SizeTransform(clip = true) { _, _ -> Expressive.spatial() }
                         },
                         label = "island",
                     ) { d ->
                         when (d) {
                             is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
-                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo)
+                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
+                                if (d.key == display.key) compactW = it
+                            }
                             is Display.Compact -> {
                                 val a = c.liveById(d.activity.id) ?: d.activity
-                                CompactRow(a.leading, a.trailing, geo)
+                                CompactRow(a.leading, a.trailing, geo) {
+                                    if (d.key == display.key) compactW = it
+                                }
                             }
                             is Display.Expanded -> {
                                 val a = c.liveById(d.activity.id) ?: d.activity
@@ -202,14 +236,14 @@ private fun IslandSurface(c: IslandController) {
                             .size(geo.h)
                             .clip(CircleShape)
                             .background(Expressive.Island)
-                            .onGloballyPositioned { bubbleBounds = it.boundsInWindow() }
+                            .onGloballyPositioned { bubbleBounds.value = it.boundsInWindow() }
                             .pointerInput(Unit) { detectTapGestures(onTap = { c.onSecondaryTap() }) },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (s != null) GlyphView(s.leading, geo.h * 0.6f)
                     }
                 }
-                if (secondary == null) LaunchedEffect(Unit) { bubbleBounds = null }
+                if (secondary == null) LaunchedEffect(Unit) { bubbleBounds.value = null }
             }
         },
     ) { measurables, constraints ->
@@ -220,10 +254,13 @@ private fun IslandSurface(c: IslandController) {
     }
 }
 
-/** Leading glyph | camera gap | trailing content. */
+/** Leading glyph | camera gap | trailing content. [onWidth] gets the row's width in px. */
 @Composable
-private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo) {
-    Row(Modifier.height(geo.h), verticalAlignment = Alignment.CenterVertically) {
+private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (Int) -> Unit = {}) {
+    Row(
+        Modifier.height(geo.h).onSizeChanged { onWidth(it.width) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(
             Modifier.width(geo.leadW).fillMaxHeight().padding(start = geo.h * 0.3f),
             contentAlignment = Alignment.CenterStart,
@@ -237,3 +274,8 @@ private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo) {
 }
 
 private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
+
+private const val TOUCH_SETTLE_MS = 48L
+private const val FRAME_RATE_BOOST_MS = 1200L
+private const val CONTENT_OUT_MS = 90
+private const val CONTENT_IN_MS = 180

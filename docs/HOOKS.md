@@ -20,6 +20,11 @@ working.
 | `shadeState` | `com.android.systemui.shade.NotificationShadeWindowControllerImpl#apply(NotificationShadeWindowState)`; boolean fields `shadeOrQsExpanded`, `qsExpanded`, `panelVisible`, `keyguardShowing`, `keyguardOccluded`, `dozing`, `bouncerShowing` | Hides the island when the shade is open, on AOD, or on the bouncer | Island stays visible over the shade |
 | `notifications` | `com.android.systemui.statusbar.NotificationListener` ctor, `#onNotificationPosted`, `#onNotificationRemoved` | Source for calls, timers, Live Updates | No calls/timers/Live Updates |
 
+`stockChips` also reads the chip's `key` field: the screen-recording chip (`key == "ScreenRecord"`,
+no `notificationKey`) is hidden while the island shows the recording, which it picks up from
+SystemUI's ongoing notification on the `screen_record` channel. Each distinct chip's key and
+fields are logged once (logcat tag `HyperCapsule`) to help re-targeting.
+
 The island itself is a separate window (`TYPE_NAVIGATION_BAR_PANEL`, 2024) added from
 SystemUI's process. Its touchable area is restricted with the hidden
 `ViewTreeObserver.OnComputeInternalInsetsListener` (reported as `touchRegion` in the status card).

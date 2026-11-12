@@ -112,6 +112,43 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         controller.screenWidth = wm.currentWindowMetrics.bounds.width()
     }
 
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val endBoost = Runnable { setBoost(false) }
+    private var boosting = false
+
+    /** Highest refresh rate the display supports (e.g. 120 on the Pixel 10 Pro). */
+    private val maxRefreshRate: Float by lazy {
+        @Suppress("DEPRECATION")
+        runCatching { wm.defaultDisplay.supportedModes.maxOf { it.refreshRate } }.getOrDefault(0f)
+    }
+
+    /**
+     * Vote for the display's top refresh rate for [ms], so island animations run at 120 Hz
+     * instead of whatever the display has dropped to. Only while animating, to save power.
+     */
+    fun boostFrameRate(ms: Long) {
+        runCatching {
+            if (!boosting) setBoost(true)
+            main.removeCallbacks(endBoost)
+            main.postDelayed(endBoost, ms)
+        }.onFailure { controller.log("boost: $it") }
+    }
+
+    private fun setBoost(on: Boolean) = runCatching {
+        boosting = on
+        val v = view ?: return@runCatching
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            v.requestedFrameRate = if (on) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+        }
+        // Window-level vote too (honoured by WM/SurfaceFlinger on all versions).
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
+        val rate = if (on) maxRefreshRate else 0f
+        if (lp.preferredRefreshRate != rate && v.isAttachedToWindow) {
+            lp.preferredRefreshRate = rate
+            wm.updateViewLayout(v, lp)
+        }
+    }.onFailure { controller.log("boost: $it") }
+
     /** Called by the UI with the island's bounds in window coordinates. */
     fun setTouchBounds(r: Rect?) {
         val next = r ?: Rect()
