@@ -21,6 +21,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.hypercapsule.shared.IslandGeometry
 import com.hypercapsule.shared.Ipc
 import com.hypercapsule.xposed.Hooks
 import java.lang.reflect.Proxy
@@ -100,8 +101,8 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     }
 
     private fun onInsets(insets: WindowInsets) {
-        val cut = insets.displayCutout?.boundingRectTop
-        controller.cutout = cut?.takeIf { !it.isEmpty }?.let { Rect(it) }
+        val cut = IslandGeometry.holeRect(insets.displayCutout)
+        controller.cutout = cut
         val fromInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
         // No status bar source in our insets at all means "unknown": assume it's showing rather
         // than hiding the island forever.
@@ -112,7 +113,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             if (id != 0) sys.getDimensionPixelSize(id) else 0
         }.getOrDefault(0)
         controller.statusBarHeight = if (fromInsets > 0) fromInsets else fromRes
-        Hooks.status["cutout"] = cut?.let { "${it.width()}x${it.height()} at y=${it.top}, statusBar=${controller.statusBarHeight}px" }
+        Hooks.status["cutout"] = cut?.let { "hole ${it.width()}x${it.height()} centre=(${it.centerX()},${it.centerY()}), statusBar=${controller.statusBarHeight}px" }
             ?: "none"
         Hooks.status["statusBarInsets"] = "top=$fromInsets visible=${controller.statusBarVisible}"
         screenWidthFromWm()
@@ -158,6 +159,18 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             wm.updateViewLayout(v, lp)
         }
     }.onFailure { controller.log("boost: $it") }
+
+    /**
+     * Hide the whole window while the island can't show (shade open, AOD, bouncer, nothing to
+     * show), so SurfaceFlinger doesn't composite a large transparent layer over the shade.
+     */
+    fun setShown(shown: Boolean) {
+        runCatching {
+            val v = view ?: return
+            val vis = if (shown) View.VISIBLE else View.INVISIBLE
+            if (v.visibility != vis) v.visibility = vis
+        }.onFailure { controller.log("setShown: $it") }
+    }
 
     /** Called by the UI with the island's bounds in window coordinates. */
     fun setTouchBounds(r: Rect?) {

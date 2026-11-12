@@ -84,7 +84,7 @@ data class Config(
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
-    val holePadHDp: Float = 6f,
+    val holePadHDp: Float = 3f,
     val holePadVDp: Float = 5f,
 ) {
     fun toJson(): String = JSONObject().apply {

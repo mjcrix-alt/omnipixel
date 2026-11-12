@@ -2,27 +2,20 @@ package com.hypercapsule.island
 
 import android.graphics.Rect
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.PI
-import kotlin.math.sin
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,13 +23,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,56 +41,76 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect as GRect
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.hypercapsule.shared.IslandGeometry
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * The island. Geometry is anchored to the punch-hole: in compact/event states the camera
  * sits between the leading slot and the trailing content, and the pill grows to the right
- * of a fixed leading slot (so the hole never drifts). Expanded, it morphs into a centred
- * card. Size changes use AnimatedContent's SizeTransform with expressive springs, which
- * gives the Hyper Island "stretch" when content changes.
+ * of a fixed leading slot (so the hole never drifts). Up to two more activities sit beside
+ * it as bubbles. Expanded, it morphs into a centred card. Size changes use AnimatedContent's
+ * SizeTransform with bouncy springs, and content blurs in and out.
  */
 @Composable
 fun IslandRoot(c: IslandController) {
     val ctx = LocalContext.current
     val scheme = remember { Expressive.scheme(ctx) }
-    CompositionLocalProvider(LocalScheme provides scheme) {
+    CompositionLocalProvider(LocalScheme provides scheme, LocalHaptics provides c::haptic) {
         IslandSurface(c)
     }
 }
 
-/** Pixel geometry shared by every state, derived from the cutout and calibration. */
+/** Pixel geometry shared by every state, derived from the camera hole and calibration. */
 private data class Geo(
     val holeW: Dp, val h: Dp, val top: Dp, val cx: Dp, val screenW: Dp,
     val cutoutBottom: Dp, val leadW: Dp, val cardW: Dp,
-)
+) {
+    /** Left edge of the compact pill (fixed, so the camera gap stays over the hole). */
+    val pillLeft get() = cx - holeW / 2 - leadW
+}
+
+/** Space between the pill and each bubble. */
+private val BUBBLE_GAP = 6.dp
 
 @OptIn(FlowPreview::class)
 @Composable
@@ -121,26 +137,35 @@ private fun IslandSurface(c: IslandController) {
     val display = c.display
     val isExpanded = display is Display.Expanded
     val isHidden = display is Display.Hidden
+    val bubbles = (display as? Display.Compact)?.bubbles.orEmpty()
 
     // Where the pill's left edge goes so the hole stays over the camera.
     val targetX = when (display) {
         is Display.Expanded -> (geo.screenW - geo.cardW) / 2
         is Display.Hidden -> geo.cx - geo.holeW / 2
-        else -> geo.cx - geo.holeW / 2 - geo.leadW
+        else -> geo.pillLeft
     }
     val x by animateFloatAsState(targetX.value, Expressive.bouncy(), label = "x")
     val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.bouncy(), label = "corner")
-    val alpha by animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
+    val alphaState = animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
+    val alpha by alphaState
+
+    // Hide the whole window when there's nothing to draw (shade open, AOD, faded out), so it
+    // isn't composited over the shade and SystemUI's main thread isn't animating it.
+    val windowShown by remember {
+        derivedStateOf { c.systemAllows && !(c.display is Display.Hidden && alphaState.value < 0.01f) }
+    }
+    LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
 
     // Bounds change on every animation frame. Keep them out of Compose state (writing state
     // here would recompose the whole island each frame) and apply the touch region once the
     // island has settled, instead of relayouting the window every frame.
     val pillBounds = remember { MutableStateFlow<GRect?>(null) }
-    val bubbleBounds = remember { MutableStateFlow<GRect?>(null) }
+    val bubbleBounds = remember { MutableStateFlow<Map<String, GRect>>(emptyMap()) }
     LaunchedEffect(isHidden) {
         if (isHidden) { c.windowTouch(null); return@LaunchedEffect }
         combine(pillBounds, bubbleBounds) { p, b ->
-            listOfNotNull(p, b)
+            (listOfNotNull(p) + b.values)
                 .map { Rect(it.left.toInt(), it.top.toInt(), it.right.roundToInt(), it.bottom.roundToInt()) }
                 .reduceOrNull { a, r -> Rect(a).apply { union(r) } }
         }.debounce(TOUCH_SETTLE_MS).collect { c.windowTouch(it) }
@@ -150,17 +175,13 @@ private fun IslandSurface(c: IslandController) {
     // content at full size straight away), so the status bar makes room once, up front,
     // rather than being relaid out on every frame of the animation.
     var compactW by remember { mutableIntStateOf(0) }
-    val hasSecondary = (display as? Display.Compact)?.secondary != null
 
-    // Swapping the two running activities (tap on the bubble): detect Compact(a, b) -> Compact(b, a)
-    // during composition so the real glyphs are hidden from the very first frame of the swap.
+    // Reordering (a bubble swiped onto the pill): detect it during composition, so the real
+    // pill and bubbles are hidden from the very first frame while the overlay moves them.
     val lastDisplay = remember { arrayOfNulls<Display>(1) }
+    val releaseDx = remember { mutableMapOf<String, Float>() }
     val swap = remember(display.key) {
-        val p = lastDisplay[0] as? Display.Compact
-        val n = display as? Display.Compact
-        if (p != null && n != null && p.secondary != null &&
-            p.secondary.id == n.activity.id && n.secondary?.id == p.activity.id
-        ) Swap(fromMain = p.activity, fromBubble = p.secondary, oldWidthPx = compactW) else null
+        detectSwap(lastDisplay[0], display, compactW, releaseDx.toMap()).also { releaseDx.clear() }
     }
     SideEffect { lastDisplay[0] = display }
     val swapProgress = remember(swap) { Animatable(0f) }
@@ -168,26 +189,31 @@ private fun IslandSurface(c: IslandController) {
     val swapping = swap != null && swapDone !== swap
     LaunchedEffect(swap) {
         if (swap == null) return@LaunchedEffect
-        swapProgress.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 360f))
+        swapProgress.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 340f))
         swapDone = swap
     }
 
     // Status bar gap: symmetric around the camera, wide enough for the wider side.
-    LaunchedEffect(compactW, hasSecondary, display.key, isHidden, geo) {
+    LaunchedEffect(compactW, bubbles.size, display.key, isHidden, geo) {
         if (display is Display.Expanded) return@LaunchedEffect // keep last compact footprint
         if (isHidden || compactW <= 0) { c.reportFootprint(0); return@LaunchedEffect }
         with(density) {
             val holeW = geo.holeW.toPx()
             val lead = geo.leadW.toPx()
-            val bubble = if (hasSecondary) (6.dp + geo.h).toPx() else 0f
-            val right = compactW - lead - holeW + bubble
+            val bubbleW = bubbles.size * (BUBBLE_GAP + geo.h).toPx()
+            val right = compactW - lead - holeW + bubbleW
             val side = max(lead, right)
             c.reportFootprint((holeW + 2 * side + 8.dp.toPx()).roundToInt())
         }
     }
 
-    // Ask for the display's top refresh rate while the island is morphing.
-    LaunchedEffect(display.key) { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS) }
+    // Ask for the display's top refresh rate while the island is morphing (not when it's
+    // just being hidden, e.g. under the shade, where a relayout would cost a frame).
+    LaunchedEffect(display.key) { if (!isHidden) c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS) }
+
+    // Nothing to draw while the system hides us: skip the whole tree (no animations or
+    // blur running on SystemUI's main thread while the shade is being dragged).
+    if (!c.systemAllows) return
 
     Layout(
         content = {
@@ -197,7 +223,7 @@ private fun IslandSurface(c: IslandController) {
                         // Alpha and corner are read inside the layer block, so animating them
                         // only updates the layer, without recomposition.
                         .graphicsLayer {
-                            this.alpha = alpha
+                            this.alpha = if (swapping) 0f else alpha
                             shape = RoundedCornerShape(corner)
                             clip = true
                         }
@@ -225,130 +251,224 @@ private fun IslandSurface(c: IslandController) {
                         targetState = display,
                         contentKey = { it.key },
                         transitionSpec = {
-                            // Old content leaves quickly, new content arrives just after, so the
-                            // two never overlap mid-morph; the container size does the stretching.
-                            // Each side also blurs (see morphBlur below).
-                            (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS, easing = LinearOutSlowInEasing)) +
-                                scaleIn(Expressive.bouncyFast(), initialScale = 0.86f)) togetherWith
-                                (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
-                                    scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.94f)) using
-                                SizeTransform(clip = true) { _, _ -> Expressive.bouncy() }
+                            if (isReorder(initialState, targetState)) {
+                                // The swap overlay does the motion; the pill underneath just
+                                // takes its new size and content immediately.
+                                EnterTransition.None togetherWith ExitTransition.None using
+                                    SizeTransform(clip = true) { _, _ -> snap() }
+                            } else {
+                                // Old content leaves quickly, new content arrives just after
+                                // (each also blurring, see morphBlur); the container stretches.
+                                (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS, easing = LinearOutSlowInEasing)) +
+                                    scaleIn(Expressive.bouncyFast(), initialScale = 0.86f)) togetherWith
+                                    (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
+                                        scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.94f)) using
+                                    SizeTransform(clip = true) { _, _ -> Expressive.bouncy() }
+                            }
                         },
                         label = "island",
                     ) { d ->
-                        Box(Modifier.morphBlur(this)) {
-                        when (d) {
-                            is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
-                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo, hideLeading = false) {
-                                if (d.key == display.key) compactW = it
-                            }
-                            is Display.Compact -> {
-                                val a = c.liveById(d.activity.id) ?: d.activity
-                                CompactRow(a.leading, a.trailing, geo, hideLeading = swapping) {
+                        Box(if (swapping) Modifier else Modifier.morphBlur(this)) {
+                            when (d) {
+                                is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
+                                is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
                                     if (d.key == display.key) compactW = it
                                 }
+                                is Display.Compact -> {
+                                    val a = c.liveById(d.activity.id) ?: d.activity
+                                    CompactRow(a.leading, a.trailing, geo) {
+                                        if (d.key == display.key) compactW = it
+                                    }
+                                }
+                                is Display.Expanded -> {
+                                    val a = c.liveById(d.activity.id) ?: d.activity
+                                    ExpandedCard(
+                                        a, c,
+                                        width = geo.cardW,
+                                        topPad = geo.cutoutBottom - geo.top + 12.dp,
+                                    )
+                                }
                             }
-                            is Display.Expanded -> {
-                                val a = c.liveById(d.activity.id) ?: d.activity
-                                ExpandedCard(
-                                    a, c,
-                                    width = geo.cardW,
-                                    topPad = geo.cutoutBottom - geo.top + 12.dp,
-                                )
-                            }
-                        }
                         }
                     }
                 }
 
-                val secondary = (display as? Display.Compact)?.secondary
-                AnimatedVisibility(
-                    visible = secondary != null,
-                    enter = fadeIn(Expressive.effects()) + scaleIn(Expressive.bouncyFast(), initialScale = 0.4f),
-                    exit = fadeOut(Expressive.effects()) + scaleOut(Expressive.effects(), targetScale = 0.4f),
-                ) {
-                    val blurScope = this
-                    val s = secondary?.let { c.liveById(it.id) ?: it }
-                    Box(
-                        Modifier
-                            .padding(start = 6.dp)
-                            .size(geo.h)
-                            .clip(CircleShape)
-                            .background(Expressive.Island)
-                            .onGloballyPositioned { bubbleBounds.value = it.boundsInWindow() }
-                            .pointerInput(Unit) { detectTapGestures(onTap = { c.onSecondaryTap() }) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // Swapping activities: the bubble's glyph blurs across too.
-                        AnimatedContent(
-                            targetState = s,
-                            contentKey = { it?.id },
-                            transitionSpec = {
-                                (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS)) +
-                                    scaleIn(Expressive.bouncyFast(), initialScale = 0.6f)) togetherWith
-                                    fadeOut(tween(CONTENT_OUT_MS))
-                            },
-                            label = "bubble",
-                        ) { b ->
-                            Box(Modifier.morphBlur(this).morphBlur(blurScope)) {
-                                // Hidden while the swap overlay flies the glyphs across.
-                                if (b != null && !swapping) GlyphView(b.leading, geo.h * 0.6f)
-                            }
-                        }
+                bubbles.forEach { b ->
+                    key(b.id) {
+                        Bubble(
+                            a = c.liveById(b.id) ?: b,
+                            geo = geo,
+                            hidden = swapping,
+                            appearInstantly = swapping,
+                            alpha = { alpha },
+                            c = c,
+                            onBounds = { r -> bubbleBounds.update { it + (b.id to r) } },
+                            onGone = { bubbleBounds.update { it - b.id } },
+                            onSwipedOnto = { dx -> releaseDx[b.id] = dx },
+                        )
                     }
                 }
-                if (secondary == null) LaunchedEffect(Unit) { bubbleBounds.value = null }
             }
-            // Drawn above (and outside the clip of) both the pill and the bubble.
+            // Drawn above (and outside the clips of) the pill and the bubbles.
             if (swapping && swap != null) {
-                SwapOverlay(swap, swapProgress, geo, { compactW }, alpha, c)
+                SwapOverlay(swap, swapProgress, geo, { compactW }, { alpha }, c)
             }
         },
     ) { measurables, constraints ->
         val p = measurables.first().measure(Constraints())
         val overlay = measurables.getOrNull(1)?.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
         layout(constraints.maxWidth, constraints.maxHeight) {
-            overlay?.place(0, 0, zIndex = 1f)
             p.place(x.dp.roundToPx(), geo.top.roundToPx())
+            overlay?.place(0, 0, zIndex = 1f)
         }
     }
 }
 
 /** Leading glyph | camera gap | trailing content. [onWidth] gets the row's width in px. */
 @Composable
-private fun CompactRow(
-    leading: Glyph,
-    trailing: Trailing,
-    geo: Geo,
-    hideLeading: Boolean,
-    onWidth: (Int) -> Unit = {},
-) {
+private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (Int) -> Unit = {}) {
     Row(
         Modifier.height(geo.h).onSizeChanged { onWidth(it.width) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.width(geo.leadW).fillMaxHeight().padding(start = geo.h * 0.3f),
+            Modifier.width(geo.leadW).fillMaxHeight().padding(start = geo.h * IslandGeometry.LEAD_PAD),
             contentAlignment = Alignment.CenterStart,
-        ) { if (!hideLeading) GlyphView(leading, geo.h * 0.62f) }
+        ) { GlyphView(leading, geo.h * IslandGeometry.GLYPH) }
         Spacer(Modifier.width(geo.holeW))
-        Box(
-            Modifier.widthIn(min = geo.leadW).fillMaxHeight().padding(start = 2.dp, end = geo.h * 0.34f),
-            contentAlignment = Alignment.CenterEnd,
-        ) { TrailingView(trailing, geo.h) }
+        TrailingSlot(trailing, geo)
     }
 }
 
-private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
-
-/** A swap of the main activity and the bubble, captured when it starts. */
-private class Swap(val fromMain: LiveActivity, val fromBubble: LiveActivity, val oldWidthPx: Int)
+@Composable
+private fun TrailingSlot(trailing: Trailing, geo: Geo, modifier: Modifier = Modifier) {
+    Box(
+        modifier.widthIn(min = geo.leadW).fillMaxHeight()
+            .padding(start = 2.dp, end = geo.h * IslandGeometry.TRAIL_PAD),
+        contentAlignment = Alignment.CenterEnd,
+    ) { TrailingView(trailing, geo.h) }
+}
 
 /**
- * Flies the two leading glyphs into each other's places along crossing arcs: the main one
- * out to the bubble, the bubble's one into the pill. They swell and blur slightly mid-flight.
- * Positions are window coordinates; [newWidthPx] is read every frame (it settles once the
- * new compact content has been measured), and the progress is only read in layout/draw.
+ * A secondary activity beside the pill. Tap to expand it; drag it left onto the pill to make
+ * it the main activity (a tick marks the point where letting go will swap).
+ */
+@Composable
+private fun Bubble(
+    a: LiveActivity,
+    geo: Geo,
+    hidden: Boolean,
+    appearInstantly: Boolean,
+    alpha: () -> Float,
+    c: IslandController,
+    onBounds: (GRect) -> Unit,
+    onGone: () -> Unit,
+    onSwipedOnto: (Float) -> Unit,
+) {
+    val haptics = LocalHaptics.current
+    val scope = rememberCoroutineScope()
+    val dx = remember { Animatable(0f) }
+    val appear = remember { Animatable(if (appearInstantly) 1f else 0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, Expressive.bouncyFast()) }
+    DisposableEffect(Unit) { onDispose(onGone) }
+
+    Box(
+        Modifier
+            .padding(start = BUBBLE_GAP)
+            .size(geo.h)
+            .graphicsLayer {
+                translationX = dx.value
+                val s = 0.4f + 0.6f * appear.value
+                scaleX = s; scaleY = s
+                this.alpha = if (hidden) 0f else alpha() * appear.value.coerceIn(0f, 1f)
+                shape = CircleShape
+                clip = true
+            }
+            .background(Expressive.Island)
+            .onGloballyPositioned { onBounds(it.boundsInWindow()) }
+            .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
+            .pointerInput(a.id) {
+                val threshold = (geo.h * 0.9f).toPx()
+                var armed = false
+                detectHorizontalDragGestures(
+                    onDragStart = { armed = false },
+                    onDragEnd = {
+                        if (dx.value < -threshold) {
+                            onSwipedOnto(dx.value)
+                            c.onBubbleSwipe(a.id)
+                            // Normally this bubble leaves composition as it becomes the main
+                            // activity; spring back in case the swap didn't happen.
+                            scope.launch { delay(600); dx.animateTo(0f, Expressive.bouncyFast()) }
+                        } else {
+                            scope.launch { dx.animateTo(0f, Expressive.bouncyFast()) }
+                        }
+                    },
+                    onDragCancel = { scope.launch { dx.animateTo(0f, Expressive.bouncyFast()) } },
+                ) { change, d ->
+                    change.consume()
+                    // Free to the left (towards the pill), rubber-banded to the right.
+                    val next = dx.value + if (dx.value + d > 0f) d * 0.3f else d
+                    scope.launch { dx.snapTo(next) }
+                    val past = next < -threshold
+                    if (past != armed) { armed = past; if (past) haptics(Haptic.Tick) }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) { GlyphView(a.leading, geo.h * BUBBLE_GLYPH) }
+}
+
+/** A reorder of the compact activities, captured when it starts. */
+private class Swap(
+    /** Previous order: index 0 = pill, then bubbles. */
+    val old: List<LiveActivity>,
+    /** New order of the same activities (ids). */
+    val new: List<String>,
+    val oldWidthPx: Int,
+    /** Where a dragged bubble was released (px, relative to its slot). */
+    val dragDx: Map<String, Float>,
+)
+
+private fun ids(d: Display.Compact) = listOf(d.activity.id) + d.bubbles.map { it.id }
+
+/** Same activities, different main one: a swap, not new content. */
+private fun isReorder(from: Display, to: Display): Boolean {
+    if (from !is Display.Compact || to !is Display.Compact) return false
+    if (from.activity.id == to.activity.id) return false
+    return ids(from).toSet() == ids(to).toSet()
+}
+
+private fun detectSwap(prev: Display?, now: Display, oldWidthPx: Int, dragDx: Map<String, Float>): Swap? {
+    if (prev == null || !isReorder(prev, now) || oldWidthPx <= 0) return null
+    prev as Display.Compact; now as Display.Compact
+    return Swap(listOf(prev.activity) + prev.bubbles, ids(now), oldWidthPx, dragDx)
+}
+
+/** Slot geometry in window px: index 0 is the pill, 1.. are bubbles. */
+private class Slots(geo: Geo, d: Density) {
+    private val pillLeft = with(d) { geo.pillLeft.toPx() }
+    private val h = with(d) { geo.h.toPx() }
+    private val gap = with(d) { BUBBLE_GAP.toPx() }
+    private val leadPad = h * IslandGeometry.LEAD_PAD
+    val top = with(d) { geo.top.toPx() }
+    val height = h
+
+    fun left(index: Int, pillW: Float) =
+        if (index == 0) pillLeft else pillLeft + pillW + gap + (index - 1) * (h + gap)
+
+    fun width(index: Int, pillW: Float) = if (index == 0) pillW else h
+
+    /** Centre x of the activity's glyph in that slot. */
+    fun glyphX(index: Int, pillW: Float) =
+        if (index == 0) pillLeft + leadPad + h * IslandGeometry.GLYPH / 2 else left(index, pillW) + h / 2
+
+    fun glyphSize(index: Int) = h * if (index == 0) IslandGeometry.GLYPH else BUBBLE_GLYPH
+}
+
+/**
+ * Moves every activity's black shape and glyph from its old slot to its new one: the pill
+ * shrinks into a bubble while the swiped bubble stretches into the pill, merging as they
+ * cross. The leaving main fades its trailing content out early, the new main fades its in
+ * late. Progress is only read in layout/draw, so nothing recomposes per frame.
  */
 @Composable
 private fun SwapOverlay(
@@ -356,58 +476,85 @@ private fun SwapOverlay(
     progress: Animatable<Float, AnimationVector1D>,
     geo: Geo,
     newWidthPx: () -> Int,
-    alpha: Float,
+    alpha: () -> Float,
     c: IslandController,
 ) {
     val density = LocalDensity.current
-    val pillX = geo.cx - geo.holeW / 2 - geo.leadW
-    val mainSize = geo.h * 0.62f
-    val bubbleSize = geo.h * 0.6f
-    val centreY = geo.top + geo.h / 2
-    val lead = Offset(with(density) { (pillX + geo.h * 0.3f + mainSize / 2).toPx() }, with(density) { centreY.toPx() })
-    fun bubbleCentre(widthPx: Int) = with(density) {
-        Offset(pillX.toPx() + widthPx + (6.dp + geo.h / 2).toPx(), centreY.toPx())
-    }
-    val arc = with(density) { 5.dp.toPx() }
-    val blurMax = with(density) { 5.dp.toPx() }
-
-    @Composable
-    fun Flying(glyph: Glyph, size: Dp, from: () -> Offset, to: () -> Offset, arcSign: Float) {
-        Box(
-            Modifier
-                .offset {
-                    val t = progress.value
-                    val a = from(); val b = to()
-                    val bump = sin(PI * t.coerceIn(0f, 1f)).toFloat()
-                    val half = size.toPx() / 2
-                    IntOffset(
-                        (a.x + (b.x - a.x) * t - half).roundToInt(),
-                        (a.y + (b.y - a.y) * t - half + arcSign * arc * bump).roundToInt(),
-                    )
-                }
-                .size(size)
-                .graphicsLayer {
-                    val bump = sin(PI * progress.value.coerceIn(0f, 1f)).toFloat()
-                    this.alpha = alpha
-                    scaleX = 1f + 0.18f * bump
-                    scaleY = scaleX
-                    val r = blurMax * bump
-                    renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
-                },
-            contentAlignment = Alignment.Center,
-        ) { GlyphView(glyph, size) }
-    }
+    val slots = remember(geo, density) { Slots(geo, density) }
+    val heightPx = slots.height.roundToInt()
+    val blurMax = with(density) { 4.dp.toPx() }
 
     Box(Modifier.fillMaxSize()) {
-        val main = c.liveById(swap.fromMain.id) ?: swap.fromMain
-        val bub = c.liveById(swap.fromBubble.id) ?: swap.fromBubble
-        // Old main glyph: pill -> new bubble position (over the top).
-        Flying(main.leading, bubbleSize, { lead }, { bubbleCentre(newWidthPx()) }, arcSign = -1f)
-        // Old bubble glyph: old bubble position -> pill (underneath).
-        Flying(bub.leading, mainSize, { bubbleCentre(swap.oldWidthPx) }, { lead }, arcSign = 1f)
+        // Draw the one becoming main last, so it's on top as they cross.
+        val order = swap.old.sortedBy { if (swap.new.indexOf(it.id) == 0) 1 else 0 }
+        order.forEach { act ->
+            val from = swap.old.indexOf(act)
+            val to = swap.new.indexOf(act.id).coerceAtLeast(0)
+            val dx0 = swap.dragDx[act.id] ?: 0f
+            val live = c.liveById(act.id) ?: act
+            fun t() = progress.value
+            fun oldW() = swap.oldWidthPx.toFloat()
+            fun newW() = newWidthPx().toFloat().takeIf { it > 0f } ?: oldW()
+            fun lerp(a: Float, b: Float) = a + (b - a) * t()
+            fun shapeLeft() = lerp(slots.left(from, oldW()) + dx0, slots.left(to, newW()))
+            fun shapeWidth() = lerp(slots.width(from, oldW()), slots.width(to, newW())).coerceAtLeast(slots.height)
+
+            Box(
+                Modifier
+                    .offset { IntOffset(shapeLeft().roundToInt(), slots.top.roundToInt()) }
+                    .layout { m, _ ->
+                        val w = shapeWidth().roundToInt()
+                        val p = m.measure(Constraints.fixed(w, heightPx))
+                        layout(w, heightPx) { p.place(0, 0) }
+                    }
+                    .graphicsLayer {
+                        this.alpha = alpha()
+                        // A little liquid squash mid-flight.
+                        val bump = sin(PI * t().coerceIn(0f, 1f)).toFloat()
+                        scaleY = 1f - 0.06f * bump
+                        shape = CircleShape
+                        clip = true
+                    }
+                    .background(Expressive.Island),
+            ) {
+                // Glyph travelling from its old place to its new one, inside the moving shape.
+                val gFrom = slots.glyphX(from, oldW()) + dx0
+                Box(
+                    Modifier
+                        .layout { m, _ ->
+                            val size = lerp(slots.glyphSize(from), slots.glyphSize(to)).roundToInt()
+                            val p = m.measure(Constraints.fixed(size, size))
+                            layout(size, size) {
+                                val gx = lerp(gFrom, slots.glyphX(to, newW())) - shapeLeft() - size / 2f
+                                p.place(gx.roundToInt(), (heightPx - size) / 2)
+                            }
+                        }
+                        .graphicsLayer {
+                            val bump = sin(PI * t().coerceIn(0f, 1f)).toFloat()
+                            val r = blurMax * bump
+                            renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+                        },
+                    contentAlignment = Alignment.Center,
+                ) { GlyphView(live.leading, geo.h * IslandGeometry.GLYPH) }
+
+                // Trailing content: fades out early when leaving the pill, in late when arriving.
+                if (from == 0 || to == 0) {
+                    TrailingSlot(
+                        live.trailing, geo,
+                        Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                            this.alpha = if (to == 0) ((t() - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                            else (1f - t() / 0.3f).coerceIn(0f, 1f)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
+private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
+
+private const val BUBBLE_GLYPH = 0.6f
 private const val TOUCH_SETTLE_MS = 48L
 private const val FRAME_RATE_BOOST_MS = 1200L
 private const val CONTENT_OUT_MS = 110

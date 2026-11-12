@@ -54,7 +54,7 @@ fun IslandPreview(cfg: Config, cutout: Rect?, statusBarPx: Int, modifier: Modifi
 
     // Pill layout in screen dp (mirrors CompactRow in IslandUi).
     val textW = measurer.measure(sample, style(1f)).size.width / density
-    val trailW = max(g.leadW, 2f + textW + g.h * 0.34f)
+    val trailW = max(g.leadW, 2f + textW + g.h * IslandGeometry.TRAIL_PAD)
     val pillW = g.leadW + g.holeW + trailW
     val statusBarDp = if (statusBarPx > 0) statusBarPx / density else g.cutoutBottom + 8f
 
@@ -86,14 +86,14 @@ fun IslandPreview(cfg: Config, cutout: Rect?, statusBarPx: Int, modifier: Modifi
                     cornerRadius = CornerRadius(g.h / 2 * s),
                 )
                 // Leading glyph placeholder.
-                val glyph = g.h * 0.62f
+                val glyph = g.h * IslandGeometry.GLYPH
                 drawCircle(
                     scheme.primary, radius = glyph / 2 * s,
-                    center = Offset(x(g.pillLeft + g.h * 0.3f + glyph / 2), y(g.top + g.h / 2)),
+                    center = Offset(x(g.pillLeft + g.h * IslandGeometry.LEAD_PAD + glyph / 2), y(g.top + g.h / 2)),
                 )
                 // Trailing sample text, right-aligned like the island.
                 val text = measurer.measure(sample, style(zoom))
-                val right = g.pillLeft + pillW - g.h * 0.34f
+                val right = g.pillLeft + pillW - g.h * IslandGeometry.TRAIL_PAD
                 drawText(
                     text,
                     topLeft = Offset(x(right) - text.size.width, y(g.top + g.h / 2) - text.size.height / 2f),

@@ -275,6 +275,7 @@ private fun LinearBar(fraction: Float) {
 /** Filled button whose corners tighten while pressed — the M3 Expressive shape morph. */
 @Composable
 private fun ActionButton(action: IslandAction, modifier: Modifier, onClick: () -> Unit) {
+    val haptics = LocalHaptics.current
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val corner by animateDpAsState(if (pressed) 14.dp else 26.dp, Expressive.spatialFast(), label = "btn")
@@ -284,7 +285,7 @@ private fun ActionButton(action: IslandAction, modifier: Modifier, onClick: () -
             .height(52.dp)
             .clip(RoundedCornerShape(corner))
             .background(bg)
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -299,6 +300,7 @@ private fun ActionButton(action: IslandAction, modifier: Modifier, onClick: () -
 
 @Composable
 private fun IconButtonX(icon: ImageVector, size: Dp, tone: Tone, filled: Boolean, square: Boolean = false, onClick: () -> Unit) {
+    val haptics = LocalHaptics.current
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     // Play/pause morphs between circle (paused) and rounded square (playing), like the M3 Expressive media controls.
@@ -309,7 +311,7 @@ private fun IconButtonX(icon: ImageVector, size: Dp, tone: Tone, filled: Boolean
     val (bg, fg) = if (filled) tone.buttonColors() else Color.Transparent to tone.color()
     Box(
         Modifier.size(size).clip(RoundedCornerShape(corner)).background(bg)
-            .clickable(interactionSource = src, indication = null, onClick = onClick),
+            .clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(fg), modifier = Modifier.size(size * 0.5f))

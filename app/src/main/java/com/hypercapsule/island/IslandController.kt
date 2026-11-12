@@ -7,6 +7,10 @@ import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,7 +36,8 @@ sealed interface Display {
 
     data object Hidden : Display { override val key = "hidden" }
     data class Event(val event: IslandEvent) : Display { override val key = "event-${event.seq}" }
-    data class Compact(val activity: LiveActivity, val secondary: LiveActivity?) : Display {
+    /** Main activity in the pill, up to [IslandController.MAX_BUBBLES] more as bubbles beside it. */
+    data class Compact(val activity: LiveActivity, val bubbles: List<LiveActivity>) : Display {
         override val key = "compact-${activity.id}"
     }
     data class Expanded(val activity: LiveActivity) : Display { override val key = "expanded-${activity.id}" }
@@ -62,6 +67,8 @@ class IslandController(val ctx: Context) {
     var event by mutableStateOf<IslandEvent?>(null); private set
     private val eventQueue = ArrayDeque<IslandEvent>()
     var expanded by mutableStateOf(false); private set
+    /** Activity shown when expanded, if not the main one (a tapped bubble). */
+    private var expandedId by mutableStateOf<String?>(null)
     private var pinnedId by mutableStateOf<String?>(null)
 
     /** Notification keys currently shown by the island (read from the chips hook). */
@@ -116,10 +123,14 @@ class IslandController(val ctx: Context) {
             if (!systemAllows) return Display.Hidden
             val list = ordered()
             val primary = list.firstOrNull()
-            if (expanded && primary != null) return Display.Expanded(primary)
+            if (expanded) {
+                // A bubble can be expanded directly without becoming the main activity.
+                val target = expandedId?.let { id -> list.firstOrNull { it.id == id } } ?: primary
+                if (target != null) return Display.Expanded(target)
+            }
             event?.let { return Display.Event(it) }
             // Like Hyper Island, the compact island follows the status bar (hidden in full-screen apps).
-            if (primary != null && statusBarVisible) return Display.Compact(primary, list.getOrNull(1))
+            if (primary != null && statusBarVisible) return Display.Compact(primary, list.drop(1).take(MAX_BUBBLES))
             return Display.Hidden
         }
 
@@ -163,6 +174,7 @@ class IslandController(val ctx: Context) {
         activities.remove(id)
         notificationKey?.let { shownKeys -= it }
         if (pinnedId == id) pinnedId = null
+        if (expandedId == id) expandedId = null
         if (expanded && ordered().isEmpty()) collapse()
     }
 
@@ -205,8 +217,8 @@ class IslandController(val ctx: Context) {
 
     fun onTap() {
         when {
-            expanded -> collapse()
-            event != null -> { haptic(); advanceEvent() }
+            expanded -> collapse(feedback = true)
+            event != null -> { haptic(Haptic.Tick); advanceEvent() }
             ordered().isNotEmpty() -> expand()
         }
     }
@@ -214,7 +226,7 @@ class IslandController(val ctx: Context) {
     fun onLongPress() {
         val showingEvent = !expanded && event != null
         val target = if (showingEvent) event?.open else ordered().firstOrNull()?.open
-        haptic(long = true)
+        haptic(Haptic.Long)
         collapse()
         if (showingEvent) advanceEvent()
         target?.invoke()
@@ -222,7 +234,7 @@ class IslandController(val ctx: Context) {
 
     fun onSwipe(up: Boolean) {
         if (up) {
-            if (expanded) collapse() else if (event != null) advanceEvent()
+            if (expanded) collapse(feedback = true) else if (event != null) advanceEvent()
         } else if (!expanded && ordered().isNotEmpty()) {
             expand()
         }
@@ -230,13 +242,21 @@ class IslandController(val ctx: Context) {
 
     /** A touch landed somewhere else on screen: minimise the expanded island. */
     fun onOutsideTouch() {
-        if (expanded) collapse()
+        if (expanded) collapse(feedback = true)
     }
 
-    fun onSecondaryTap() {
-        val second = ordered().getOrNull(1) ?: return
-        haptic()
-        pinnedId = second.id
+    /** Tap on a bubble: open that activity in the expanded island (it stays a bubble). */
+    fun onBubbleTap(id: String) {
+        if (activities[id] == null) return
+        expandedId = id
+        expand()
+    }
+
+    /** A bubble was swiped onto the pill: it becomes the main activity. */
+    fun onBubbleSwipe(id: String) {
+        if (activities[id] == null) return
+        haptic(Haptic.Switch)
+        pinnedId = id
     }
 
     /** Any touch inside the expanded card keeps it open a little longer. */
@@ -245,14 +265,14 @@ class IslandController(val ctx: Context) {
     }
 
     fun runAction(action: IslandAction) {
-        haptic()
+        // (The button itself gives the haptic.)
         action.run()
         scheduleAutoCollapse()
     }
 
     private fun expand(autoCollapse: Boolean = true) {
         if (!systemAllows) return
-        haptic()
+        if (!expanded) haptic(Haptic.Expand)
         main.removeCallbacks(eventTimeout)
         event?.let { eventQueue.addFirst(it) }
         event = null
@@ -260,10 +280,13 @@ class IslandController(val ctx: Context) {
         if (autoCollapse) scheduleAutoCollapse() else main.removeCallbacks(this.autoCollapse)
     }
 
-    fun collapse() {
+    /** @param feedback vibrate (user-initiated collapse, not the shade/screen-off/timeout) */
+    fun collapse(feedback: Boolean = false) {
         main.removeCallbacks(autoCollapse)
         if (!expanded) return
+        if (feedback) haptic(Haptic.Collapse)
         expanded = false
+        expandedId = null
         if (event == null) main.postDelayed({ if (event == null && !expanded) advanceEvent() }, 350)
     }
 
@@ -274,11 +297,61 @@ class IslandController(val ctx: Context) {
         main.postDelayed(autoCollapse, config.autoCollapseMs)
     }
 
-    fun haptic(long: Boolean = false) {
+    private val vibrator: Vibrator? by lazy {
+        runCatching { ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator }.getOrNull()
+    }
+
+    /**
+     * Haptics matched to the island's motion. Uses rich haptic primitives where supported
+     * (a rise that lands as the island settles, etc.), falling back to standard feedback.
+     * Follows the system's touch-feedback setting (USAGE_TOUCH) and our own Haptics switch.
+     */
+    fun haptic(kind: Haptic) {
         if (!config.haptics) return
-        windowRef.view?.performHapticFeedback(
-            if (long) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK
-        )
+        runCatching {
+            val v = vibrator
+            val effect = v?.let { primitiveEffect(it, kind) }
+            if (v != null && effect != null) {
+                v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                windowRef.view?.performHapticFeedback(
+                    when (kind) {
+                        Haptic.Long -> HapticFeedbackConstants.LONG_PRESS
+                        Haptic.Expand, Haptic.Switch -> HapticFeedbackConstants.CONFIRM
+                        Haptic.Button -> HapticFeedbackConstants.VIRTUAL_KEY
+                        else -> HapticFeedbackConstants.CLOCK_TICK
+                    }
+                )
+            }
+        }.onFailure { log("haptic: $it") }
+    }
+
+    private fun primitiveEffect(v: Vibrator, kind: Haptic): VibrationEffect? {
+        val c = VibrationEffect.startComposition()
+        val parts: List<Triple<Int, Float, Int>> = when (kind) {
+            // Swell as it opens, land with a click as the spring settles.
+            Haptic.Expand -> listOf(
+                Triple(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.35f, 0),
+                Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.6f, 70),
+            )
+            // Falling off, then a soft tick as it tucks back around the camera.
+            Haptic.Collapse -> listOf(
+                Triple(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.4f, 0),
+                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.5f, 50),
+            )
+            // Lift-off, then landing in the new place.
+            Haptic.Switch -> listOf(
+                Triple(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.7f, 0),
+                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.8f, 150),
+            )
+            Haptic.Button -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.7f, 0))
+            Haptic.Tick -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.6f, 0))
+            Haptic.Long -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, 0))
+        }
+        val ids = parts.map { it.first }.distinct().toIntArray()
+        if (!v.areAllPrimitivesSupported(*ids)) return null
+        parts.forEach { (id, scale, delay) -> c.addPrimitive(id, scale, delay) }
+        return c.compose()
     }
 
     // ---------------------------------------------------------------- system
@@ -378,5 +451,10 @@ class IslandController(val ctx: Context) {
             Hooks.status[name] = "failed: ${t.javaClass.simpleName}: ${t.message}"
             log("$name start failed: $t")
         }
+    }
+
+    companion object {
+        /** Bubbles beside the pill (so up to three activities at once). */
+        const val MAX_BUBBLES = 2
     }
 }

@@ -1,6 +1,8 @@
 package com.hypercapsule.shared
 
 import android.graphics.Rect
+import android.graphics.RectF
+import android.view.DisplayCutout
 
 /**
  * Compact-island geometry in dp, shared by the island (in SystemUI) and the settings
@@ -29,17 +31,42 @@ data class IslandGeometry(
     val pillLeft get() = cx - holeW / 2 - leadW
 
     companion object {
+        // Compact pill proportions, as fractions of the pill height.
+        /** Leading slot width (glyph + a little air before the camera gap). */
+        const val LEAD_W = 0.95f
+        /** Space between the pill's left end and the glyph. */
+        const val LEAD_PAD = 0.2f
+        /** Leading glyph size. */
+        const val GLYPH = 0.62f
+        /** Space after the trailing content. */
+        const val TRAIL_PAD = 0.26f
+
         /**
-         * @param cut the top display cutout bounding rect, in px
+         * The camera hole itself, in px. Pixels report a bounding rect from the top of the
+         * screen down past the hole (e.g. 92x172 at y=0 on a Pixel 10 Pro, for an 83 px hole
+         * centred at y=86), so use the cutout *path* when there is one.
+         */
+        fun holeRect(cutout: DisplayCutout?): Rect? {
+            val b = cutout?.boundingRectTop?.takeIf { !it.isEmpty } ?: return null
+            runCatching {
+                val bounds = RectF()
+                cutout.cutoutPath?.computeBounds(bounds, true)
+                val r = Rect().also { bounds.roundOut(it) }
+                if (!r.isEmpty && r.intersect(b) && !r.isEmpty) return r
+            }
+            // Fallback: a round hole sitting at the bottom of the bounding rect.
+            val d = minOf(b.width(), b.height())
+            return Rect(b.centerX() - d / 2, b.bottom - d, b.centerX() + d / 2, b.bottom)
+        }
+
+        /**
+         * @param cut the camera hole (see [holeRect]), in px
          * @param statusBarPx status bar height in px (0 = unknown)
          */
         fun compute(cut: Rect, statusBarPx: Int, density: Float, cfg: Config): IslandGeometry {
             fun dp(px: Number) = px.toFloat() / density
-            // The camera hole is round, but on Pixels the cutout's bounding rect can run from the
-            // top of the screen down to the hole, so its height overstates the hole. Use the
-            // smaller side as the hole's diameter and centre on the hole itself.
             val hole = dp(minOf(cut.width(), cut.height()))
-            val holeCy = dp(cut.bottom) - hole / 2
+            val holeCy = dp(cut.exactCenterY())
             var h = hole + cfg.holePadVDp * 2
             if (statusBarPx > 0) h = h.coerceAtMost(dp(statusBarPx))
             return IslandGeometry(
@@ -51,7 +78,7 @@ data class IslandGeometry(
                 holeCx = dp(cut.exactCenterX()),
                 holeCy = holeCy,
                 cutoutBottom = dp(cut.bottom),
-                leadW = h * 1.25f,
+                leadW = h * LEAD_W,
             )
         }
     }

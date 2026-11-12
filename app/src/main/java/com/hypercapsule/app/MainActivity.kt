@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.hypercapsule.shared.IslandGeometry
 import com.hypercapsule.shared.Ipc
 import kotlin.concurrent.thread
 
@@ -41,7 +42,7 @@ class MainActivity : ComponentActivity() {
                     initial = ConfigStore.load(this),
                     status = status,
                     safeMode = safeMode,
-                    cutout = remember { runCatching { display?.cutout?.boundingRectTop }.getOrNull() },
+                    cutout = remember { runCatching { IslandGeometry.holeRect(display?.cutout) }.getOrNull() },
                     statusBarPx = remember { statusBarHeightPx() },
                     onChange = { ConfigStore.save(this, it) },
                     onPing = ::ping,
