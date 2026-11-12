@@ -362,7 +362,7 @@ class IslandController(val ctx: Context) {
         }
     }
 
-    fun log(msg: String) = XposedBridge.log("HyperCapsule: $msg")
+    fun log(msg: String) = Hooks.log(msg)
 
     private inline fun startSafely(name: String, fn: () -> Unit) {
         try { fn() } catch (t: Throwable) {

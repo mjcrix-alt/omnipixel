@@ -70,6 +70,9 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
             setTrustedOverlay()
+            // We sit above the status bar in Z-order; without this, WM doesn't send us the
+            // status bar's insets and we can't tell whether it's showing.
+            setReceiveInsetsIgnoringZOrder()
         }
 
         regionSupported = installTouchRegion(v)
@@ -89,16 +92,19 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     private fun onInsets(insets: WindowInsets) {
         val cut = insets.displayCutout?.boundingRectTop
         controller.cutout = cut?.takeIf { !it.isEmpty }?.let { Rect(it) }
-        controller.statusBarVisible = insets.isVisible(WindowInsets.Type.statusBars())
         val fromInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        // No status bar source in our insets at all means "unknown": assume it's showing rather
+        // than hiding the island forever.
+        controller.statusBarVisible = fromInsets == 0 || insets.isVisible(WindowInsets.Type.statusBars())
         val fromRes = runCatching {
             val sys = Resources.getSystem()
             val id = sys.getIdentifier("status_bar_height", "dimen", "android")
             if (id != 0) sys.getDimensionPixelSize(id) else 0
         }.getOrDefault(0)
-        controller.statusBarHeight = maxOf(fromInsets, fromRes)
+        controller.statusBarHeight = if (fromInsets > 0) fromInsets else fromRes
         Hooks.status["cutout"] = cut?.let { "${it.width()}x${it.height()} at y=${it.top}, statusBar=${controller.statusBarHeight}px" }
             ?: "none"
+        Hooks.status["statusBarInsets"] = "top=$fromInsets visible=${controller.statusBarVisible}"
         screenWidthFromWm()
     }
 
@@ -142,6 +148,13 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     }.getOrElse {
         controller.log("touch region unavailable: $it")
         false
+    }
+
+    private fun WindowManager.LayoutParams.setReceiveInsetsIgnoringZOrder() {
+        // Hidden API (used by SystemUI's own overlays).
+        runCatching {
+            javaClass.getMethod("setReceiveInsetsIgnoringZOrder", Boolean::class.javaPrimitiveType).invoke(this, true)
+        }.onFailure { controller.log("receiveInsetsIgnoringZOrder unavailable: $it") }
     }
 
     private fun WindowManager.LayoutParams.setTrustedOverlay() {

@@ -27,7 +27,7 @@ object Hooks {
     private const val SHADE_WINDOW_CONTROLLER = "com.android.systemui.shade.NotificationShadeWindowControllerImpl"
     private const val SHADE_WINDOW_STATE = "com.android.systemui.shade.NotificationShadeWindowState"
     private const val NOTIFICATION_LISTENER = "com.android.systemui.statusbar.NotificationListener"
-    private const val APPLICATION = "com.android.systemui.application.impl.SystemUIApplicationImpl"
+    const val APPLICATION = "com.android.systemui.application.impl.SystemUIApplicationImpl"
 
     @Volatile var chargingHookActive = false
         private set
@@ -76,6 +76,9 @@ object Hooks {
                 XposedHelpers.findClass(SHADE_WINDOW_STATE, cl), after { p ->
                     val s = p.args[0] ?: return@after
                     fun b(name: String) = runCatching { XposedHelpers.getBooleanField(s, name) }.getOrDefault(false)
+                    val raw = listOf("shadeOrQsExpanded", "qsExpanded", "panelVisible", "keyguardShowing",
+                        "keyguardOccluded", "dozing", "bouncerShowing").joinToString { "$it=${b(it)}" }
+                    if (status["shadeRaw"] != raw) { status["shadeRaw"] = raw; log("shade: $raw") }
                     Island.onShadeState(
                         shadeOpen = b("shadeOrQsExpanded") || b("qsExpanded") || (b("panelVisible") && !b("keyguardShowing")),
                         keyguard = b("keyguardShowing") && !b("keyguardOccluded"),
@@ -119,20 +122,26 @@ object Hooks {
         status[name] = try {
             block(); "ok"
         } catch (t: Throwable) {
-            XposedBridge.log("HyperCapsule: hook '$name' failed: $t")
+            log("hook '$name' failed: $t")
             "failed: ${t.javaClass.simpleName}: ${t.message}"
         }
     }
 
     private fun before(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
-            try { fn(param) } catch (t: Throwable) { XposedBridge.log("HyperCapsule: $t") }
+            try { fn(param) } catch (t: Throwable) { log("$t") }
         }
+    }
+
+    /** Logs to the LSPosed log and to logcat (tag HyperCapsule) so it can be read over adb. */
+    fun log(msg: String) {
+        runCatching { XposedBridge.log("HyperCapsule: $msg") }
+        runCatching { android.util.Log.i("HyperCapsule", msg) }
     }
 
     private fun after(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
-            try { fn(param) } catch (t: Throwable) { XposedBridge.log("HyperCapsule: $t") }
+            try { fn(param) } catch (t: Throwable) { log("$t") }
         }
     }
 }

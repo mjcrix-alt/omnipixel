@@ -11,12 +11,28 @@ class HookEntry : IXposedHookLoadPackage {
         if (lp.packageName != Ipc.SYSTEMUI_PKG) return
         // SystemUI has helper processes (e.g. :screenshot); only the main one draws the status bar.
         if (lp.processName != Ipc.SYSTEMUI_PKG) return
+        // handleLoadPackage can be called more than once in SystemUI's process; only the call
+        // whose class loader actually has SystemUI's classes may install hooks, and only once.
+        // (A second call would overwrite the hook status and bump the crash-loop counter.)
+        val hasSystemUi = runCatching { lp.classLoader.loadClass(Hooks.APPLICATION) }.isSuccess
+        if (!hasSystemUi) {
+            Hooks.log("skipping load without SystemUI classes (first=${lp.isFirstApplication}, cl=${lp.classLoader})")
+            return
+        }
+        if (!installed.compareAndSet(false, true)) {
+            Hooks.log("skipping duplicate load (first=${lp.isFirstApplication})")
+            return
+        }
 
         val dir = lp.appInfo?.deviceProtectedDataDir ?: lp.appInfo?.dataDir
         val guard = SafeMode(File(dir ?: "/data/user_de/0/${Ipc.SYSTEMUI_PKG}", "hypercapsule_guard"))
         val safe = guard.enterAndCheck()
         if (safe) XposedBridge.log("HyperCapsule: SystemUI crash loop detected, starting in safe mode")
         Hooks.install(lp.classLoader, safe, guard)
+    }
+
+    companion object {
+        private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 }
 

@@ -75,6 +75,7 @@ object Island {
                                 appendLine("state: " + runCatching { c.debugState() }.getOrElse { "error: $it" })
                             }
                         }
+                        report.lines().forEach { Hooks.log("status: $it") }
                         context.sendBroadcast(Intent(Ipc.ACTION_STATUS).setPackage(Ipc.MODULE_PKG)
                             .putExtra(Ipc.EXTRA_STATUS, report.trim())
                             .putExtra(Ipc.EXTRA_SAFE_MODE, safeMode))
