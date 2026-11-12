@@ -23,9 +23,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,7 +78,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.sign
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -95,7 +101,11 @@ import kotlin.math.sin
 fun IslandRoot(c: IslandController) {
     val ctx = LocalContext.current
     val scheme = remember { Expressive.scheme(ctx) }
-    CompositionLocalProvider(LocalScheme provides scheme, LocalHaptics provides c::haptic) {
+    CompositionLocalProvider(
+        LocalScheme provides scheme,
+        LocalHaptics provides c::haptic,
+        LocalSliderHaptic provides c::sliderTick,
+    ) {
         IslandSurface(c)
     }
 }
@@ -211,6 +221,9 @@ private fun IslandSurface(c: IslandController) {
     // just being hidden, e.g. under the shade, where a relayout would cost a frame).
     LaunchedEffect(display.key) { if (!isHidden) c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS) }
 
+    val scope = rememberCoroutineScope()
+    val pull = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+
     // Nothing to draw while the system hides us: skip the whole tree (no animations or
     // blur running on SystemUI's main thread while the shade is being dragged).
     if (!c.systemAllows) return
@@ -220,6 +233,17 @@ private fun IslandSurface(c: IslandController) {
             Row(verticalAlignment = Alignment.Top) {
                 Box(
                     Modifier
+                        // Rubber-band stretch while dragging the pill (like the iPhone island):
+                        // it stretches towards the finger, anchored on the far side, and
+                        // springs back with a bounce on release.
+                        .graphicsLayer {
+                            val p = pull.value
+                            if (p != Offset.Zero && size.width > 0f) {
+                                transformOrigin = TransformOrigin(if (p.x >= 0f) 0f else 1f, if (p.y >= 0f) 0f else 1f)
+                                scaleX = 1f + abs(p.x) / size.width
+                                scaleY = 1f + abs(p.y) / size.height * 0.5f
+                            }
+                        }
                         // Alpha and corner are read inside the layer block, so animating them
                         // only updates the layer, without recomposition.
                         .graphicsLayer {
@@ -237,14 +261,28 @@ private fun IslandSurface(c: IslandController) {
                             )
                         }
                         .pointerInput(Unit) {
-                            var total = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { total = 0f },
+                            var total = Offset.Zero
+                            val limitX = PULL_LIMIT_X.toPx()
+                            val limitY = PULL_LIMIT_Y.toPx()
+                            fun release() {
+                                scope.launch { pull.animateTo(Offset.Zero, spring(dampingRatio = 0.42f, stiffness = 520f)) }
+                            }
+                            detectDragGestures(
+                                onDragStart = { total = Offset.Zero },
                                 onDragEnd = {
-                                    if (total < -24.dp.toPx()) c.onSwipe(up = true)
-                                    else if (total > 24.dp.toPx()) c.onSwipe(up = false)
+                                    // Mostly-vertical swipes still collapse (up) / expand (down).
+                                    if (abs(total.y) > abs(total.x)) {
+                                        if (total.y < -24.dp.toPx()) c.onSwipe(up = true)
+                                        else if (total.y > 24.dp.toPx()) c.onSwipe(up = false)
+                                    }
+                                    release()
                                 },
-                            ) { change, dy -> total += dy; change.consume() }
+                                onDragCancel = { release() },
+                            ) { change, d ->
+                                change.consume()
+                                total += d
+                                scope.launch { pull.snapTo(Offset(rubber(total.x, limitX), rubber(total.y, limitY))) }
+                            }
                         },
                 ) {
                     AnimatedContent(
@@ -368,6 +406,7 @@ private fun Bubble(
     val haptics = LocalHaptics.current
     val scope = rememberCoroutineScope()
     val dx = remember { Animatable(0f) }
+    val dy = remember { Animatable(0f) }
     val appear = remember { Animatable(if (appearInstantly) 1f else 0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, Expressive.bouncyFast()) }
     DisposableEffect(Unit) { onDispose(onGone) }
@@ -376,8 +415,48 @@ private fun Bubble(
         Modifier
             .padding(start = BUBBLE_GAP)
             .size(geo.h)
+            // Gestures sit outside the moving layer, so finger positions (and fling velocity)
+            // are measured in steady coordinates while the bubble follows the finger.
+            .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
+            .pointerInput(a.id) {
+                val threshold = (geo.h * SWAP_DISTANCE).toPx()
+                val flingVelocity = SWAP_FLING.toPx()
+                val velocity = VelocityTracker()
+                var armed = false
+                fun springBack() = scope.launch {
+                    launch { dx.animateTo(0f, Expressive.bouncyFast()) }
+                    dy.animateTo(0f, Expressive.bouncyFast())
+                }
+                // Any direction: thumbs naturally drag down-and-left. Only x decides the swap.
+                detectDragGestures(
+                    onDragStart = { armed = false; velocity.resetTracking() },
+                    onDragEnd = {
+                        val vx = velocity.calculateVelocity().x
+                        val flung = vx < -flingVelocity && dx.value < -threshold * 0.25f
+                        if (dx.value < -threshold || flung) {
+                            if (!armed) haptics(Haptic.Tick)
+                            onSwipedOnto(dx.value)
+                            c.onBubbleSwipe(a.id)
+                            // Normally this bubble leaves composition as it becomes the main
+                            // activity; spring back in case the swap didn't happen.
+                            scope.launch { delay(600); springBack() }
+                        } else springBack()
+                    },
+                    onDragCancel = { springBack() },
+                ) { change, d ->
+                    change.consume()
+                    velocity.addPosition(change.uptimeMillis, change.position)
+                    // Free to the left (towards the pill), rubber-banded elsewhere.
+                    val nextX = dx.value + if (dx.value + d.x > 0f) d.x * 0.3f else d.x
+                    val nextY = dy.value + d.y * 0.25f
+                    scope.launch { dx.snapTo(nextX); dy.snapTo(rubber(nextY, (geo.h * 0.4f).toPx())) }
+                    val past = nextX < -threshold
+                    if (past != armed) { armed = past; if (past) haptics(Haptic.Tick) }
+                }
+            }
             .graphicsLayer {
                 translationX = dx.value
+                translationY = dy.value
                 val s = 0.4f + 0.6f * appear.value
                 scaleX = s; scaleY = s
                 this.alpha = if (hidden) 0f else alpha() * appear.value.coerceIn(0f, 1f)
@@ -385,34 +464,7 @@ private fun Bubble(
                 clip = true
             }
             .background(Expressive.Island)
-            .onGloballyPositioned { onBounds(it.boundsInWindow()) }
-            .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
-            .pointerInput(a.id) {
-                val threshold = (geo.h * 0.9f).toPx()
-                var armed = false
-                detectHorizontalDragGestures(
-                    onDragStart = { armed = false },
-                    onDragEnd = {
-                        if (dx.value < -threshold) {
-                            onSwipedOnto(dx.value)
-                            c.onBubbleSwipe(a.id)
-                            // Normally this bubble leaves composition as it becomes the main
-                            // activity; spring back in case the swap didn't happen.
-                            scope.launch { delay(600); dx.animateTo(0f, Expressive.bouncyFast()) }
-                        } else {
-                            scope.launch { dx.animateTo(0f, Expressive.bouncyFast()) }
-                        }
-                    },
-                    onDragCancel = { scope.launch { dx.animateTo(0f, Expressive.bouncyFast()) } },
-                ) { change, d ->
-                    change.consume()
-                    // Free to the left (towards the pill), rubber-banded to the right.
-                    val next = dx.value + if (dx.value + d > 0f) d * 0.3f else d
-                    scope.launch { dx.snapTo(next) }
-                    val past = next < -threshold
-                    if (past != armed) { armed = past; if (past) haptics(Haptic.Tick) }
-                }
-            },
+            .onGloballyPositioned { onBounds(it.boundsInWindow()) },
         contentAlignment = Alignment.Center,
     ) { GlyphView(a.leading, geo.h * BUBBLE_GLYPH) }
 }
@@ -555,6 +607,16 @@ private fun SwapOverlay(
 private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
 
 private const val BUBBLE_GLYPH = 0.6f
+/** Drag a bubble this far left (× pill height) to swap it in. */
+private const val SWAP_DISTANCE = 0.5f
+/** …or flick it left at least this fast (per second). */
+private val SWAP_FLING = 500.dp
+private val PULL_LIMIT_X = 18.dp
+private val PULL_LIMIT_Y = 10.dp
+
+/** Rubber band: follows the finger at first, then resists, never passing [limit]. */
+private fun rubber(d: Float, limit: Float): Float =
+    if (limit <= 0f) 0f else sign(d) * limit * (1f - exp(-abs(d) / (limit * 2.5f)))
 private const val TOUCH_SETTLE_MS = 48L
 private const val FRAME_RATE_BOOST_MS = 1200L
 private const val CONTENT_OUT_MS = 110

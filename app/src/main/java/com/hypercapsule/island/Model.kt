@@ -30,10 +30,13 @@ sealed interface Trailing {
 }
 
 /** Kinds of haptic feedback, matched to the island's animations. */
-enum class Haptic { Expand, Collapse, Switch, Button, Tick, Long }
+enum class Haptic { Expand, Collapse, Switch, Button, Tick, Long, Edge }
 
 /** Lets UI pieces (buttons, bubbles) give haptic feedback through the controller. */
 val LocalHaptics = androidx.compose.runtime.staticCompositionLocalOf<(Haptic) -> Unit> { {} }
+
+/** Slider detent haptic; the argument is the slider's position 0..1. */
+val LocalSliderHaptic = androidx.compose.runtime.staticCompositionLocalOf<(Float) -> Unit> { {} }
 
 enum class Tone { Primary, Secondary, Tertiary, Positive, Negative, Muted, OnSurface }
 

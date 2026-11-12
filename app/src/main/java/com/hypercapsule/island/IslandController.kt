@@ -101,7 +101,7 @@ class IslandController(val ctx: Context) {
         get() {
             val c = config
             return c.enabled && screenOn && !shadeOpen && !dozing && !bouncer &&
-                (!keyguard || c.showOnLockscreen) && cutout != null
+                !keyguard && cutout != null // never on the lock screen
         }
 
     fun ordered(): List<LiveActivity> {
@@ -209,6 +209,9 @@ class IslandController(val ctx: Context) {
     fun onChargingStarted(level: Int): Boolean {
         val c = config
         if (!c.enabled || EventType.CHARGING_STARTED !in c.events) return false
+        // Only take over from the stock animation when the island can actually show it
+        // (not on the lock screen / AOD / with the shade open).
+        if (!systemAllows) return false
         main.post { postEvent(SystemEventsSource.charging(level)) }
         return c.replaceChargingAnimation
     }
@@ -326,6 +329,33 @@ class IslandController(val ctx: Context) {
         }.onFailure { log("haptic: $it") }
     }
 
+    private var lastSliderTick = 0L
+
+    /**
+     * Slider detent, like the Pixel brightness slider: a low tick per step whose strength
+     * follows the value (a subtle gradient, lighter at the low end), rate-limited.
+     */
+    fun sliderTick(fraction: Float) {
+        if (!config.haptics) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastSliderTick < SLIDER_TICK_MIN_MS) return
+        lastSliderTick = now
+        runCatching {
+            val v = vibrator
+            val f = fraction.coerceIn(0f, 1f)
+            if (v != null && v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)) {
+                val scale = 0.08f + 0.42f * f * f
+                v.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale).compose(),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH),
+                )
+            } else {
+                windowRef.view?.performHapticFeedback(HapticFeedbackConstants.SEGMENT_FREQUENT_TICK)
+            }
+        }.onFailure { log("slider haptic: $it") }
+    }
+
     private fun primitiveEffect(v: Vibrator, kind: Haptic): VibrationEffect? {
         val c = VibrationEffect.startComposition()
         val parts: List<Triple<Int, Float, Int>> = when (kind) {
@@ -346,6 +376,8 @@ class IslandController(val ctx: Context) {
             )
             Haptic.Button -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.7f, 0))
             Haptic.Tick -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.6f, 0))
+            // Slider hitting either end.
+            Haptic.Edge -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.5f, 0))
             Haptic.Long -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, 0))
         }
         val ids = parts.map { it.first }.distinct().toIntArray()
@@ -456,5 +488,6 @@ class IslandController(val ctx: Context) {
     companion object {
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
+        private const val SLIDER_TICK_MIN_MS = 18L
     }
 }

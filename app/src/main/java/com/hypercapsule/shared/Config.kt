@@ -75,7 +75,8 @@ data class Config(
     val hideStockChips: Boolean = true,
     /** Push the clock and status icons aside to make room for the island. */
     val reflowStatusBar: Boolean = true,
-    val showOnLockscreen: Boolean = true,
+    /** No longer used: the island never shows on the lock screen. Kept for saved settings. */
+    val showOnLockscreen: Boolean = false,
     /** Auto-expand the island for incoming calls (Hyper Island behaviour). */
     val expandIncomingCalls: Boolean = true,
     val eventDurationMs: Long = 2500,

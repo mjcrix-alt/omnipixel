@@ -20,7 +20,7 @@ sound mode, adaptive brightness, dark theme, auto-rotate, USB devices, and charg
 No ordinary notifications, by design.
 
 **Gestures**: tap to expand · hold to open the app · swipe up to collapse · swipe down to
-expand · tap the small bubble to swap two running activities.
+expand · up to three activities at once: tap a bubble to expand it, drag it onto the pill to make it the main one.
 
 ## Install
 

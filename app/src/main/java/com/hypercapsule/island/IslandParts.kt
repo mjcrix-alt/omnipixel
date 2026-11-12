@@ -64,6 +64,14 @@ import androidx.compose.ui.unit.sp
 import com.hypercapsule.shared.ActivityKind
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.core.snap
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import kotlin.math.roundToInt
 
 // ------------------------------------------------------------------ glyphs
 
@@ -321,14 +329,72 @@ private fun IconButtonX(icon: ImageVector, size: Dp, tone: Tone, filled: Boolean
 @Composable
 private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController) {
     val (level, max, set) = s
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        IconButtonX(Icons.Rounded.Remove, 44.dp, Tone.Secondary, filled = true) {
-            c.onInteraction(); set((level - 1).coerceAtLeast(1))
+    val haptics = LocalHaptics.current
+    val sliderTick = LocalSliderHaptic.current
+    val scheme = LocalScheme.current
+    val steps = (max - 1).coerceAtLeast(1)
+
+    // While dragging, the slider follows the finger; otherwise it shows the torch's level.
+    var dragFrac by remember { mutableStateOf<Float?>(null) }
+    var lastLevel by remember { mutableIntStateOf(level) }
+    var atEdge by remember { mutableStateOf(false) }
+    val target = dragFrac ?: ((level - 1f) / steps)
+    val shown by animateFloatAsState(
+        target,
+        if (dragFrac != null) snap() else Expressive.spatial(),
+        label = "torch",
+    )
+
+    fun moveTo(fraction: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        dragFrac = f
+        val lv = (f * steps).roundToInt() + 1
+        if (lv != lastLevel) {
+            lastLevel = lv
+            set(lv)
+            sliderTick(f)
         }
-        Box(Modifier.weight(1f)) { LinearBar(level / max.toFloat()) }
-        IconButtonX(Icons.Rounded.Add, 44.dp, Tone.Secondary, filled = true) {
-            c.onInteraction(); set((level + 1).coerceAtMost(max))
+        val edge = f <= 0f || f >= 1f
+        if (edge && !atEdge) haptics(Haptic.Edge)
+        atEdge = edge
+        c.onInteraction()
+    }
+
+    // Big M3 Expressive-style slider: drag or tap anywhere on the track.
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(scheme.surfaceContainerHighest)
+            .pointerInput(steps) {
+                detectTapGestures(
+                    onPress = { o -> lastLevel = level; atEdge = false },
+                    onTap = { o -> moveTo(o.x / size.width); dragFrac = null },
+                )
+            }
+            .pointerInput(steps) {
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> lastLevel = level; atEdge = false; moveTo(o.x / size.width) },
+                    onDragEnd = { dragFrac = null },
+                    onDragCancel = { dragFrac = null },
+                ) { change, _ ->
+                    change.consume()
+                    moveTo(change.position.x / size.width)
+                }
+            },
+    ) {
+        val fill = scheme.tertiary
+        Canvas(Modifier.matchParentSize()) {
+            // Fill never shrinks below a circle, so the icon always sits on it.
+            val w = size.height + (size.width - size.height) * shown
+            drawRoundRect(fill, size = Size(w, size.height), cornerRadius = CornerRadius(size.height / 2))
         }
+        Image(
+            rememberVectorPainter(Icons.Rounded.FlashlightOn), null,
+            colorFilter = ColorFilter.tint(scheme.onTertiary),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 14.dp).size(24.dp),
+        )
     }
 }
 

@@ -122,7 +122,6 @@ fun SettingsScreen(
                         cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
                     SwitchRow("Make room in the status bar", "Clock and icons slide aside around the island",
                         cfg.reflowStatusBar) { update(cfg.copy(reflowStatusBar = it)) }
-                    SwitchRow("Show on lock screen", null, cfg.showOnLockscreen) { update(cfg.copy(showOnLockscreen = it)) }
                     SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }
                     SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
                     SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
