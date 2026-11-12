@@ -229,15 +229,18 @@ private fun IslandSurface(c: IslandController) {
     // Status bar gap: symmetric around the camera, wide enough for the wider side.
     LaunchedEffect(compactW, bubbles.size, display.key, isHidden, geo) {
         if (display is Display.Expanded) return@LaunchedEffect // keep last compact footprint
-        if (isHidden || compactW <= 0) { c.reportFootprint(0); return@LaunchedEffect }
+        if (isHidden || compactW <= 0) { c.reportFootprint(0, 0); return@LaunchedEffect }
         with(density) {
-            val holeW = geo.holeW.toPx()
+            // Reach either side of the camera's centre; the status bar makes room per side, so
+            // a bubble on the right doesn't squeeze the clock and icons on the left.
+            val halfHole = geo.holeW.toPx() / 2
             val lead = geo.leadW.toPx()
             val bubbleW = (BUBBLE_GAP + geo.h).toPx()
-            val right = compactW - lead - holeW + if (bubbles.isNotEmpty()) bubbleW else 0f
-            val left = lead + if (bubbles.size >= 2) bubbleW else 0f
-            val side = max(left, right)
-            c.reportFootprint((holeW + 2 * side + 8.dp.toPx()).roundToInt())
+            val margin = 4.dp.toPx()
+            val trailing = compactW - lead - geo.holeW.toPx()
+            val left = halfHole + lead + (if (bubbles.size >= 2) bubbleW else 0f) + margin
+            val right = halfHole + trailing + (if (bubbles.isNotEmpty()) bubbleW else 0f) + margin
+            c.reportFootprint(left.roundToInt(), right.roundToInt())
         }
     }
 
@@ -490,7 +493,7 @@ private fun Bubble(
             // are measured in steady coordinates while the bubble follows the finger.
             .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
             .pointerInput(a.id, side) {
-                val threshold = (geo.h * SWAP_DISTANCE).toPx()
+                val threshold = SWAP_SWIPE.toPx()
                 val flingVelocity = SWAP_FLING.toPx()
                 val velocity = VelocityTracker()
                 // Raw finger travel, accumulated here: reading the Animatable instead would
@@ -512,8 +515,11 @@ private fun Bubble(
                     onDragEnd = {
                         val v = velocity.calculateVelocity().x * towards
                         val along = travel.x * towards
-                        val flung = v > flingVelocity && along > threshold * 0.25f
-                        if (along > threshold || flung) {
+                        val flung = v > flingVelocity && along > 0f
+                        // A short swipe is enough: towards the pill, or a clear swipe up/down
+                        // (anything except pulling it away from the pill).
+                        val vertical = abs(travel.y) > threshold * 1.5f && along > -threshold
+                        if (along > threshold || flung || vertical) {
                             if (!armed) haptics(Haptic.Tick)
                             onSwipedOnto(shown(travel).x)
                             c.onBubbleSwipe(a.id)
@@ -701,10 +707,10 @@ private val BUBBLE_TOUCH_EXTRA = 14.dp
 private const val HIDE_MS = 170
 private const val ID_LEFT = "leftBubble"
 private const val ID_OVERLAY = "swapOverlay"
-/** Drag a bubble this far left (× pill height) to swap it in. */
-private const val SWAP_DISTANCE = 0.5f
-/** …or flick it left at least this fast (per second). */
-private val SWAP_FLING = 500.dp
+/** A swipe this long on a bubble (towards the pill) swaps it in… */
+private val SWAP_SWIPE = 12.dp
+/** …or a flick towards the pill at least this fast (per second). */
+private val SWAP_FLING = 300.dp
 private val PULL_LIMIT_X = 18.dp
 private val PULL_LIMIT_Y = 10.dp
 

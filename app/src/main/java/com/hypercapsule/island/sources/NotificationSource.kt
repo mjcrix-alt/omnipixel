@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AvTimer
@@ -138,6 +139,7 @@ class NotificationSource(private val c: IslandController) {
             // Clock's timers & stopwatch (not alarms, which ring full-screen anyway).
             return n.category != Notification.CATEGORY_ALARM || x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
         }
+        if (metricOf(x)?.chronoBase != null) return true // MetricStyle timer/stopwatch
         return x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && x.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
     }
 
@@ -193,17 +195,27 @@ class NotificationSource(private val c: IslandController) {
     private fun timer(sbn: StatusBarNotification, n: Notification, x: Bundle): LiveActivity {
         val chrono = x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0
         val countDown = x.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
-        val stopwatch = n.category == CATEGORY_STOPWATCH || (chrono && !countDown)
-        val title = x.text(Notification.EXTRA_TITLE) ?: if (stopwatch) "Stopwatch" else "Timer"
+        // Android 17 MetricStyle (e.g. Google Clock's stopwatch): no title/text/chronometer,
+        // the time is a "metric" with a zero point on the elapsedRealtime clock.
+        val metric = if (chrono) null else metricOf(x)
+        val metricBase = metric?.chronoBase
+        val stopwatch = n.category == CATEGORY_STOPWATCH || (chrono && !countDown) ||
+            metric?.label?.contains("stopwatch", ignoreCase = true) == true ||
+            (metricBase != null && metric?.countDown != true)
+        val title = x.text(Notification.EXTRA_TITLE) ?: metric?.label ?: if (stopwatch) "Stopwatch" else "Timer"
         val text = x.text(Notification.EXTRA_TEXT)
         return LiveActivity(
             id = sbn.key,
             kind = ActivityKind.TIMER,
             leading = Glyph.Vector(if (stopwatch) Icons.Rounded.AvTimer else Icons.Rounded.Timer, Tone.Tertiary),
-            trailing = if (chrono) Trailing.Chrono(n.`when`, countDown, Tone.Tertiary)
-            else Trailing.Text(shortText(x) ?: text ?: title, Tone.Tertiary),
+            trailing = when {
+                chrono -> Trailing.Chrono(n.`when`, countDown, Tone.Tertiary)
+                metricBase != null -> Trailing.Chrono(metricBase, metric?.countDown == true, Tone.Tertiary)
+                metric?.text != null -> Trailing.Text(metric.text, Tone.Tertiary)
+                else -> Trailing.Text(shortText(x) ?: text ?: title, Tone.Tertiary)
+            },
             title = title,
-            subtitle = if (chrono) text else null,
+            subtitle = if (chrono || metricBase != null) text else null,
             actions = notificationActions(n, limit = 3),
             open = n.contentIntent?.let { pi -> { pi.sendFromIsland() } },
         )
@@ -215,6 +227,7 @@ class NotificationSource(private val c: IslandController) {
         val progress = progressOf(x)
         val chrono = x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0
         val short = shortText(x)
+        val metric = metricOf(x)
         val tint = n.color.takeIf { it != Notification.COLOR_DEFAULT && it != 0 }
         val icon = n.smallIcon?.let(::bitmap)
         return LiveActivity(
@@ -223,6 +236,8 @@ class NotificationSource(private val c: IslandController) {
             leading = icon?.let { Glyph.Mono(it, tint) } ?: Glyph.Vector(Icons.Rounded.Timer),
             trailing = when {
                 short != null -> Trailing.Text(short, Tone.Primary)
+                metric?.chronoBase != null -> Trailing.Chrono(metric.chronoBase, metric.countDown, Tone.Primary)
+                metric?.text != null -> Trailing.Text(metric.text, Tone.Primary)
                 progress != null -> Trailing.Progress(progress)
                 chrono -> Trailing.Chrono(n.`when`, x.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN), Tone.Primary)
                 else -> Trailing.Text(title.take(18), Tone.OnSurface)
@@ -260,6 +275,51 @@ class NotificationSource(private val c: IslandController) {
 
     private fun shortText(x: Bundle): String? = x.text(EXTRA_SHORT_CRITICAL_TEXT)
 
+    /** The critical metric of an Android 17 MetricStyle notification. */
+    private class Metric(val label: String?, val chronoBase: Long?, val countDown: Boolean, val text: String?)
+
+    /**
+     * Reads `android.metrics` (a list of {label, value} bundles; `android.metrics.criticalIndex`
+     * picks the one to show). A time value carries `zeroElapsedRealtime` (when it read 0:00 on
+     * the elapsedRealtime clock), which becomes a wall-clock base for a ticking chronometer.
+     * Anything else (paused time, numbers, text) is shown as fixed text.
+     */
+    private fun metricOf(x: Bundle): Metric? = runCatching {
+        val list = x.getParcelableArrayList(EXTRA_METRICS, Bundle::class.java)?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val m = list.getOrNull(x.getInt(EXTRA_METRICS_CRITICAL, 0)) ?: list.first()
+        val label = m.getCharSequence("label")?.toString()?.takeIf { it.isNotBlank() }
+        val v = m.getBundle("value") ?: return Metric(label, null, false, null)
+        val countDown = v.getBoolean("countDown")
+        val zero = v.getLong("zeroElapsedRealtime", -1L)
+        if (zero > 0L) {
+            val base = zero + (System.currentTimeMillis() - SystemClock.elapsedRealtime())
+            Metric(label, base, countDown, null)
+        } else {
+            Metric(label, null, countDown, metricText(v))
+        }
+    }.onFailure { c.log("metric: $it") }.getOrNull()
+
+    private fun metricText(v: Bundle): String? {
+        for (k in v.keySet()) {
+            if (k.startsWith("_") || k == "countDown" || k == "format") continue
+            @Suppress("DEPRECATION")
+            when (val o = v.get(k)) {
+                is CharSequence -> if (o.isNotBlank()) return o.toString()
+                is Long -> return if (k.contains("elapsed", true) || k.contains("duration", true) ||
+                    k.contains("paused", true) || k.contains("remaining", true)) formatDuration(o) else o.toString()
+                is Number -> return o.toString()
+            }
+        }
+        return null
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        val h = s / 3600; val m = (s / 60) % 60; val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+    }
+
     private fun Bundle.text(key: String): String? = getCharSequence(key)?.toString()?.takeIf { it.isNotBlank() }
 
     private fun appLabel(pkg: String): String = runCatching {
@@ -292,5 +352,8 @@ class NotificationSource(private val c: IslandController) {
         private const val CALL_TYPE_INCOMING = 1
         private const val CALL_TYPE_ONGOING = 2
         private const val CATEGORY_STOPWATCH = "stopwatch"
+        /** Notification.MetricStyle extras (Android 17). */
+        private const val EXTRA_METRICS = "android.metrics"
+        private const val EXTRA_METRICS_CRITICAL = "android.metrics.criticalIndex"
     }
 }

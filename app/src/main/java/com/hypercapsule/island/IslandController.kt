@@ -401,17 +401,22 @@ class IslandController(val ctx: Context) {
         refreshFootprint()
     }
 
-    private var lastFootprint = 0
+    private var footLeft = 0
+    private var footRight = 0
 
-    /** The UI reports how wide the status bar gap around the camera should be. */
-    fun reportFootprint(px: Int) {
-        lastFootprint = px
+    /**
+     * The UI reports how far the island reaches left and right of the camera's centre (px),
+     * so each side of the status bar only gives up the room it actually needs.
+     */
+    fun reportFootprint(left: Int, right: Int) {
+        footLeft = left
+        footRight = right
         refreshFootprint()
     }
 
     private fun refreshFootprint() {
-        val want = if (config.reflowStatusBar && systemAllows) lastFootprint else 0
-        StatusBarBridge.request(want)
+        val on = config.reflowStatusBar && systemAllows
+        StatusBarBridge.request(if (on) footLeft else 0, if (on) footRight else 0)
     }
 
     private fun loadConfig() {
