@@ -125,6 +125,21 @@ class IslandController(val ctx: Context) {
 
     fun handlesNotification(key: String) = key in shownKeys
 
+    /** One-line snapshot of why the island shows what it shows (for the status card). */
+    fun debugState(): String = buildString {
+        append("display=").append(display.key)
+        append(", enabled=").append(config.enabled)
+        append(", screenOn=").append(screenOn)
+        append(", shadeOpen=").append(shadeOpen)
+        append(", keyguard=").append(keyguard)
+        append(", dozing=").append(dozing)
+        append(", bouncer=").append(bouncer)
+        append(", statusBarVisible=").append(statusBarVisible)
+        append(", cutout=").append(cutout != null)
+        append(", activities=").append(activities.values.joinToString(prefix = "[", postfix = "]") { "${it.kind}:${it.id}" })
+        append(", allowedKinds=").append(config.activities.joinToString(prefix = "[", postfix = "]"))
+    }
+
     // ---------------------------------------------------------------- activities
 
     fun upsert(a: LiveActivity, notificationKey: String? = null) {
@@ -315,11 +330,15 @@ class IslandController(val ctx: Context) {
         }
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                when (intent.action) {
-                    Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
-                    Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
-                    Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
-                    Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
+                try {
+                    when (intent.action) {
+                        Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
+                        Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
+                        Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
+                        Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
+                    }
+                } catch (t: Throwable) {
+                    log("receiver ${intent.action}: $t")
                 }
             }
         }, filter, Context.RECEIVER_EXPORTED)

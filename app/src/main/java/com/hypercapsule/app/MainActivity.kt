@@ -15,6 +15,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.hypercapsule.shared.Ipc
 import kotlin.concurrent.thread
@@ -40,6 +41,8 @@ class MainActivity : ComponentActivity() {
                     initial = ConfigStore.load(this),
                     status = status,
                     safeMode = safeMode,
+                    cutout = remember { runCatching { display?.cutout?.boundingRectTop }.getOrNull() },
+                    statusBarPx = remember { statusBarHeightPx() },
                     onChange = { ConfigStore.save(this, it) },
                     onPing = ::ping,
                     onPreview = { ConfigStore.broadcast(this, Ipc.ACTION_PREVIEW, it) },
@@ -64,6 +67,11 @@ class MainActivity : ComponentActivity() {
         unregisterReceiver(statusReceiver)
         super.onStop()
     }
+
+    private fun statusBarHeightPx(): Int = runCatching {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (id != 0) resources.getDimensionPixelSize(id) else 0
+    }.getOrDefault(0)
 
     private fun restartSystemUi(delayMs: Long = 0) {
         Toast.makeText(this, "Restarting SystemUI…", Toast.LENGTH_SHORT).show()

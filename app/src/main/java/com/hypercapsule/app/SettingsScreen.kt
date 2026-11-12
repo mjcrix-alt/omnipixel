@@ -1,5 +1,8 @@
 package com.hypercapsule.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,9 +16,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -41,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.hypercapsule.shared.ActivityKind
@@ -54,6 +61,8 @@ fun SettingsScreen(
     initial: Config,
     status: String?,
     safeMode: Boolean,
+    cutout: android.graphics.Rect?,
+    statusBarPx: Int,
     onChange: (Config) -> Unit,
     onPing: () -> Unit,
     onPreview: (String) -> Unit,
@@ -61,6 +70,8 @@ fun SettingsScreen(
     onRearm: () -> Unit,
 ) {
     var cfg by remember { mutableStateOf(initial) }
+    /** Calibration values while a slider is being dragged (drives the preview live). */
+    var draft by remember { mutableStateOf<Config?>(null) }
     fun update(c: Config) { cfg = c; onChange(c) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -114,10 +125,10 @@ fun SettingsScreen(
                     SwitchRow("Show on lock screen", null, cfg.showOnLockscreen) { update(cfg.copy(showOnLockscreen = it)) }
                     SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }
                     SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
-                    SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s") {
+                    SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
                         update(cfg.copy(eventDurationMs = (it * 1000).toLong()))
                     }
-                    SliderRow("Auto-collapse expanded island", cfg.autoCollapseMs / 1000f, 3f..20f, "s") {
+                    SliderRow("Auto-collapse expanded island", cfg.autoCollapseMs / 1000f, 3f..20f, "s", step = 1f) {
                         update(cfg.copy(autoCollapseMs = (it * 1000).toLong()))
                     }
                 }
@@ -126,10 +137,15 @@ fun SettingsScreen(
             section("Fit around the camera", "Use the preview buttons while adjusting.")
             item {
                 SettingCard {
-                    SliderRow("Horizontal offset", cfg.offsetXDp, -20f..20f, "dp") { update(cfg.copy(offsetXDp = it)) }
-                    SliderRow("Vertical offset", cfg.offsetYDp, -10f..10f, "dp") { update(cfg.copy(offsetYDp = it)) }
-                    SliderRow("Gap beside camera", cfg.holePadHDp, 0f..16f, "dp") { update(cfg.copy(holePadHDp = it)) }
-                    SliderRow("Padding above/below camera", cfg.holePadVDp, 0f..12f, "dp") { update(cfg.copy(holePadVDp = it)) }
+                    IslandPreview(draft ?: cfg, cutout, statusBarPx, Modifier.padding(16.dp))
+                    SliderRow("Horizontal offset", cfg.offsetXDp, -20f..20f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(offsetXDp = it) }) { draft = null; update(cfg.copy(offsetXDp = it)) }
+                    SliderRow("Vertical offset", cfg.offsetYDp, -10f..10f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(offsetYDp = it) }) { draft = null; update(cfg.copy(offsetYDp = it)) }
+                    SliderRow("Gap beside camera", cfg.holePadHDp, 0f..16f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(holePadHDp = it) }) { draft = null; update(cfg.copy(holePadHDp = it)) }
+                    SliderRow("Padding above/below camera", cfg.holePadVDp, 0f..12f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(holePadVDp = it) }) { draft = null; update(cfg.copy(holePadVDp = it)) }
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { onPreview("charging") }) { Text("Charging") }
                         FilledTonalButton(onClick = { onPreview("activity") }) { Text("Live activity") }
@@ -189,16 +205,44 @@ private fun SwitchRow(
     }
 }
 
+/** Slider with − / + buttons on either side that nudge the value by [step]. */
 @Composable
-private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRange<Float>, unit: String, onDone: (Float) -> Unit) {
+private fun SliderRow(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    unit: String,
+    step: Float,
+    onLive: (Float) -> Unit = {},
+    onDone: (Float) -> Unit,
+) {
     var v by remember(value) { mutableFloatStateOf(value) }
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row {
+    fun nudge(delta: Float) {
+        // Snap to the step grid so repeated taps land on round values.
+        v = (((v + delta) / step).roundToInt() * step).coerceIn(range.start, range.endInclusive)
+        onDone(v)
+    }
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(horizontal = 8.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text("${(v * 10).roundToInt() / 10f} $unit", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(value = v, onValueChange = { v = it }, valueRange = range, onValueChangeFinished = { onDone(v) })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { nudge(-step) }, enabled = v > range.start) {
+                Icon(Icons.Rounded.Remove, contentDescription = "Decrease $title")
+            }
+            Slider(
+                value = v,
+                onValueChange = { v = it; onLive(it) },
+                valueRange = range,
+                onValueChangeFinished = { onDone(v) },
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { nudge(step) }, enabled = v < range.endInclusive) {
+                Icon(Icons.Rounded.Add, contentDescription = "Increase $title")
+            }
+        }
     }
 }
 
@@ -240,6 +284,14 @@ private fun StatusCard(status: String?, safeMode: Boolean, onPing: () -> Unit, o
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
+                if (status != null) {
+                    val ctx = LocalContext.current
+                    IconButton(onClick = {
+                        ctx.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("HyperCapsule status", status))
+                        Toast.makeText(ctx, "Status copied", Toast.LENGTH_SHORT).show()
+                    }) { Icon(Icons.Rounded.ContentCopy, "Copy status") }
+                }
                 IconButton(onClick = onPing) { Icon(Icons.Rounded.Refresh, "Refresh status") }
             }
             Text(

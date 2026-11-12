@@ -30,6 +30,7 @@ class MediaSource(private val c: IslandController) {
     /** Sessions found through media notifications (notification key -> token). */
     private val fromNotifications = mutableMapOf<String, MediaSession.Token>()
     private var listenerError: String? = null
+    private var outcome = "idle"
 
     fun start() {
         try {
@@ -83,22 +84,29 @@ class MediaSource(private val c: IslandController) {
 
     /** Runs on SystemUI's main looper: never let an exception escape. */
     private inline fun safe(fn: () -> Unit) {
-        try { fn() } catch (t: Throwable) { c.log("media: $t") }
+        try { fn() } catch (t: Throwable) {
+            c.log("media: $t")
+            com.hypercapsule.xposed.Hooks.status["mediaError"] = "${t.javaClass.simpleName}: ${t.message}"
+        }
     }
 
     private fun report() {
         val mode = if (listenerError == null) "ok" else "notifications only (listener: $listenerError)"
         val playing = callbacks.keys.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         com.hypercapsule.xposed.Hooks.status["media"] =
-            "$mode, ${callbacks.size} session(s)" + (playing?.let { ", playing: ${it.packageName}" } ?: "")
+            "$mode, ${callbacks.size} session(s)" + (playing?.let { ", playing: ${it.packageName}" } ?: "") + ", $outcome"
     }
 
     private fun refresh() {
-        report()
+        try { refreshInner() } finally { report() }
+    }
+
+    private fun refreshInner() {
         val ctrls = callbacks.keys
         val playing = ctrls.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         val current = playing ?: ctrls.firstOrNull { it.sessionToken == shownToken }
-        if (current == null || current.metadata == null) { hide(); return }
+        if (current == null) { outcome = "nothing playing"; hide(); return }
+        if (current.metadata == null) { outcome = "no metadata from ${current.packageName}"; hide(); return }
 
         shownToken = current.sessionToken
         val state = current.playbackState
@@ -141,6 +149,7 @@ class MediaSource(private val c: IslandController) {
                 ),
             )
         )
+        outcome = "shown: ${current.packageName}"
     }
 
     private fun hide() {

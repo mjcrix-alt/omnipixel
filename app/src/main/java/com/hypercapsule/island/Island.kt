@@ -70,7 +70,10 @@ object Island {
                         val report = buildString {
                             appendLine("Build: ${Build.ID} (${Build.VERSION.RELEASE})")
                             Hooks.status.forEach { (k, v) -> appendLine("$k: $v") }
-                            if (controller != null) appendLine("island: running")
+                            controller?.let { c ->
+                                appendLine("island: running")
+                                appendLine("state: " + runCatching { c.debugState() }.getOrElse { "error: $it" })
+                            }
                         }
                         context.sendBroadcast(Intent(Ipc.ACTION_STATUS).setPackage(Ipc.MODULE_PKG)
                             .putExtra(Ipc.EXTRA_STATUS, report.trim())

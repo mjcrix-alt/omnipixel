@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hypercapsule.shared.IslandGeometry
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -79,23 +80,15 @@ private fun IslandSurface(c: IslandController) {
     if (c.screenWidth <= 0) return
 
     val geo = with(density) {
-        val padH = cfg.holePadHDp.dp
-        val padV = cfg.holePadVDp.dp
-        // The camera hole is round, but on Pixels the cutout's bounding rect can run from the
-        // top of the screen down to the hole, so its height overstates the hole. Use the
-        // smaller side as the hole's diameter and centre on the hole itself.
-        val hole = minOf(cut.width(), cut.height()).toDp()
-        val holeCy = cut.bottom.toDp() - hole / 2
-        var h = hole + padV * 2
-        if (c.statusBarHeight > 0) h = h.coerceAtMost(c.statusBarHeight.toDp())
+        val g = IslandGeometry.compute(cut, c.statusBarHeight, this.density, cfg)
         Geo(
-            holeW = hole + padH * 2,
-            h = h,
-            top = (holeCy - h / 2 + cfg.offsetYDp.dp).coerceAtLeast(0.dp),
-            cx = cut.exactCenterX().toDp() + cfg.offsetXDp.dp,
+            holeW = g.holeW.dp,
+            h = g.h.dp,
+            top = g.top.dp,
+            cx = g.cx.dp,
             screenW = c.screenWidth.toDp(),
-            cutoutBottom = cut.bottom.toDp(),
-            leadW = h * 1.25f,
+            cutoutBottom = g.cutoutBottom.dp,
+            leadW = g.leadW.dp,
             cardW = c.screenWidth.toDp() - 24.dp,
         )
     }
