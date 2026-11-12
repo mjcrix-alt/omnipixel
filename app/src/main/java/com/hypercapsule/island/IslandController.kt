@@ -228,6 +228,11 @@ class IslandController(val ctx: Context) {
         }
     }
 
+    /** A touch landed somewhere else on screen: minimise the expanded island. */
+    fun onOutsideTouch() {
+        if (expanded) collapse()
+    }
+
     fun onSecondaryTap() {
         val second = ordered().getOrNull(1) ?: return
         haptic()

@@ -27,6 +27,12 @@ object Expressive {
     fun <T> spatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.72f, stiffness = 380f)
     fun <T> spatialSlow(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.8f, stiffness = 200f)
     fun <T> effects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 1600f)
+
+    // Island morph: visibly springy (overshoots a little and settles), like Hyper Island.
+    fun <T> bouncy(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.58f, stiffness = 420f)
+    fun <T> bouncyFast(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.52f, stiffness = 650f)
+    /** Content blur while it enters/leaves, in dp. */
+    const val MORPH_BLUR_DP = 14f
     fun <T> effectsSlow(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 800f)
 
     val Positive = Color(0xFF7CDB8A)

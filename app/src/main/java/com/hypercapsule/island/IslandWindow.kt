@@ -7,6 +7,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Region
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -44,6 +45,14 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent { IslandRoot(controller) }
+            // With FLAG_WATCH_OUTSIDE_TOUCH, a touch anywhere outside our touchable region
+            // arrives as ACTION_OUTSIDE (then goes to whatever is under it as usual).
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    runCatching { controller.onOutsideTouch() }.onFailure { controller.log("outside: $it") }
+                    true
+                } else false
+            }
             setOnApplyWindowInsetsListener { _, insets ->
                 runCatching { onInsets(insets) }.onFailure { controller.log("insets: $it") }
                 insets
@@ -58,6 +67,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             TYPE_NAVIGATION_BAR_PANEL,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,

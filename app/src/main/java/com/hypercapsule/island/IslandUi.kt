@@ -3,6 +3,12 @@ package com.hypercapsule.island
 import android.graphics.Rect
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -113,8 +119,8 @@ private fun IslandSurface(c: IslandController) {
         is Display.Hidden -> geo.cx - geo.holeW / 2
         else -> geo.cx - geo.holeW / 2 - geo.leadW
     }
-    val x by animateFloatAsState(targetX.value, Expressive.spatial(), label = "x")
-    val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.spatial(), label = "corner")
+    val x by animateFloatAsState(targetX.value, Expressive.bouncy(), label = "x")
+    val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.bouncy(), label = "corner")
     val alpha by animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
 
     // Bounds change on every animation frame. Keep them out of Compose state (writing state
@@ -192,14 +198,16 @@ private fun IslandSurface(c: IslandController) {
                         transitionSpec = {
                             // Old content leaves quickly, new content arrives just after, so the
                             // two never overlap mid-morph; the container size does the stretching.
-                            (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_OUT_MS, easing = LinearOutSlowInEasing)) +
-                                scaleIn(Expressive.spatialFast(), initialScale = 0.92f)) togetherWith
+                            // Each side also blurs (see morphBlur below).
+                            (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS, easing = LinearOutSlowInEasing)) +
+                                scaleIn(Expressive.bouncyFast(), initialScale = 0.86f)) togetherWith
                                 (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
-                                    scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.96f)) using
-                                SizeTransform(clip = true) { _, _ -> Expressive.spatial() }
+                                    scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.94f)) using
+                                SizeTransform(clip = true) { _, _ -> Expressive.bouncy() }
                         },
                         label = "island",
                     ) { d ->
+                        Box(Modifier.morphBlur(this)) {
                         when (d) {
                             is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
                             is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
@@ -220,15 +228,17 @@ private fun IslandSurface(c: IslandController) {
                                 )
                             }
                         }
+                        }
                     }
                 }
 
                 val secondary = (display as? Display.Compact)?.secondary
                 AnimatedVisibility(
                     visible = secondary != null,
-                    enter = fadeIn(Expressive.effects()) + scaleIn(Expressive.spatialFast(), initialScale = 0.4f),
+                    enter = fadeIn(Expressive.effects()) + scaleIn(Expressive.bouncyFast(), initialScale = 0.4f),
                     exit = fadeOut(Expressive.effects()) + scaleOut(Expressive.effects(), targetScale = 0.4f),
                 ) {
+                    val blurScope = this
                     val s = secondary?.let { c.liveById(it.id) ?: it }
                     Box(
                         Modifier
@@ -240,7 +250,21 @@ private fun IslandSurface(c: IslandController) {
                             .pointerInput(Unit) { detectTapGestures(onTap = { c.onSecondaryTap() }) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (s != null) GlyphView(s.leading, geo.h * 0.6f)
+                        // Swapping activities: the bubble's glyph blurs across too.
+                        AnimatedContent(
+                            targetState = s,
+                            contentKey = { it?.id },
+                            transitionSpec = {
+                                (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS)) +
+                                    scaleIn(Expressive.bouncyFast(), initialScale = 0.6f)) togetherWith
+                                    fadeOut(tween(CONTENT_OUT_MS))
+                            },
+                            label = "bubble",
+                        ) { b ->
+                            Box(Modifier.morphBlur(this).morphBlur(blurScope)) {
+                                if (b != null) GlyphView(b.leading, geo.h * 0.6f)
+                            }
+                        }
                     }
                 }
                 if (secondary == null) LaunchedEffect(Unit) { bubbleBounds.value = null }
@@ -277,5 +301,22 @@ private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
 
 private const val TOUCH_SETTLE_MS = 48L
 private const val FRAME_RATE_BOOST_MS = 1200L
-private const val CONTENT_OUT_MS = 90
-private const val CONTENT_IN_MS = 180
+private const val CONTENT_OUT_MS = 110
+private const val CONTENT_IN_MS = 230
+private const val CONTENT_IN_DELAY_MS = 60
+
+/**
+ * Blurs content while it enters or leaves (sharp when fully visible). The radius is read in
+ * the layer block, so it animates without recomposition; no RenderEffect when sharp.
+ */
+@Composable
+private fun Modifier.morphBlur(scope: AnimatedVisibilityScope): Modifier {
+    val blur by scope.transition.animateFloat(
+        transitionSpec = { spring(dampingRatio = 1f, stiffness = 420f) },
+        label = "blur",
+    ) { if (it == EnterExitState.Visible) 0f else Expressive.MORPH_BLUR_DP }
+    return graphicsLayer {
+        val r = blur.dp.toPx()
+        renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+    }
+}
