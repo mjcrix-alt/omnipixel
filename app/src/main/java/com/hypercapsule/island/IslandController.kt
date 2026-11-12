@@ -220,7 +220,9 @@ class IslandController(val ctx: Context) {
 
     fun onTap() {
         when {
-            expanded -> collapse(feedback = true)
+            // Taps inside the expanded card just keep it open; it collapses on a tap outside
+            // it (onOutsideTouch) or a swipe up.
+            expanded -> scheduleAutoCollapse()
             event != null -> { haptic(Haptic.Tick); advanceEvent() }
             ordered().isNotEmpty() -> expand()
         }

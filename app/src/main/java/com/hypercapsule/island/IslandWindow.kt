@@ -172,6 +172,18 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         }.onFailure { controller.log("setShown: $it") }
     }
 
+    /** Grow the window (never shrink) so a tall expanded card isn't cut off at the bottom. */
+    fun ensureHeight(px: Int) {
+        runCatching {
+            val v = view ?: return
+            val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+            if (px > lp.height && v.isAttachedToWindow) {
+                lp.height = px
+                wm.updateViewLayout(v, lp)
+            }
+        }.onFailure { controller.log("ensureHeight: $it") }
+    }
+
     /** Called by the UI with the island's bounds in window coordinates. */
     fun setTouchBounds(r: Rect?) {
         val next = r ?: Rect()

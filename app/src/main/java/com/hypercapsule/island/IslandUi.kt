@@ -190,24 +190,44 @@ private fun IslandSurface(c: IslandController) {
     }
     LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
 
-    // Bounds change on every animation frame. Keep them out of Compose state (writing state
-    // here would recompose the whole island each frame) and apply the touch region once the
-    // island has settled, instead of relayouting the window every frame.
-    val pillBounds = remember { MutableStateFlow<GRect?>(null) }
-    val bubbleBounds = remember { MutableStateFlow<Map<String, GRect>>(emptyMap()) }
-    LaunchedEffect(isHidden) {
-        if (isHidden) { c.windowTouch(null); return@LaunchedEffect }
-        combine(pillBounds, bubbleBounds) { p, b ->
-            (listOfNotNull(p) + b.values)
-                .map { Rect(it.left.toInt(), it.top.toInt(), it.right.roundToInt(), it.bottom.roundToInt()) }
-                .reduceOrNull { a, r -> Rect(a).apply { union(r) } }
-        }.debounce(TOUCH_SETTLE_MS).collect { c.windowTouch(it) }
-    }
-
-    // Width of the compact content at its *target* size (AnimatedContent measures the new
-    // content at full size straight away), so the status bar makes room once, up front,
-    // rather than being relaid out on every frame of the animation.
+    // Size of the compact content / expanded card at their *target* size (AnimatedContent
+    // measures the new content at full size straight away). The status bar room and the
+    // touchable region are set from these once, up front, not from animated bounds.
     var compactW by remember { mutableIntStateOf(0) }
+    var expandedH by remember { mutableIntStateOf(0) }
+
+    // Touchable region = where the island is going to be, applied the moment it starts
+    // animating. (Waiting for the bouncy spring to settle left most of the expanded card
+    // tap-through for the better part of a second.)
+    LaunchedEffect(display.key, compactW, expandedH, bubbles.size, geo, isHidden) {
+        if (isHidden) { c.windowTouch(null); return@LaunchedEffect }
+        with(density) {
+            val top = geo.top.toPx().roundToInt()
+            val r: Rect = when (display) {
+                is Display.Expanded -> {
+                    if (expandedH <= 0) return@LaunchedEffect
+                    val left = ((geo.screenW - geo.cardW) / 2).toPx().roundToInt()
+                    // Make sure the window is tall enough that no part of the card is cut off.
+                    c.windowRef.ensureHeight(top + expandedH + 16.dp.toPx().roundToInt())
+                    Rect(left, top, left + geo.cardW.toPx().roundToInt(), top + expandedH)
+                }
+                else -> {
+                    if (compactW <= 0) return@LaunchedEffect
+                    val h = geo.h.toPx().roundToInt()
+                    val bubble = (BUBBLE_GAP + geo.h).toPx().roundToInt()
+                    val touchH = (geo.h + BUBBLE_TOUCH_EXTRA).toPx().roundToInt()
+                    val pillLeft = geo.pillLeft.toPx().roundToInt()
+                    Rect(
+                        pillLeft - if (bubbles.size >= 2) bubble else 0,
+                        top,
+                        pillLeft + compactW + if (bubbles.isNotEmpty()) bubble else 0,
+                        top + if (bubbles.isNotEmpty()) touchH else h,
+                    )
+                }
+            }
+            c.windowTouch(r)
+        }
+    }
 
     // Reordering (a bubble swiped onto the pill): detect it during composition, so the real
     // pill and bubbles are hidden from the very first frame while the overlay moves them.
@@ -279,7 +299,6 @@ private fun IslandSurface(c: IslandController) {
                             clip = true
                         }
                         .background(Expressive.Island)
-                        .onGloballyPositioned { pillBounds.value = it.boundsInWindow() }
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onPress = { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS); c.onInteraction() },
@@ -347,11 +366,13 @@ private fun IslandSurface(c: IslandController) {
                                 }
                                 is Display.Expanded -> {
                                     val a = c.liveById(d.activity.id) ?: d.activity
-                                    ExpandedCard(
-                                        a, c,
-                                        width = geo.cardW,
-                                        topPad = geo.cutoutBottom - geo.top + 12.dp,
-                                    )
+                                    Box(Modifier.onSizeChanged { if (d.key == display.key) expandedH = it.height }) {
+                                        ExpandedCard(
+                                            a, c,
+                                            width = geo.cardW,
+                                            topPad = geo.cutoutBottom - geo.top + 12.dp,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -370,8 +391,6 @@ private fun IslandSurface(c: IslandController) {
                             appearInstantly = swapping,
                             alpha = { alpha },
                             c = c,
-                            onBounds = { r -> bubbleBounds.update { it + (b.id to r) } },
-                            onGone = { bubbleBounds.update { it - b.id } },
                             onSwipedOnto = { dx -> releaseDx[b.id] = dx },
                         )
                     }
@@ -389,8 +408,6 @@ private fun IslandSurface(c: IslandController) {
                             appearInstantly = swapping,
                             alpha = { alpha },
                             c = c,
-                            onBounds = { r -> bubbleBounds.update { it + (b.id to r) } },
-                            onGone = { bubbleBounds.update { it - b.id } },
                             onSwipedOnto = { dx -> releaseDx[b.id] = dx },
                         )
                     }
@@ -471,8 +488,6 @@ private fun Bubble(
     appearInstantly: Boolean,
     alpha: () -> Float,
     c: IslandController,
-    onBounds: (GRect) -> Unit,
-    onGone: () -> Unit,
     onSwipedOnto: (Float) -> Unit,
 ) {
     val haptics = LocalHaptics.current
@@ -481,14 +496,12 @@ private fun Bubble(
     val dy = remember { Animatable(0f) }
     val appear = remember { Animatable(if (appearInstantly) 1f else 0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, Expressive.bouncyFast()) }
-    DisposableEffect(Unit) { onDispose(onGone) }
     val towards = -side.toFloat() // direction of the pill along x
 
     // The touch target is taller than the bubble (it extends below it), since thumbs land low.
     Box(
         Modifier
             .size(geo.h, geo.h + BUBBLE_TOUCH_EXTRA)
-            .onGloballyPositioned { onBounds(it.boundsInWindow()) }
             // Gestures sit outside the moving layer, so finger positions (and fling velocity)
             // are measured in steady coordinates while the bubble follows the finger.
             .pointerInput(a.id) { detectTapGestures(onTap = { c.onBubbleTap(a.id) }) }
@@ -717,7 +730,6 @@ private val PULL_LIMIT_Y = 10.dp
 /** Rubber band: follows the finger at first, then resists, never passing [limit]. */
 private fun rubber(d: Float, limit: Float): Float =
     if (limit <= 0f) 0f else sign(d) * limit * (1f - exp(-abs(d) / (limit * 2.5f)))
-private const val TOUCH_SETTLE_MS = 48L
 private const val FRAME_RATE_BOOST_MS = 1200L
 private const val CONTENT_OUT_MS = 110
 private const val CONTENT_IN_MS = 230
