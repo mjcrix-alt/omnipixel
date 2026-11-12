@@ -416,7 +416,7 @@ private fun IslandSurface(c: IslandController) {
                     transformOrigin = TransformOrigin((holeX - px) / pl.width, (holeY - py) / pl.height)
                     scaleX = 1f + (holeD / pl.width - 1f) * a
                     scaleY = 1f + (holeD / pl.height - 1f) * a
-                    alpha = (1f - a * a).coerceIn(0f, 1f)
+                    this.alpha = (1f - a * a).coerceIn(0f, 1f)
                 }
             }
         layout(constraints.maxWidth, constraints.maxHeight) {

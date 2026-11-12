@@ -13,7 +13,8 @@ android {
         minSdk = 34
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        // CI sets VERSION_NAME (1.0, 1.1, ...); see .github/workflows/build.yml.
+        versionName = System.getenv("VERSION_NAME") ?: "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
     }
 
     signingConfigs {

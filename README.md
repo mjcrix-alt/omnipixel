@@ -34,7 +34,7 @@ If SystemUI crash-loops, the module drops into safe mode automatically after thr
 
 ## Building
 
-CI builds a release APK on every push (`.github/workflows/build.yml`). For updates to install
+CI builds a release APK on every push (`.github/workflows/build.yml`) and publishes it as a GitHub release: 1.0 first, then 1.1, 1.2, … (1.9 is followed by 2.0). Push a `vX.Y` tag to release a specific version. For updates to install
 over each other, set these repository secrets once:
 
 - `SIGNING_KEYSTORE_BASE64`: base64 of a release keystore
