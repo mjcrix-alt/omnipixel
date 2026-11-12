@@ -5,7 +5,16 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
@@ -143,6 +152,26 @@ private fun IslandSurface(c: IslandController) {
     var compactW by remember { mutableIntStateOf(0) }
     val hasSecondary = (display as? Display.Compact)?.secondary != null
 
+    // Swapping the two running activities (tap on the bubble): detect Compact(a, b) -> Compact(b, a)
+    // during composition so the real glyphs are hidden from the very first frame of the swap.
+    val lastDisplay = remember { arrayOfNulls<Display>(1) }
+    val swap = remember(display.key) {
+        val p = lastDisplay[0] as? Display.Compact
+        val n = display as? Display.Compact
+        if (p != null && n != null && p.secondary != null &&
+            p.secondary.id == n.activity.id && n.secondary?.id == p.activity.id
+        ) Swap(fromMain = p.activity, fromBubble = p.secondary, oldWidthPx = compactW) else null
+    }
+    SideEffect { lastDisplay[0] = display }
+    val swapProgress = remember(swap) { Animatable(0f) }
+    var swapDone by remember { mutableStateOf<Swap?>(null) }
+    val swapping = swap != null && swapDone !== swap
+    LaunchedEffect(swap) {
+        if (swap == null) return@LaunchedEffect
+        swapProgress.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 360f))
+        swapDone = swap
+    }
+
     // Status bar gap: symmetric around the camera, wide enough for the wider side.
     LaunchedEffect(compactW, hasSecondary, display.key, isHidden, geo) {
         if (display is Display.Expanded) return@LaunchedEffect // keep last compact footprint
@@ -210,12 +239,12 @@ private fun IslandSurface(c: IslandController) {
                         Box(Modifier.morphBlur(this)) {
                         when (d) {
                             is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
-                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
+                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo, hideLeading = false) {
                                 if (d.key == display.key) compactW = it
                             }
                             is Display.Compact -> {
                                 val a = c.liveById(d.activity.id) ?: d.activity
-                                CompactRow(a.leading, a.trailing, geo) {
+                                CompactRow(a.leading, a.trailing, geo, hideLeading = swapping) {
                                     if (d.key == display.key) compactW = it
                                 }
                             }
@@ -262,17 +291,24 @@ private fun IslandSurface(c: IslandController) {
                             label = "bubble",
                         ) { b ->
                             Box(Modifier.morphBlur(this).morphBlur(blurScope)) {
-                                if (b != null) GlyphView(b.leading, geo.h * 0.6f)
+                                // Hidden while the swap overlay flies the glyphs across.
+                                if (b != null && !swapping) GlyphView(b.leading, geo.h * 0.6f)
                             }
                         }
                     }
                 }
                 if (secondary == null) LaunchedEffect(Unit) { bubbleBounds.value = null }
             }
+            // Drawn above (and outside the clip of) both the pill and the bubble.
+            if (swapping && swap != null) {
+                SwapOverlay(swap, swapProgress, geo, { compactW }, alpha, c)
+            }
         },
     ) { measurables, constraints ->
         val p = measurables.first().measure(Constraints())
+        val overlay = measurables.getOrNull(1)?.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
         layout(constraints.maxWidth, constraints.maxHeight) {
+            overlay?.place(0, 0, zIndex = 1f)
             p.place(x.dp.roundToPx(), geo.top.roundToPx())
         }
     }
@@ -280,7 +316,13 @@ private fun IslandSurface(c: IslandController) {
 
 /** Leading glyph | camera gap | trailing content. [onWidth] gets the row's width in px. */
 @Composable
-private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (Int) -> Unit = {}) {
+private fun CompactRow(
+    leading: Glyph,
+    trailing: Trailing,
+    geo: Geo,
+    hideLeading: Boolean,
+    onWidth: (Int) -> Unit = {},
+) {
     Row(
         Modifier.height(geo.h).onSizeChanged { onWidth(it.width) },
         verticalAlignment = Alignment.CenterVertically,
@@ -288,7 +330,7 @@ private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (I
         Box(
             Modifier.width(geo.leadW).fillMaxHeight().padding(start = geo.h * 0.3f),
             contentAlignment = Alignment.CenterStart,
-        ) { GlyphView(leading, geo.h * 0.62f) }
+        ) { if (!hideLeading) GlyphView(leading, geo.h * 0.62f) }
         Spacer(Modifier.width(geo.holeW))
         Box(
             Modifier.widthIn(min = geo.leadW).fillMaxHeight().padding(start = 2.dp, end = geo.h * 0.34f),
@@ -298,6 +340,73 @@ private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (I
 }
 
 private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
+
+/** A swap of the main activity and the bubble, captured when it starts. */
+private class Swap(val fromMain: LiveActivity, val fromBubble: LiveActivity, val oldWidthPx: Int)
+
+/**
+ * Flies the two leading glyphs into each other's places along crossing arcs: the main one
+ * out to the bubble, the bubble's one into the pill. They swell and blur slightly mid-flight.
+ * Positions are window coordinates; [newWidthPx] is read every frame (it settles once the
+ * new compact content has been measured), and the progress is only read in layout/draw.
+ */
+@Composable
+private fun SwapOverlay(
+    swap: Swap,
+    progress: Animatable<Float, AnimationVector1D>,
+    geo: Geo,
+    newWidthPx: () -> Int,
+    alpha: Float,
+    c: IslandController,
+) {
+    val density = LocalDensity.current
+    val pillX = geo.cx - geo.holeW / 2 - geo.leadW
+    val mainSize = geo.h * 0.62f
+    val bubbleSize = geo.h * 0.6f
+    val centreY = geo.top + geo.h / 2
+    val lead = Offset(with(density) { (pillX + geo.h * 0.3f + mainSize / 2).toPx() }, with(density) { centreY.toPx() })
+    fun bubbleCentre(widthPx: Int) = with(density) {
+        Offset(pillX.toPx() + widthPx + (6.dp + geo.h / 2).toPx(), centreY.toPx())
+    }
+    val arc = with(density) { 5.dp.toPx() }
+    val blurMax = with(density) { 5.dp.toPx() }
+
+    @Composable
+    fun Flying(glyph: Glyph, size: Dp, from: () -> Offset, to: () -> Offset, arcSign: Float) {
+        Box(
+            Modifier
+                .offset {
+                    val t = progress.value
+                    val a = from(); val b = to()
+                    val bump = sin(PI * t.coerceIn(0f, 1f)).toFloat()
+                    val half = size.toPx() / 2
+                    IntOffset(
+                        (a.x + (b.x - a.x) * t - half).roundToInt(),
+                        (a.y + (b.y - a.y) * t - half + arcSign * arc * bump).roundToInt(),
+                    )
+                }
+                .size(size)
+                .graphicsLayer {
+                    val bump = sin(PI * progress.value.coerceIn(0f, 1f)).toFloat()
+                    this.alpha = alpha
+                    scaleX = 1f + 0.18f * bump
+                    scaleY = scaleX
+                    val r = blurMax * bump
+                    renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+                },
+            contentAlignment = Alignment.Center,
+        ) { GlyphView(glyph, size) }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        val main = c.liveById(swap.fromMain.id) ?: swap.fromMain
+        val bub = c.liveById(swap.fromBubble.id) ?: swap.fromBubble
+        // Old main glyph: pill -> new bubble position (over the top).
+        Flying(main.leading, bubbleSize, { lead }, { bubbleCentre(newWidthPx()) }, arcSign = -1f)
+        // Old bubble glyph: old bubble position -> pill (underneath).
+        Flying(bub.leading, mainSize, { bubbleCentre(swap.oldWidthPx) }, { lead }, arcSign = 1f)
+    }
+}
 
 private const val TOUCH_SETTLE_MS = 48L
 private const val FRAME_RATE_BOOST_MS = 1200L
