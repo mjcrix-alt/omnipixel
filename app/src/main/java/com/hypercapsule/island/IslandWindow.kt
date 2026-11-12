@@ -44,7 +44,10 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent { IslandRoot(controller) }
-            setOnApplyWindowInsetsListener { _, insets -> onInsets(insets); insets }
+            setOnApplyWindowInsetsListener { _, insets ->
+                runCatching { onInsets(insets) }.onFailure { controller.log("insets: $it") }
+                insets
+            }
         }
         view = v
 
@@ -87,6 +90,15 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         val cut = insets.displayCutout?.boundingRectTop
         controller.cutout = cut?.takeIf { !it.isEmpty }?.let { Rect(it) }
         controller.statusBarVisible = insets.isVisible(WindowInsets.Type.statusBars())
+        val fromInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        val fromRes = runCatching {
+            val sys = Resources.getSystem()
+            val id = sys.getIdentifier("status_bar_height", "dimen", "android")
+            if (id != 0) sys.getDimensionPixelSize(id) else 0
+        }.getOrDefault(0)
+        controller.statusBarHeight = maxOf(fromInsets, fromRes)
+        Hooks.status["cutout"] = cut?.let { "${it.width()}x${it.height()} at y=${it.top}, statusBar=${controller.statusBarHeight}px" }
+            ?: "none"
         screenWidthFromWm()
     }
 

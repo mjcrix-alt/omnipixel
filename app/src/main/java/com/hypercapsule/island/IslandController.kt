@@ -47,6 +47,8 @@ class IslandController(val ctx: Context) {
     var cutout by mutableStateOf<Rect?>(null)
     var screenWidth by mutableIntStateOf(0)
     var statusBarVisible by mutableStateOf(true)
+    /** Status bar height in px (0 = unknown); the compact island never gets taller than this. */
+    var statusBarHeight by mutableIntStateOf(0)
 
     // System state.
     private var shadeOpen by mutableStateOf(false)
@@ -66,7 +68,7 @@ class IslandController(val ctx: Context) {
     private val shownKeys = ConcurrentHashMap.newKeySet<String>()
 
     val notifications = NotificationSource(this)
-    private val media = MediaSource(this)
+    internal val media = MediaSource(this)
     private val torch = TorchSource(this)
     private val events = SystemEventsSource(this)
     internal val windowRef = IslandWindow(ctx, this)
@@ -78,10 +80,11 @@ class IslandController(val ctx: Context) {
         loadConfig()
         registerReceivers()
         windowRef.attach()
-        notifications.start()
-        media.start()
-        torch.start()
-        events.start()
+        // Start each source independently so one failing can't stop the others.
+        startSafely("notificationSource") { notifications.start() }
+        startSafely("media") { media.start() }
+        startSafely("torch") { torch.start() }
+        startSafely("systemEvents") { events.start() }
         Hooks.status["island"] = "running"
     }
 
@@ -341,4 +344,11 @@ class IslandController(val ctx: Context) {
     }
 
     fun log(msg: String) = XposedBridge.log("HyperCapsule: $msg")
+
+    private inline fun startSafely(name: String, fn: () -> Unit) {
+        try { fn() } catch (t: Throwable) {
+            Hooks.status[name] = "failed: ${t.javaClass.simpleName}: ${t.message}"
+            log("$name start failed: $t")
+        }
+    }
 }

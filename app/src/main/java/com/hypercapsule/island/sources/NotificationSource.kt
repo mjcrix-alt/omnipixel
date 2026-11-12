@@ -1,6 +1,7 @@
 package com.hypercapsule.island.sources
 
 import android.app.Notification
+import android.media.session.MediaSession
 import android.app.PendingIntent
 import android.app.Person
 import android.graphics.Bitmap
@@ -54,7 +55,10 @@ class NotificationSource(private val c: IslandController) {
     }
 
     fun onRemoved(sbn: StatusBarNotification) {
-        if (mediaKeys.remove(sbn.key)) c.markShown(sbn.key, false)
+        if (mediaKeys.remove(sbn.key)) {
+            c.markShown(sbn.key, false)
+            c.media.onMediaNotificationRemoved(sbn.key)
+        }
         if (tracked.remove(sbn.key) != null) c.remove(sbn.key, sbn.key)
     }
 
@@ -66,6 +70,8 @@ class NotificationSource(private val c: IslandController) {
         if (x.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
             mediaKeys += sbn.key
             c.markShown(sbn.key, ActivityKind.MEDIA in c.config.activities)
+            x.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+                ?.let { c.media.onMediaNotification(sbn.key, it) }
             return
         }
 

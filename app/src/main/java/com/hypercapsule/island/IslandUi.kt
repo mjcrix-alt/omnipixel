@@ -81,11 +81,17 @@ private fun IslandSurface(c: IslandController) {
     val geo = with(density) {
         val padH = cfg.holePadHDp.dp
         val padV = cfg.holePadVDp.dp
-        val h = cut.height().toDp() + padV * 2
+        // The camera hole is round, but on Pixels the cutout's bounding rect can run from the
+        // top of the screen down to the hole, so its height overstates the hole. Use the
+        // smaller side as the hole's diameter and centre on the hole itself.
+        val hole = minOf(cut.width(), cut.height()).toDp()
+        val holeCy = cut.bottom.toDp() - hole / 2
+        var h = hole + padV * 2
+        if (c.statusBarHeight > 0) h = h.coerceAtMost(c.statusBarHeight.toDp())
         Geo(
-            holeW = cut.width().toDp() + padH * 2,
+            holeW = hole + padH * 2,
             h = h,
-            top = (cut.top.toDp() - padV + cfg.offsetYDp.dp).coerceAtLeast(0.dp),
+            top = (holeCy - h / 2 + cfg.offsetYDp.dp).coerceAtLeast(0.dp),
             cx = cut.exactCenterX().toDp() + cfg.offsetXDp.dp,
             screenW = c.screenWidth.toDp(),
             cutoutBottom = cut.bottom.toDp(),

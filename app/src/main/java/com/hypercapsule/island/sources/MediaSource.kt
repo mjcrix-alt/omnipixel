@@ -3,6 +3,7 @@ package com.hypercapsule.island.sources
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
@@ -25,32 +26,75 @@ class MediaSource(private val c: IslandController) {
     private val callbacks = mutableMapOf<MediaController, MediaController.Callback>()
     private var shownToken: Any? = null
     private val artCache = mutableMapOf<String, Bitmap?>()
-    private val removeAfterPause = Runnable { hide() }
+    private val removeAfterPause = Runnable { safe { hide() } }
+    /** Sessions found through media notifications (notification key -> token). */
+    private val fromNotifications = mutableMapOf<String, MediaSession.Token>()
+    private var listenerError: String? = null
 
     fun start() {
-        runCatching {
-            msm.addOnActiveSessionsChangedListener({ list -> onSessions(list ?: emptyList()) }, null, c.main)
+        try {
+            msm.addOnActiveSessionsChangedListener({ list -> safe { onSessions(list ?: emptyList()) } }, null, c.main)
             onSessions(msm.getActiveSessions(null))
-        }.onFailure { c.log("media: $it") }
+        } catch (t: Throwable) {
+            // Fall back to sessions taken from media notifications (see onMediaNotification).
+            listenerError = "${t.javaClass.simpleName}: ${t.message}"
+            c.log("media session listener unavailable: $t")
+        }
+        report()
     }
 
-    private fun onSessions(list: List<MediaController>) {
-        callbacks.keys.filter { old -> list.none { it.sessionToken == old.sessionToken } }.forEach { old ->
-            old.unregisterCallback(callbacks.remove(old)!!)
-        }
-        list.filter { ctrl -> callbacks.keys.none { it.sessionToken == ctrl.sessionToken } }.forEach { ctrl ->
-            val cb = object : MediaController.Callback() {
-                override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
-                override fun onMetadataChanged(metadata: MediaMetadata?) = refresh()
-                override fun onSessionDestroyed() = refresh()
-            }
-            ctrl.registerCallback(cb, c.main)
-            callbacks[ctrl] = cb
-        }
+    /** Media notifications carry their session token; this works without MEDIA_CONTENT_CONTROL. */
+    fun onMediaNotification(key: String, token: MediaSession.Token) = safe {
+        fromNotifications[key] = token
+        track(MediaController(c.ctx, token))
         refresh()
     }
 
+    fun onMediaNotificationRemoved(key: String) = safe {
+        val token = fromNotifications.remove(key) ?: return@safe
+        if (fromNotifications.values.none { it == token }) untrack(token)
+        refresh()
+    }
+
+    private fun onSessions(list: List<MediaController>) {
+        val keep = list.map { it.sessionToken }.toSet() + fromNotifications.values
+        callbacks.keys.filter { it.sessionToken !in keep }.forEach { untrack(it.sessionToken) }
+        list.forEach(::track)
+        refresh()
+    }
+
+    private fun track(ctrl: MediaController) {
+        if (callbacks.keys.any { it.sessionToken == ctrl.sessionToken }) return
+        val token = ctrl.sessionToken
+        val cb = object : MediaController.Callback() {
+            override fun onPlaybackStateChanged(state: PlaybackState?) = safe { refresh() }
+            override fun onMetadataChanged(metadata: MediaMetadata?) = safe { refresh() }
+            override fun onSessionDestroyed() = safe { untrack(token); refresh() }
+        }
+        ctrl.registerCallback(cb, c.main)
+        callbacks[ctrl] = cb
+    }
+
+    private fun untrack(token: MediaSession.Token) {
+        callbacks.keys.filter { it.sessionToken == token }.forEach { ctrl ->
+            callbacks.remove(ctrl)?.let { runCatching { ctrl.unregisterCallback(it) } }
+        }
+    }
+
+    /** Runs on SystemUI's main looper: never let an exception escape. */
+    private inline fun safe(fn: () -> Unit) {
+        try { fn() } catch (t: Throwable) { c.log("media: $t") }
+    }
+
+    private fun report() {
+        val mode = if (listenerError == null) "ok" else "notifications only (listener: $listenerError)"
+        val playing = callbacks.keys.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        com.hypercapsule.xposed.Hooks.status["media"] =
+            "$mode, ${callbacks.size} session(s)" + (playing?.let { ", playing: ${it.packageName}" } ?: "")
+    }
+
     private fun refresh() {
+        report()
         val ctrls = callbacks.keys
         val playing = ctrls.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         val current = playing ?: ctrls.firstOrNull { it.sessionToken == shownToken }
