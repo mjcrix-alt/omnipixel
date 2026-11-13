@@ -62,7 +62,7 @@ class NotificationSource(private val c: IslandController) {
             c.markShown(sbn.key, false)
             c.media.onMediaNotificationRemoved(sbn.key)
         }
-        if (tracked.remove(sbn.key) != null) c.remove(sbn.key, sbn.key)
+        if (tracked.remove(sbn.key) != null && !c.suspendIfForeground(sbn.key, sbn.key)) c.remove(sbn.key, sbn.key)
         recordStart.remove(sbn.key)
     }
 

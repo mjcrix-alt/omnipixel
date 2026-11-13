@@ -10,6 +10,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -154,7 +155,16 @@ private fun IslandSurface(c: IslandController) {
     val lastShown = remember { arrayOfNulls<Display>(1) }
     val liveDisplay = c.display
     if (allowed) lastShown[0] = liveDisplay
-    val display = if (allowed) liveDisplay else (lastShown[0] ?: Display.Hidden)
+    // While tucking into the camera (you opened the app it belongs to), keep drawing what was
+    // showing until it's gone.
+    var tucking by remember { mutableStateOf(false) }
+    val lastVisible = remember { arrayOfNulls<Display>(1) }
+    if (allowed && !tucking && liveDisplay !is Display.Hidden) lastVisible[0] = liveDisplay
+    val display = when {
+        !allowed -> lastShown[0] ?: Display.Hidden
+        tucking -> lastVisible[0] ?: liveDisplay
+        else -> liveDisplay
+    }
     val isExpanded = display is Display.Expanded
     val isHidden = display is Display.Hidden
     val bubbles = bubblesOf(display)
@@ -181,6 +191,24 @@ private fun IslandSurface(c: IslandController) {
     // which shrinks into the camera): the island pops back out of the camera with a bounce.
     // It's solid black from the first frame (like the camera hole it grows out of) rather than
     // fading in, so the app's window going in and the island coming out read as one motion.
+    // Opening the app an activity belongs to: the island shrinks back into the camera (the
+    // reverse of coming out), instead of just fading. Only when nothing else is left to show.
+    val tuck = c.tuckSeq
+    LaunchedEffect(tuck) {
+        if (tuck == 0 || !c.systemAllows || c.display !is Display.Hidden || lastVisible[0] == null) return@LaunchedEffect
+        tucking = true
+        try {
+            away.animateTo(1f, tween(TUCK_MS, easing = FastOutSlowInEasing))
+        } finally { tucking = false }
+    }
+    // Something to show again after tucking away: come back out of the camera. (Before the
+    // emerge effect below, so that one wins when both start together.)
+    LaunchedEffect(isHidden, tucking) {
+        if (!isHidden && !tucking && c.systemAllows && away.value > 0f) {
+            away.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 340f))
+        }
+    }
+
     val emerge = c.emergeSeq
     var emerging by remember { mutableStateOf(false) }
     LaunchedEffect(emerge) {
@@ -301,7 +329,7 @@ private fun IslandSurface(c: IslandController) {
                     // Alpha and corner are read inside the layer block, so animating them
                     // only updates the layer, without recomposition.
                     .graphicsLayer {
-                        this.alpha = if (swapping) 0f else if (emerging) 1f else alpha
+                        this.alpha = if (swapping) 0f else if (emerging || tucking) 1f else alpha
                         shape = RoundedCornerShape(corner)
                         clip = true
                     }
@@ -450,7 +478,9 @@ private fun IslandSurface(c: IslandController) {
                     transformOrigin = TransformOrigin((holeX - px) / pl.width, (holeY - py) / pl.height)
                     scaleX = 1f + (holeD / pl.width - 1f) * a
                     scaleY = 1f + (holeD / pl.height - 1f) * a
-                    if (!emerging) this.alpha = (1f - a * a).coerceIn(0f, 1f)
+                    // Solid black going into / coming out of the camera; faded under the shade.
+                    if (!emerging && !tucking) this.alpha = (1f - a * a).coerceIn(0f, 1f)
+                    else if (tucking && a > 0.9f) this.alpha = (1f - a) * 10f
                 }
             }
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -804,6 +834,8 @@ private const val BUBBLE_GLYPH = 0.6f
 private val BUBBLE_TOUCH_EXTRA = 14.dp
 /** Tucking into the camera when the shade opens. */
 private const val HIDE_MS = 170
+/** Shrinking back into the camera when you open the activity's app. */
+private const val TUCK_MS = 280
 private const val ID_LEFT = "leftBubble"
 private const val ID_RIGHT = "rightBubble"
 private const val ID_OVERLAY = "swapOverlay"

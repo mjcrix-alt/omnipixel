@@ -204,9 +204,40 @@ class IslandController(val ctx: Context) {
             main.postDelayed(recheckForeground, LEFT_GRACE_MS - sinceLeft + 50)
             return
         }
+        val shownBefore = ordered()
         foregroundPkg = pkg
         if (prev != null && config.hideForegroundApp &&
             activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
+        // Opening an app whose activity was showing: it goes back into the camera.
+        if (pkg != null && config.hideForegroundApp && shownBefore.any { it.pkg == pkg }) tuckSeq++
+        // Timers kept while their app was open: drop them if the app doesn't post them again
+        // shortly after you leave it (you stopped or reset them in the app).
+        if (prev != null && suspended.any { activities[it]?.pkg == prev }) {
+            main.postDelayed({ dropSuspended(prev) }, SUSPEND_GRACE_MS)
+        }
+    }
+
+    /** Bumped when you open an app whose activity was showing (it tucks into the camera). */
+    var tuckSeq by mutableIntStateOf(0); private set
+
+    /**
+     * Activities whose notification was removed by their own app while it was open. Google
+     * Clock only shows its timer/stopwatch notification while it's in the background; keeping
+     * the activity meanwhile lets the app fly into the island when you leave it.
+     */
+    private val suspended = mutableSetOf<String>()
+
+    fun suspendIfForeground(id: String, notificationKey: String): Boolean {
+        val a = activities[id] ?: return false
+        if (a.kind != ActivityKind.TIMER || a.pkg == null || a.pkg != foregroundPkg || !config.hideForegroundApp) return false
+        suspended += id
+        shownKeys -= notificationKey
+        return true
+    }
+
+    private fun dropSuspended(pkg: String) {
+        if (foregroundPkg == pkg) return // back in the app: keep waiting
+        suspended.filter { activities[it]?.pkg == pkg }.forEach { suspended -= it; remove(it) }
     }
 
     private val recheckForeground = Runnable { foreground.refresh() }
@@ -241,6 +272,12 @@ class IslandController(val ctx: Context) {
     }
 
     fun upsert(a: LiveActivity, notificationKey: String? = null) {
+        // The app posted again: a kept timer of the same app is replaced by this one.
+        suspended -= a.id
+        if (a.pkg != null) {
+            suspended.filter { activities[it]?.pkg == a.pkg && activities[it]?.kind == a.kind }
+                .forEach { suspended -= it; activities.remove(it) }
+        }
         val wasIncoming = activities[a.id]?.incoming == true
         activities[a.id] = a
         if (notificationKey != null) {
@@ -590,6 +627,7 @@ class IslandController(val ctx: Context) {
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
         private const val LEFT_GRACE_MS = 1500L
+        private const val SUSPEND_GRACE_MS = 4000L
         private const val SLIDER_TICK_MIN_MS = 18L
     }
 }
