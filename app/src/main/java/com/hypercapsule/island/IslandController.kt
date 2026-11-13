@@ -165,6 +165,7 @@ class IslandController(val ctx: Context) {
         append(", dozing=").append(dozing)
         append(", bouncer=").append(bouncer)
         append(", statusBarVisible=").append(statusBarVisible)
+        append(", foreground=").append(foregroundPkg)
         append(", cutout=").append(cutout != null)
         append(", activities=").append(activities.values.joinToString(prefix = "[", postfix = "]") { "${it.kind}:${it.id}" })
         append(", allowedKinds=").append(config.activities.joinToString(prefix = "[", postfix = "]"))
@@ -177,18 +178,28 @@ class IslandController(val ctx: Context) {
         val prev = foregroundPkg
         if (pkg == prev) return
         // Just swiped into the island: the task stack may still briefly report that app on top.
-        if (pkg != null && pkg == leftPkg && SystemClock.uptimeMillis() - leftAt < LEFT_GRACE_MS) return
+        // Ignore that, but look again once the grace period is over: you may really have
+        // reopened the app in the meantime, and nothing else would tell us.
+        val sinceLeft = SystemClock.uptimeMillis() - leftAt
+        if (pkg != null && pkg == leftPkg && sinceLeft < LEFT_GRACE_MS) {
+            main.removeCallbacks(recheckForeground)
+            main.postDelayed(recheckForeground, LEFT_GRACE_MS - sinceLeft + 50)
+            return
+        }
         foregroundPkg = pkg
         if (prev != null && config.hideForegroundApp &&
             activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
     }
 
+    private val recheckForeground = Runnable { foreground.refresh() }
     private var leftPkg: String? = null
     private var leftAt = 0L
 
     /** Pixel Launcher: [pkg]'s window has just flown into the camera. Come out of it now. */
     fun onSwipedIntoIsland(pkg: String) {
         if (!config.flyIntoIsland) return
+        main.removeCallbacks(recheckForeground)
+        main.postDelayed(recheckForeground, LEFT_GRACE_MS + 50)
         leftPkg = pkg
         leftAt = SystemClock.uptimeMillis()
         if (foregroundPkg == pkg) foregroundPkg = null

@@ -29,6 +29,9 @@ class ForegroundWatcher(private val c: IslandController) {
                 else -> {
                     if (method.name == "onTaskStackChanged" || method.name == "onTaskMovedToFront") {
                         c.main.post { refresh() }
+                        // The top task can lag the callback during transitions: look again shortly.
+                        c.main.removeCallbacks(late)
+                        c.main.postDelayed(late, LATE_CHECK_MS)
                     }
                     // Some callbacks return a boolean ("handled"); never claim to handle them.
                     if (method.returnType == java.lang.Boolean.TYPE) false else null
@@ -39,11 +42,15 @@ class ForegroundWatcher(private val c: IslandController) {
         refresh()
     }
 
-    private fun refresh() {
+    private val late = Runnable { refresh() }
+
+    fun refresh() {
         val pkg = runCatching {
             @Suppress("DEPRECATION")
             am.getRunningTasks(1).firstOrNull()?.topActivity?.packageName
         }.onFailure { c.log("foreground: $it") }.getOrNull()
         c.onForegroundApp(pkg)
     }
+
+    companion object { private const val LATE_CHECK_MS = 400L }
 }
