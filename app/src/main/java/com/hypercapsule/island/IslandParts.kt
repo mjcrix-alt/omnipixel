@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -218,7 +220,7 @@ fun Equalizer(playing: Boolean, height: Dp) {
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
     Column(
-        Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
+        Modifier.width(width).monetGlow(topPad).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
@@ -234,6 +236,46 @@ fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Soft blurred-looking gradient in the wallpaper (Monet) colours, rising from the bottom of the
+ * expanded card and fading into solid black before the top, so the area around the camera
+ * stays black and the hole stays hidden. Made of overlapping radial glows (no RenderEffect),
+ * drawn from a cache, so it costs nothing per frame unless the card resizes.
+ */
+@Composable
+private fun Modifier.monetGlow(blackUntil: Dp): Modifier {
+    val s = LocalScheme.current
+    return drawWithCache {
+        val w = size.width
+        val h = size.height
+        val black = blackUntil.toPx()
+        fun glow(color: Color, cx: Float, cy: Float, r: Float, alpha: Float) = Brush.radialGradient(
+            0f to color.copy(alpha = alpha),
+            0.55f to color.copy(alpha = alpha * 0.45f),
+            1f to Color.Transparent,
+            center = Offset(cx, cy),
+            radius = r,
+        )
+        val glows = listOf(
+            glow(s.primaryContainer, w * 0.18f, h * 1.02f, w * 0.75f, 0.95f),
+            glow(s.tertiaryContainer, w * 0.85f, h * 0.95f, w * 0.7f, 0.85f),
+            glow(s.secondaryContainer, w * 0.5f, h * 0.7f, w * 0.6f, 0.6f),
+        )
+        // Solid black down to just below the camera, then fading out about halfway down.
+        val fadeEnd = (black + (h - black) * 0.55f).coerceAtLeast(black + 1f)
+        val mask = Brush.verticalGradient(
+            0f to Color.Black,
+            (black / h).coerceIn(0f, 1f) to Color.Black,
+            (fadeEnd / h).coerceIn(0f, 1f) to Color.Transparent,
+            1f to Color.Transparent,
+        )
+        onDrawBehind {
+            glows.forEach { drawRect(it) }
+            drawRect(mask)
         }
     }
 }
