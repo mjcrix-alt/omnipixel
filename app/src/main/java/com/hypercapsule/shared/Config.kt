@@ -9,6 +9,7 @@ object Ipc {
     const val MODULE_PKG = "com.hypercapsule"
     const val SYSTEMUI_PKG = "com.android.systemui"
     const val LAUNCHER_PKG = "com.google.android.apps.nexuslauncher"
+    const val CLOCK_PKG = "com.google.android.deskclock"
     const val AUTHORITY = "com.hypercapsule.config"
     val CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/config")
 
@@ -31,6 +32,9 @@ object Ipc {
     /** Pixel Launcher -> SystemUI: the app's window has reached the camera; come out of it now. */
     const val ACTION_ISLAND_EMERGE = "com.hypercapsule.ISLAND_EMERGE"
     const val EXTRA_PACKAGE = "package"
+    /** Google Clock -> SystemUI: a timer alarm is scheduled until EXTRA_UNTIL (elapsedRealtime; 0 = none). */
+    const val ACTION_CLOCK_TIMER = "com.hypercapsule.CLOCK_TIMER"
+    const val EXTRA_UNTIL = "until"
 
     const val EXTRA_STATUS = "status"
     const val EXTRA_SAFE_MODE = "safe_mode"

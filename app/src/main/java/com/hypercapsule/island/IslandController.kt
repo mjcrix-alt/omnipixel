@@ -260,15 +260,37 @@ class IslandController(val ctx: Context) {
         leftAt = SystemClock.uptimeMillis()
         if (foregroundPkg == pkg) foregroundPkg = null
         emergeSeq++
+        if (activities.values.none { it.pkg == pkg && it.kind in config.activities }) {
+            pendingEmergePkg = pkg
+            pendingEmergeAt = SystemClock.uptimeMillis()
+        }
     }
 
     private var sentIslandApps: Set<String>? = null
 
+    /** From the Clock hook: its timer alarm is set until this time (elapsedRealtime), 0 = none. */
+    private var clockTimerUntil = 0L
+    private val clockTimerEnded = Runnable { syncLauncher() }
+
+    fun onClockTimer(until: Long) {
+        clockTimerUntil = until
+        main.removeCallbacks(clockTimerEnded)
+        val left = until - SystemClock.elapsedRealtime()
+        if (left > 0) main.postDelayed(clockTimerEnded, left + 50)
+        syncLauncher()
+    }
+
+    /** Swiped into the island before its activity existed (the Clock posts it a moment later). */
+    private var pendingEmergePkg: String? = null
+    private var pendingEmergeAt = 0L
+
     /** Tells Pixel Launcher which apps should shrink into the island when you swipe home. */
     private fun syncLauncher(force: Boolean = false) {
         val c = config
+        val clockTimer = clockTimerUntil > SystemClock.elapsedRealtime() && ActivityKind.TIMER in c.activities
         val pkgs = if (c.enabled && c.flyIntoIsland)
-            activities.values.filter { it.kind in c.activities }.mapNotNull { it.pkg }.toSet()
+            activities.values.filter { it.kind in c.activities }.mapNotNull { it.pkg }.toSet() +
+                (if (clockTimer) setOf(Ipc.CLOCK_PKG) else emptySet())
         else emptySet()
         if (!force && pkgs == sentIslandApps) return
         sentIslandApps = pkgs
@@ -295,6 +317,11 @@ class IslandController(val ctx: Context) {
             expand(autoCollapse = false)
         }
         if (!a.incoming && wasIncoming && expanded) scheduleAutoCollapse()
+        // Its window already went into the camera: come out of it now that there's something.
+        if (a.pkg != null && a.pkg == pendingEmergePkg) {
+            pendingEmergePkg = null
+            if (SystemClock.uptimeMillis() - pendingEmergeAt < PENDING_EMERGE_MS) emergeSeq++
+        }
         syncLauncher()
     }
 
@@ -584,6 +611,7 @@ class IslandController(val ctx: Context) {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Ipc.ACTION_REQUEST_ISLAND_APPS)
             addAction(Ipc.ACTION_ISLAND_EMERGE)
+            addAction(Ipc.ACTION_CLOCK_TIMER)
         }
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -593,6 +621,7 @@ class IslandController(val ctx: Context) {
                         Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
                         Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
                         Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)
+                        Ipc.ACTION_CLOCK_TIMER -> onClockTimer(intent.getLongExtra(Ipc.EXTRA_UNTIL, 0L))
                         Ipc.ACTION_ISLAND_EMERGE -> intent.getStringExtra(Ipc.EXTRA_PACKAGE)?.let(::onSwipedIntoIsland)
                         Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
                     }
@@ -635,6 +664,7 @@ class IslandController(val ctx: Context) {
         const val MAX_BUBBLES = 2
         private const val LEFT_GRACE_MS = 1500L
         private const val SUSPEND_GRACE_MS = 4000L
+        private const val PENDING_EMERGE_MS = 2500L
         private const val SLIDER_TICK_MIN_MS = 18L
     }
 }

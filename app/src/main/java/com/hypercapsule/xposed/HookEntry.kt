@@ -17,6 +17,15 @@ class HookEntry : IXposedHookLoadPackage {
             }
             return
         }
+        if (lp.packageName == Ipc.CLOCK_PKG) {
+            // Google Clock (only if ticked in LSPosed): report running timers.
+            if (lp.processName == Ipc.CLOCK_PKG && clockInstalled.compareAndSet(false, true)) {
+                try { ClockHooks.install() } catch (t: Throwable) {
+                    XposedBridge.log("HyperCapsule: clock hooks failed: $t")
+                }
+            }
+            return
+        }
         if (lp.packageName != Ipc.SYSTEMUI_PKG) return
         // SystemUI has helper processes (e.g. :screenshot); only the main one draws the status bar.
         if (lp.processName != Ipc.SYSTEMUI_PKG) return
@@ -43,6 +52,7 @@ class HookEntry : IXposedHookLoadPackage {
     companion object {
         private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
         private val launcherInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val clockInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 }
 

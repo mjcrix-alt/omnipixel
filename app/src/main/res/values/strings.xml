@@ -4,5 +4,6 @@
     <string-array name="xposed_scope">
         <item>com.android.systemui</item>
         <item>com.google.android.apps.nexuslauncher</item>
+        <item>com.google.android.deskclock</item>
     </string-array>
 </resources>
