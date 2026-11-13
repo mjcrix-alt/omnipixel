@@ -178,11 +178,17 @@ private fun IslandSurface(c: IslandController) {
     }
     // Leaving an app whose activity is in the island (e.g. swiping home from the music app,
     // which shrinks into the camera): the island pops back out of the camera with a bounce.
+    // It's solid black from the first frame (like the camera hole it grows out of) rather than
+    // fading in, so the app's window going in and the island coming out read as one motion.
     val emerge = c.emergeSeq
+    var emerging by remember { mutableStateOf(false) }
     LaunchedEffect(emerge) {
         if (emerge == 0 || !c.systemAllows) return@LaunchedEffect
-        away.snapTo(1f)
-        away.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 300f))
+        emerging = true
+        try {
+            away.snapTo(1f)
+            away.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 340f))
+        } finally { emerging = false }
     }
         val windowShown by remember {
         derivedStateOf {
@@ -294,7 +300,7 @@ private fun IslandSurface(c: IslandController) {
                     // Alpha and corner are read inside the layer block, so animating them
                     // only updates the layer, without recomposition.
                     .graphicsLayer {
-                        this.alpha = if (swapping) 0f else alpha
+                        this.alpha = if (swapping) 0f else if (emerging) 1f else alpha
                         shape = RoundedCornerShape(corner)
                         clip = true
                     }
@@ -439,7 +445,7 @@ private fun IslandSurface(c: IslandController) {
                     transformOrigin = TransformOrigin((holeX - px) / pl.width, (holeY - py) / pl.height)
                     scaleX = 1f + (holeD / pl.width - 1f) * a
                     scaleY = 1f + (holeD / pl.height - 1f) * a
-                    this.alpha = (1f - a * a).coerceIn(0f, 1f)
+                    if (!emerging) this.alpha = (1f - a * a).coerceIn(0f, 1f)
                 }
             }
         layout(constraints.maxWidth, constraints.maxHeight) {

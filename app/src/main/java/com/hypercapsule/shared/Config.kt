@@ -28,6 +28,9 @@ object Ipc {
     /** Pixel Launcher -> SystemUI: please send ACTION_ISLAND_APPS (launcher just started). */
     const val ACTION_REQUEST_ISLAND_APPS = "com.hypercapsule.REQUEST_ISLAND_APPS"
     const val EXTRA_PACKAGES = "packages"
+    /** Pixel Launcher -> SystemUI: the app's window has reached the camera; come out of it now. */
+    const val ACTION_ISLAND_EMERGE = "com.hypercapsule.ISLAND_EMERGE"
+    const val EXTRA_PACKAGE = "package"
 
     const val EXTRA_STATUS = "status"
     const val EXTRA_SAFE_MODE = "safe_mode"

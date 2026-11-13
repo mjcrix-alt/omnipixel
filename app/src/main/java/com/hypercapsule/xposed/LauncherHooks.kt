@@ -44,6 +44,9 @@ object LauncherHooks {
     private val redirected = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     /** Set while createHomeAnimationFactory runs for an app that goes into the island. */
     private var building = false
+    private var buildingPkg: String? = null
+    /** Redirected animations -> app package; removed once SystemUI has been told to emerge. */
+    private val pendingEmerge = WeakHashMap<Any, String>()
 
     fun install(cl: ClassLoader) {
         safely("context") {
@@ -70,13 +73,18 @@ object LauncherHooks {
                             val rect = islandRect()
                             val go = !pip && rect != null && pkg != null && pkg in islandApps
                             log("home: pkg=$pkg pip=$pip rect=$rect islandApps=$islandApps -> ${if (go) "island" else "normal"}")
+                            buildingPkg = pkg
                             go
                         } catch (t: Throwable) { log("before: $t"); false }
                     }
 
                     override fun afterHookedMethod(p: MethodHookParam) {
                         try {
-                            if (building) p.result?.let { redirected += it; log("factory ${it.javaClass.name}") }
+                            if (building) p.result?.let {
+                                redirected += it
+                                buildingPkg?.let { pkg -> pendingEmerge[it] = pkg }
+                                log("factory ${it.javaClass.name}")
+                            }
                         } catch (t: Throwable) { log("after: $t") }
                         building = false
                     }
@@ -88,6 +96,17 @@ object LauncherHooks {
 
             XposedHelpers.findAndHookMethod(factory, "getWindowTargetRect", after { p ->
                 if (p.thisObject in redirected) islandRect()?.let { p.result = it }
+            })
+            // Called every frame with the animation's progress. The launcher fades the window out
+            // over most of the flight; keep it solid until it's nearly in the camera, so you see
+            // it go in. Near the end, tell SystemUI to grow the island back out of the hole.
+            XposedHelpers.findAndHookMethod(factory, "getWindowAlpha", java.lang.Float.TYPE, after { p ->
+                val anim = p.thisObject
+                if (anim !in redirected) return@after
+                val progress = p.args[0] as Float
+                p.result = if (progress < FADE_FROM) 1f
+                else (1f - (progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
+                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -114,6 +133,19 @@ object LauncherHooks {
         // The launcher may have (re)started after SystemUI: ask for the current list.
         ctx.sendBroadcast(Intent(Ipc.ACTION_REQUEST_ISLAND_APPS).setPackage(Ipc.SYSTEMUI_PKG))
     }
+
+    private fun emerge(pkg: String) {
+        val ctx = app ?: return
+        runCatching {
+            ctx.sendBroadcast(Intent(Ipc.ACTION_ISLAND_EMERGE).setPackage(Ipc.SYSTEMUI_PKG)
+                .putExtra(Ipc.EXTRA_PACKAGE, pkg))
+        }.onFailure { log("emerge: $it") }
+    }
+
+    /** Window stays fully opaque until this far into the flight… */
+    private const val FADE_FROM = 0.9f
+    /** …and the island starts coming out of the camera here. */
+    private const val EMERGE_AT = 0.88f
 
     /** Package of the app being swiped away. */
     private fun taskPackage(target: Any?, taskView: Any?): String? {

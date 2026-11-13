@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -175,9 +176,23 @@ class IslandController(val ctx: Context) {
     fun onForegroundApp(pkg: String?) {
         val prev = foregroundPkg
         if (pkg == prev) return
+        // Just swiped into the island: the task stack may still briefly report that app on top.
+        if (pkg != null && pkg == leftPkg && SystemClock.uptimeMillis() - leftAt < LEFT_GRACE_MS) return
         foregroundPkg = pkg
         if (prev != null && config.hideForegroundApp &&
             activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
+    }
+
+    private var leftPkg: String? = null
+    private var leftAt = 0L
+
+    /** Pixel Launcher: [pkg]'s window has just flown into the camera. Come out of it now. */
+    fun onSwipedIntoIsland(pkg: String) {
+        if (!config.flyIntoIsland) return
+        leftPkg = pkg
+        leftAt = SystemClock.uptimeMillis()
+        if (foregroundPkg == pkg) foregroundPkg = null
+        emergeSeq++
     }
 
     private var sentIslandApps: Set<String>? = null
@@ -495,6 +510,7 @@ class IslandController(val ctx: Context) {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Ipc.ACTION_REQUEST_ISLAND_APPS)
+            addAction(Ipc.ACTION_ISLAND_EMERGE)
         }
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -504,6 +520,7 @@ class IslandController(val ctx: Context) {
                         Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
                         Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
                         Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)
+                        Ipc.ACTION_ISLAND_EMERGE -> intent.getStringExtra(Ipc.EXTRA_PACKAGE)?.let(::onSwipedIntoIsland)
                         Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
                     }
                 } catch (t: Throwable) {
@@ -543,6 +560,7 @@ class IslandController(val ctx: Context) {
     companion object {
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
+        private const val LEFT_GRACE_MS = 1500L
         private const val SLIDER_TICK_MIN_MS = 18L
     }
 }
