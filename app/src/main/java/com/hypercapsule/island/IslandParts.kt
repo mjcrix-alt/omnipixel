@@ -220,7 +220,7 @@ fun Equalizer(playing: Boolean, height: Dp) {
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
     Column(
-        Modifier.width(width).monetGlow(topPad).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
+        Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
@@ -243,11 +243,11 @@ fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
 /**
  * Soft blurred-looking gradient in the wallpaper (Monet) colours, rising from the bottom of the
  * expanded card and fading into solid black before the top, so the area around the camera
- * stays black and the hole stays hidden. Made of overlapping radial glows (no RenderEffect),
- * drawn from a cache, so it costs nothing per frame unless the card resizes.
+ * stays black and the hole stays hidden. Made of overlapping radial glows (no RenderEffect).
+ * Drawn on the island's own (animating) outline, so it always fills it, even mid-bounce.
  */
 @Composable
-private fun Modifier.monetGlow(blackUntil: Dp): Modifier {
+fun Modifier.monetGlow(blackUntil: Dp, alpha: () -> Float): Modifier {
     val s = LocalScheme.current
     return drawWithCache {
         val w = size.width
@@ -274,8 +274,10 @@ private fun Modifier.monetGlow(blackUntil: Dp): Modifier {
             1f to Color.Transparent,
         )
         onDrawBehind {
-            glows.forEach { drawRect(it) }
-            drawRect(mask)
+            val a = alpha().coerceIn(0f, 1f)
+            if (a <= 0f) return@onDrawBehind
+            glows.forEach { drawRect(it, alpha = a) }
+            drawRect(mask, alpha = a)
         }
     }
 }

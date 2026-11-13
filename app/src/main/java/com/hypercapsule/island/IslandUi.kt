@@ -165,6 +165,7 @@ private fun IslandSurface(c: IslandController) {
     val centreX by animateFloatAsState(targetCx.value, Expressive.bouncy(), label = "centreX")
     val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.bouncy(), label = "corner")
     val alphaState = animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
+    val glowState = animateFloatAsState(if (isExpanded) 1f else 0f, Expressive.effectsSlow(), label = "glow")
     val alpha by alphaState
 
     // Hide the whole window when there's nothing to draw (shade open, AOD, faded out), so it
@@ -305,6 +306,7 @@ private fun IslandSurface(c: IslandController) {
                         clip = true
                     }
                     .background(Expressive.Island)
+                    .monetGlow(geo.cutoutBottom - geo.top + 12.dp) { glowState.value }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS); c.onInteraction() },
@@ -338,6 +340,9 @@ private fun IslandSurface(c: IslandController) {
                     },
             ) {
                 AnimatedContent(
+                    // The bounce may overshoot past the target size, but never shrink the
+                    // island below what covers the camera.
+                    modifier = Modifier.coverCamera(geo),
                     targetState = display,
                     contentKey = { it.key },
                     // Centred, so the camera gap stays on the camera while the size springs.
@@ -785,6 +790,14 @@ private fun SwapOverlay(
 }
 
 private fun IslandController.windowTouch(r: Rect?) = windowRef.setTouchBounds(r)
+
+/** At least as big as the camera gap (centred), so a shrinking bounce never uncovers the lens. */
+private fun Modifier.coverCamera(geo: Geo) = layout { m, c ->
+    val p = m.measure(c)
+    val w = max(p.width, geo.holeW.roundToPx())
+    val h = max(p.height, geo.h.roundToPx())
+    layout(w, h) { p.place((w - p.width) / 2, 0) }
+}
 
 private const val BUBBLE_GLYPH = 0.6f
 /** Extra touch height below each bubble (thumbs tend to land low). */
