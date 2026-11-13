@@ -66,13 +66,17 @@ object LauncherHooks {
                     override fun beforeHookedMethod(p: MethodHookParam) {
                         building = try {
                             val pip = p.args[3] as? Boolean ?: false
-                            !pip && islandRect() != null && taskPackage(p.args[4], p.args[5])?.let { it in islandApps } == true
+                            val pkg = taskPackage(p.args[4], p.args[5])
+                            val rect = islandRect()
+                            val go = !pip && rect != null && pkg != null && pkg in islandApps
+                            log("home: pkg=$pkg pip=$pip rect=$rect islandApps=$islandApps -> ${if (go) "island" else "normal"}")
+                            go
                         } catch (t: Throwable) { log("before: $t"); false }
                     }
 
                     override fun afterHookedMethod(p: MethodHookParam) {
                         try {
-                            if (building) p.result?.let { redirected += it }
+                            if (building) p.result?.let { redirected += it; log("factory ${it.javaClass.name}") }
                         } catch (t: Throwable) { log("after: $t") }
                         building = false
                     }
@@ -98,10 +102,12 @@ object LauncherHooks {
     private fun register(ctx: Context) {
         if (app != null) return
         app = ctx
+        log("registered in ${ctx.packageName}")
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, i: Intent) {
                 runCatching {
                     islandApps = i.getStringArrayListExtra(Ipc.EXTRA_PACKAGES)?.toSet().orEmpty()
+                    log("islandApps=$islandApps")
                 }
             }
         }, IntentFilter(Ipc.ACTION_ISLAND_APPS), Context.RECEIVER_EXPORTED)
