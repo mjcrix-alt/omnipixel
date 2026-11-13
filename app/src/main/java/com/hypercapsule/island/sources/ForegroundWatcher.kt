@@ -44,13 +44,13 @@ class ForegroundWatcher(private val c: IslandController) {
 
     private val late = Runnable { refresh() }
 
-    fun refresh() {
-        val pkg = runCatching {
-            @Suppress("DEPRECATION")
-            am.getRunningTasks(1).firstOrNull()?.topActivity?.packageName
-        }.onFailure { c.log("foreground: $it") }.getOrNull()
-        c.onForegroundApp(pkg)
-    }
+    fun refresh() = c.onForegroundApp(topPackage())
+
+    /** The app on top right now (asks ActivityManager directly). */
+    fun topPackage(): String? = runCatching {
+        @Suppress("DEPRECATION")
+        am.getRunningTasks(1).firstOrNull()?.topActivity?.packageName
+    }.onFailure { c.log("foreground: $it") }.getOrNull()
 
     companion object { private const val LATE_CHECK_MS = 400L }
 }

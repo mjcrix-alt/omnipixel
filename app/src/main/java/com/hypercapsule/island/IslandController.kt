@@ -229,7 +229,14 @@ class IslandController(val ctx: Context) {
 
     fun suspendIfForeground(id: String, notificationKey: String): Boolean {
         val a = activities[id] ?: return false
-        if (a.kind != ActivityKind.TIMER || a.pkg == null || a.pkg != foregroundPkg || !config.hideForegroundApp) return false
+        if (a.kind != ActivityKind.TIMER || a.pkg == null || !config.hideForegroundApp) return false
+        // The app usually removes it as it opens, often before our task-stack callback has
+        // run, so ask which app is on top right now rather than trusting the last update.
+        if (a.pkg != foregroundPkg && a.pkg != foreground.topPackage()) {
+            log("timer ${a.id} removed while ${a.pkg} not in front: dropping")
+            return false
+        }
+        log("timer ${a.id} removed by its app while open: keeping it")
         suspended += id
         shownKeys -= notificationKey
         return true
