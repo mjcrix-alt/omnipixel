@@ -36,7 +36,10 @@ sealed interface Display {
     val key: String
 
     data object Hidden : Display { override val key = "hidden" }
-    data class Event(val event: IslandEvent) : Display { override val key = "event-${event.seq}" }
+    /** A pop-up in the pill; running activities step aside into the bubbles meanwhile. */
+    data class Event(val event: IslandEvent, val bubbles: List<LiveActivity> = emptyList()) : Display {
+        override val key = "event-${event.seq}"
+    }
     /** Main activity in the pill, up to [IslandController.MAX_BUBBLES] more as bubbles beside it. */
     data class Compact(val activity: LiveActivity, val bubbles: List<LiveActivity>) : Display {
         override val key = "compact-${activity.id}"
@@ -131,8 +134,8 @@ class IslandController(val ctx: Context) {
                 val target = expandedId?.let { id -> list.firstOrNull { it.id == id } } ?: primary
                 if (target != null) return Display.Expanded(target)
             }
-            event?.let { return Display.Event(it) }
             // Like Hyper Island, the compact island follows the status bar (hidden in full-screen apps).
+            event?.let { return Display.Event(it, if (statusBarVisible) list.take(MAX_BUBBLES) else emptyList()) }
             if (primary != null && statusBarVisible) return Display.Compact(primary, list.drop(1).take(MAX_BUBBLES))
             return Display.Hidden
         }

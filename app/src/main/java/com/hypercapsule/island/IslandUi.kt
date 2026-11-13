@@ -157,7 +157,7 @@ private fun IslandSurface(c: IslandController) {
     val display = if (allowed) liveDisplay else (lastShown[0] ?: Display.Hidden)
     val isExpanded = display is Display.Expanded
     val isHidden = display is Display.Hidden
-    val bubbles = (display as? Display.Compact)?.bubbles.orEmpty()
+    val bubbles = bubblesOf(display)
 
     // Where the pill's centre goes: on the camera, or mid-screen for the expanded card. The
     // pill is placed around it at whatever width it currently has, so it stays symmetric.
@@ -223,11 +223,12 @@ private fun IslandSurface(c: IslandController) {
         }
     }
 
-    // Reordering (a bubble swiped onto the pill): detect it during composition, so the real
+    // Rearranging (a bubble swiped onto the pill, or activities stepping aside for a pop-up and
+    // back again): detect it during composition, so the real
     // pill and bubbles are hidden from the very first frame while the overlay moves them.
     val lastDisplay = remember { arrayOfNulls<Display>(1) }
     val releaseDx = remember { mutableMapOf<String, Float>() }
-    val swap = remember(display.key) {
+    val swap = remember(display.key, bubbles.joinToString { it.id }) {
         detectSwap(lastDisplay[0], display, compactW, releaseDx.toMap()).also { releaseDx.clear() }
     }
     SideEffect { lastDisplay[0] = display }
@@ -580,30 +581,47 @@ private fun Bubble(
     }
 }
 
-/** A reorder of the compact activities, captured when it starts. */
+/** Something in a compact slot: an activity, or a pop-up in the pill. */
+private class Item(val id: String, val leading: Glyph, val trailing: Trailing, val isActivity: Boolean)
+
+private fun bubblesOf(d: Display) = when (d) {
+    is Display.Compact -> d.bubbles
+    is Display.Event -> d.bubbles
+    else -> emptyList()
+}
+
+/** What's in each slot (0 = pill, then bubbles), or null for states without slots. */
+private fun itemsOf(d: Display): List<Item>? {
+    fun Iterable<LiveActivity>.items() = map { Item(it.id, it.leading, it.trailing, isActivity = true) }
+    return when (d) {
+        is Display.Compact -> (listOf(d.activity) + d.bubbles).items()
+        is Display.Event -> listOf(Item(d.key, d.event.leading, d.event.trailing, isActivity = false)) + d.bubbles.items()
+        else -> null
+    }
+}
+
+/** A rearrangement of the compact slots, captured when it starts. */
 private class Swap(
-    /** Previous order: index 0 = pill, then bubbles. */
-    val old: List<LiveActivity>,
-    /** New order of the same activities (ids). */
-    val new: List<String>,
+    /** Previous slots: index 0 = pill, then bubbles. */
+    val old: List<Item>,
+    /** New slots. */
+    val new: List<Item>,
     val oldWidthPx: Int,
     /** Where a dragged bubble was released (px, relative to its slot). */
     val dragDx: Map<String, Float>,
 )
 
-private fun ids(d: Display.Compact) = listOf(d.activity.id) + d.bubbles.map { it.id }
-
-/** Same activities, different main one: a swap, not new content. */
+/** At least one activity changes slot (rather than new content simply replacing old). */
 private fun isReorder(from: Display, to: Display): Boolean {
-    if (from !is Display.Compact || to !is Display.Compact) return false
-    if (from.activity.id == to.activity.id) return false
-    return ids(from).toSet() == ids(to).toSet()
+    val a = itemsOf(from) ?: return false
+    val b = itemsOf(to) ?: return false
+    val newSlot = b.withIndex().filter { it.value.isActivity }.associate { it.value.id to it.index }
+    return a.withIndex().any { (i, item) -> item.isActivity && newSlot[item.id]?.let { it != i } == true }
 }
 
 private fun detectSwap(prev: Display?, now: Display, oldWidthPx: Int, dragDx: Map<String, Float>): Swap? {
     if (prev == null || !isReorder(prev, now) || oldWidthPx <= 0) return null
-    prev as Display.Compact; now as Display.Compact
-    return Swap(listOf(prev.activity) + prev.bubbles, ids(now), oldWidthPx, dragDx)
+    return Swap(itemsOf(prev)!!, itemsOf(now)!!, oldWidthPx, dragDx)
 }
 
 /** Slot geometry in window px: index 0 is the pill, 1.. are bubbles. */
@@ -652,19 +670,50 @@ private fun SwapOverlay(
     val blurMax = with(density) { 4.dp.toPx() }
 
     Box(Modifier.fillMaxSize()) {
-        // Draw the one becoming main last, so it's on top as they cross.
-        val order = swap.old.sortedBy { if (swap.new.indexOf(it.id) == 0) 1 else 0 }
-        order.forEach { act ->
-            val from = swap.old.indexOf(act)
-            val to = swap.new.indexOf(act.id).coerceAtLeast(0)
-            val dx0 = swap.dragDx[act.id] ?: 0f
-            val live = c.liveById(act.id) ?: act
+        // Every item in either arrangement. Moving ones are drawn on top (the one becoming main
+        // last), so an activity visibly slides out of the pill, uncovering the pop-up beneath.
+        val all = swap.old + swap.new.filter { n -> swap.old.none { it.id == n.id } }
+        val order = all.sortedBy { item ->
+            val from = swap.old.indexOfFirst { it.id == item.id }
+            val to = swap.new.indexOfFirst { it.id == item.id }
+            when { from < 0 || to < 0 -> 0; to == 0 -> 2; else -> 1 }
+        }
+        order.forEach { item ->
+            val from = swap.old.indexOfFirst { it.id == item.id } // -1: appearing
+            val to = swap.new.indexOfFirst { it.id == item.id }   // -1: leaving
+            val dx0 = swap.dragDx[item.id] ?: 0f
+            val live = if (item.isActivity) c.liveById(item.id) else null
+            val leading = live?.leading ?: item.leading
+            val trailing = live?.trailing ?: item.trailing
             fun t() = progress.value
             fun oldW() = swap.oldWidthPx.toFloat()
             fun newW() = newWidthPx().toFloat().takeIf { it > 0f } ?: oldW()
             fun lerp(a: Float, b: Float) = a + (b - a) * t()
-            fun shapeLeft() = lerp(slots.left(from, oldW()) + dx0, slots.left(to, newW()))
-            fun shapeWidth() = lerp(slots.width(from, oldW()), slots.width(to, newW())).coerceAtLeast(slots.height)
+            // Something appearing in (or leaving) the pill takes the pill's place throughout;
+            // a bubble appearing or leaving stays put in its slot and fades.
+            fun fromLeft() = when {
+                from >= 0 -> slots.left(from, oldW()) + dx0
+                to == 0 -> slots.left(0, oldW())
+                else -> slots.left(to, newW())
+            }
+            fun fromWidth() = when { from >= 0 -> slots.width(from, oldW()); to == 0 -> oldW(); else -> slots.height }
+            fun toLeft() = when { to >= 0 -> slots.left(to, newW()); from == 0 -> slots.left(0, newW()); else -> slots.left(from, oldW()) }
+            fun toWidth() = when { to >= 0 -> slots.width(to, newW()); from == 0 -> newW(); else -> slots.height }
+            fun shapeLeft() = lerp(fromLeft(), toLeft())
+            fun shapeWidth() = lerp(fromWidth(), toWidth()).coerceAtLeast(slots.height)
+            fun shapeAlpha() = when {
+                from < 0 && to != 0 -> t().coerceIn(0f, 1f)
+                to < 0 && from != 0 -> (1f - t()).coerceIn(0f, 1f)
+                to < 0 -> (1f - (t() - 0.5f) / 0.5f).coerceIn(0f, 1f) // old pop-up: under the new main
+                else -> 1f
+            }
+            fun glyphAlpha() = when {
+                from < 0 -> ((t() - 0.25f) / 0.5f).coerceIn(0f, 1f)
+                to < 0 -> (1f - t() / 0.35f).coerceIn(0f, 1f)
+                else -> 1f
+            }
+            val gFromSlot = if (from >= 0) from else 0
+            val gToSlot = if (to >= 0) to else 0
 
             Box(
                 Modifier
@@ -675,7 +724,7 @@ private fun SwapOverlay(
                         layout(w, heightPx) { p.place(0, 0) }
                     }
                     .graphicsLayer {
-                        this.alpha = alpha()
+                        this.alpha = alpha() * shapeAlpha()
                         // A little liquid squash mid-flight.
                         val bump = sin(PI * t().coerceIn(0f, 1f)).toFloat()
                         scaleY = 1f - 0.06f * bump
@@ -685,29 +734,31 @@ private fun SwapOverlay(
                     .background(Expressive.Island),
             ) {
                 // Glyph travelling from its old place to its new one, inside the moving shape.
-                val gFrom = slots.glyphX(from, oldW()) + dx0
+                val gFrom = slots.glyphX(gFromSlot, if (from >= 0) oldW() else newW()) + dx0
                 Box(
                     Modifier
                         .layout { m, _ ->
-                            val size = lerp(slots.glyphSize(from), slots.glyphSize(to)).roundToInt()
+                            val size = lerp(slots.glyphSize(gFromSlot), slots.glyphSize(gToSlot)).roundToInt()
                             val p = m.measure(Constraints.fixed(size, size))
                             layout(size, size) {
-                                val gx = lerp(gFrom, slots.glyphX(to, newW())) - shapeLeft() - size / 2f
+                                val gTo = slots.glyphX(gToSlot, if (to >= 0) newW() else oldW())
+                                val gx = lerp(gFrom, gTo) - shapeLeft() - size / 2f
                                 p.place(gx.roundToInt(), (heightPx - size) / 2)
                             }
                         }
                         .graphicsLayer {
+                            this.alpha = glyphAlpha()
                             val bump = sin(PI * t().coerceIn(0f, 1f)).toFloat()
                             val r = blurMax * bump
                             renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
                         },
                     contentAlignment = Alignment.Center,
-                ) { GlyphView(live.leading, geo.h * IslandGeometry.GLYPH) }
+                ) { GlyphView(leading, geo.h * IslandGeometry.GLYPH) }
 
                 // Trailing content: fades out early when leaving the pill, in late when arriving.
                 if (from == 0 || to == 0) {
                     TrailingSlot(
-                        live.trailing, geo,
+                        trailing, geo,
                         Modifier.align(Alignment.CenterEnd).graphicsLayer {
                             this.alpha = if (to == 0) ((t() - 0.55f) / 0.45f).coerceIn(0f, 1f)
                             else (1f - t() / 0.3f).coerceIn(0f, 1f)
