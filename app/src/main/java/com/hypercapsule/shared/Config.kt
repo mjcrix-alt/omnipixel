@@ -8,6 +8,7 @@ import org.json.JSONObject
 object Ipc {
     const val MODULE_PKG = "com.hypercapsule"
     const val SYSTEMUI_PKG = "com.android.systemui"
+    const val LAUNCHER_PKG = "com.google.android.apps.nexuslauncher"
     const val AUTHORITY = "com.hypercapsule.config"
     val CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/config")
 
@@ -21,6 +22,12 @@ object Ipc {
     const val ACTION_REARM = "com.hypercapsule.REARM"
     /** App -> SystemUI: show a preview (calibration / testing). */
     const val ACTION_PREVIEW = "com.hypercapsule.PREVIEW"
+
+    /** SystemUI -> Pixel Launcher: apps that have an activity in the island. */
+    const val ACTION_ISLAND_APPS = "com.hypercapsule.ISLAND_APPS"
+    /** Pixel Launcher -> SystemUI: please send ACTION_ISLAND_APPS (launcher just started). */
+    const val ACTION_REQUEST_ISLAND_APPS = "com.hypercapsule.REQUEST_ISLAND_APPS"
+    const val EXTRA_PACKAGES = "packages"
 
     const val EXTRA_STATUS = "status"
     const val EXTRA_SAFE_MODE = "safe_mode"
@@ -85,6 +92,10 @@ data class Config(
     val haptics: Boolean = true,
     /** Tapping a small activity beside the pill makes it the main one (instead of expanding it). */
     val bubbleTapSwaps: Boolean = false,
+    /** Swiping home from an app with an island activity shrinks it into the camera (Pixel Launcher). */
+    val flyIntoIsland: Boolean = true,
+    /** Don't show an app's own activity (music, call…) while that app is open. */
+    val hideForegroundApp: Boolean = true,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -105,6 +116,8 @@ data class Config(
         put("autoCollapseMs", autoCollapseMs)
         put("haptics", haptics)
         put("bubbleTapSwaps", bubbleTapSwaps)
+        put("flyIntoIsland", flyIntoIsland)
+        put("hideForegroundApp", hideForegroundApp)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -142,6 +155,8 @@ data class Config(
                     autoCollapseMs = o.optLong("autoCollapseMs", d.autoCollapseMs),
                     haptics = o.optBoolean("haptics", d.haptics),
                     bubbleTapSwaps = o.optBoolean("bubbleTapSwaps", d.bubbleTapSwaps),
+                    flyIntoIsland = o.optBoolean("flyIntoIsland", d.flyIntoIsland),
+                    hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

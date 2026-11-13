@@ -129,6 +129,7 @@ class MediaSource(private val c: IslandController) {
                 trailing = Trailing.Equalizer(isPlaying),
                 title = title,
                 subtitle = artist,
+                pkg = current.packageName,
                 open = {
                     current.sessionActivity?.sendFromIsland() ?: run {
                         c.ctx.packageManager.getLaunchIntentForPackage(current.packageName)

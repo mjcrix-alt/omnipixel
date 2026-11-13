@@ -176,7 +176,15 @@ private fun IslandSurface(c: IslandController) {
         if (allowed) away.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 380f))
         else away.animateTo(1f, tween(HIDE_MS, easing = FastOutLinearInEasing))
     }
-    val windowShown by remember {
+    // Leaving an app whose activity is in the island (e.g. swiping home from the music app,
+    // which shrinks into the camera): the island pops back out of the camera with a bounce.
+    val emerge = c.emergeSeq
+    LaunchedEffect(emerge) {
+        if (emerge == 0 || !c.systemAllows) return@LaunchedEffect
+        away.snapTo(1f)
+        away.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 300f))
+    }
+        val windowShown by remember {
         derivedStateOf {
             (c.systemAllows || away.value < 0.999f) &&
                 !(c.systemAllows && c.display is Display.Hidden && alphaState.value < 0.01f)

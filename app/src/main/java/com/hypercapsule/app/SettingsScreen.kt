@@ -126,6 +126,10 @@ fun SettingsScreen(
                     SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
                     SwitchRow("Tap small icons to switch", "Tapping an activity beside the pill makes it the main one, instead of opening it. Tap the pill to open it.",
                         cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
+                    SwitchRow("Hide an app's activity while it's open", "E.g. no music pill inside the music app, no call pill in the phone app",
+                        cfg.hideForegroundApp) { update(cfg.copy(hideForegroundApp = it)) }
+                    SwitchRow("Swipe home into the island", "Apps with an activity shrink into the camera when you swipe home (Pixel Launcher must be ticked in this module's LSPosed scope)",
+                        cfg.flyIntoIsland) { update(cfg.copy(flyIntoIsland = it)) }
                     SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
                         update(cfg.copy(eventDurationMs = (it * 1000).toLong()))
                     }

@@ -1,0 +1,154 @@
+package com.hypercapsule.xposed
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.RectF
+import android.view.Surface
+import android.view.WindowManager
+import com.hypercapsule.shared.IslandGeometry
+import com.hypercapsule.shared.Ipc
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import java.util.Collections
+import java.util.WeakHashMap
+
+/**
+ * Pixel Launcher: swiping home from an app that has an activity in the island (music, call,
+ * timer…) shrinks the app into the camera instead of into its home-screen icon. SystemUI
+ * then pops the island back out of the camera.
+ *
+ * How: when LauncherSwipeHandlerV2 builds the home animation for such an app, findWorkspaceView
+ * is made to return null, so the launcher uses its plain (icon-less) window animation; that
+ * factory's target rect is then replaced with the camera hole, and its end corner radius made
+ * round. Everything else (springs, fading, the home screen's own animation) is the launcher's.
+ *
+ * Names are from Pixel Launcher 17 (versionCode 907), read from its dex. Pixel Launcher
+ * Enhanced hooks other parts of AbsSwipeUpHandler, not these methods. Every hook is wrapped:
+ * on any failure the launcher simply plays its normal animation.
+ */
+object LauncherHooks {
+    private const val HANDLER = "com.android.quickstep.LauncherSwipeHandlerV2"
+    private const val FACTORY = "com.android.quickstep.SwipeUpAnimationLogic\$HomeAnimationFactory"
+    private const val TASK_VIEW = "com.android.quickstep.views.TaskView"
+    private const val ANIMATION_TARGET = "android.view.RemoteAnimationTarget"
+
+    /** Apps with an island activity, as last sent by SystemUI. */
+    @Volatile private var islandApps: Set<String> = emptySet()
+    @Volatile private var app: Context? = null
+
+    /** Home animations we've redirected into the camera (all main thread). */
+    private val redirected = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
+    /** Set while createHomeAnimationFactory runs for an app that goes into the island. */
+    private var building = false
+
+    fun install(cl: ClassLoader) {
+        safely("context") {
+            XposedHelpers.findAndHookMethod(Application::class.java, "onCreate", after { p ->
+                register(p.thisObject as Context)
+            })
+        }
+        safely("homeAnimation") {
+            val handler = XposedHelpers.findClass(HANDLER, cl)
+            val taskView = XposedHelpers.findClass(TASK_VIEW, cl)
+            val target = XposedHelpers.findClass(ANIMATION_TARGET, cl)
+            val factory = XposedHelpers.findClass(FACTORY, cl)
+
+            // createHomeAnimationFactory(launchCookies, duration, isTargetTranslucent,
+            //                            appCanEnterPip, runningTaskTarget, targetTaskView)
+            XposedHelpers.findAndHookMethod(handler, "createHomeAnimationFactory",
+                List::class.java, java.lang.Long.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE,
+                target, taskView,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        building = try {
+                            val pip = p.args[3] as? Boolean ?: false
+                            !pip && islandRect() != null && taskPackage(p.args[4], p.args[5])?.let { it in islandApps } == true
+                        } catch (t: Throwable) { log("before: $t"); false }
+                    }
+
+                    override fun afterHookedMethod(p: MethodHookParam) {
+                        try {
+                            if (building) p.result?.let { redirected += it }
+                        } catch (t: Throwable) { log("after: $t") }
+                        building = false
+                    }
+                })
+
+            // No home-screen icon to fly into: the launcher falls back to its plain window animation.
+            XposedHelpers.findAndHookMethod(handler, "findWorkspaceView", List::class.java, taskView,
+                before { p -> if (building) p.result = null })
+
+            XposedHelpers.findAndHookMethod(factory, "getWindowTargetRect", after { p ->
+                if (p.thisObject in redirected) islandRect()?.let { p.result = it }
+            })
+            XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
+                if (p.thisObject in redirected) {
+                    val crop = p.args[0] as? RectF ?: return@after
+                    p.result = minOf(crop.width(), crop.height()) / 2f
+                }
+            })
+            log("installed")
+        }
+    }
+
+    private fun register(ctx: Context) {
+        if (app != null) return
+        app = ctx
+        ctx.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, i: Intent) {
+                runCatching {
+                    islandApps = i.getStringArrayListExtra(Ipc.EXTRA_PACKAGES)?.toSet().orEmpty()
+                }
+            }
+        }, IntentFilter(Ipc.ACTION_ISLAND_APPS), Context.RECEIVER_EXPORTED)
+        // The launcher may have (re)started after SystemUI: ask for the current list.
+        ctx.sendBroadcast(Intent(Ipc.ACTION_REQUEST_ISLAND_APPS).setPackage(Ipc.SYSTEMUI_PKG))
+    }
+
+    /** Package of the app being swiped away. */
+    private fun taskPackage(target: Any?, taskView: Any?): String? {
+        val info = target?.let { runCatching { XposedHelpers.getObjectField(it, "taskInfo") }.getOrNull() }
+            as? android.app.TaskInfo
+        info?.let { ti ->
+            (ti.topActivity ?: ti.baseActivity ?: ti.baseIntent.component)?.packageName?.let { return it }
+        }
+        return runCatching {
+            val task = XposedHelpers.callMethod(taskView, "getFirstTask")
+            val key = XposedHelpers.getObjectField(task, "key")
+            (XposedHelpers.callMethod(key, "getPackageName") as? String)
+        }.getOrNull()
+    }
+
+    /** The camera hole in screen pixels; null when not in the natural (portrait) orientation. */
+    private fun islandRect(): RectF? {
+        val ctx = app ?: return null
+        val wm = ctx.getSystemService(WindowManager::class.java) ?: return null
+        @Suppress("DEPRECATION")
+        if (wm.defaultDisplay.rotation != Surface.ROTATION_0) return null
+        val cutout = wm.currentWindowMetrics.windowInsets.displayCutout
+        val hole = IslandGeometry.holeRect(cutout) ?: return null
+        return RectF(hole)
+    }
+
+    private inline fun safely(name: String, fn: () -> Unit) {
+        try { fn() } catch (t: Throwable) { log("$name failed: $t") }
+    }
+
+    private fun log(msg: String) = XposedBridge.log("HyperCapsule/launcher: $msg")
+
+    private fun before(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun beforeHookedMethod(p: MethodHookParam) {
+            try { fn(p) } catch (t: Throwable) { log("hook: $t") }
+        }
+    }
+
+    private fun after(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun afterHookedMethod(p: MethodHookParam) {
+            try { fn(p) } catch (t: Throwable) { log("hook: $t") }
+        }
+    }
+}

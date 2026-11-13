@@ -75,6 +75,8 @@ data class LiveActivity(
     val open: (() -> Unit)? = null,
     val media: MediaState? = null,
     val incoming: Boolean = false,
+    /** App the activity belongs to (hidden while that app is open). */
+    val pkg: String? = null,
     /** Flashlight strength control: current level, max level, setter. */
     val strength: Triple<Int, Int, (Int) -> Unit>? = null,
 )

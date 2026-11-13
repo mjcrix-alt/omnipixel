@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hypercapsule.island.sources.ForegroundWatcher
 import com.hypercapsule.island.sources.HotspotSource
 import com.hypercapsule.island.sources.MediaSource
 import com.hypercapsule.island.sources.NotificationSource
@@ -69,6 +70,10 @@ class IslandController(val ctx: Context) {
     // Content.
     private val activities = mutableStateMapOf<String, LiveActivity>()
     var event by mutableStateOf<IslandEvent?>(null); private set
+    /** App in front (from [ForegroundWatcher]); its own activities are hidden meanwhile. */
+    private var foregroundPkg by mutableStateOf<String?>(null)
+    /** Bumped when you leave an app whose activity then comes out of the camera. */
+    var emergeSeq by mutableIntStateOf(0); private set
     private val eventQueue = ArrayDeque<IslandEvent>()
     var expanded by mutableStateOf(false); private set
     /** Activity shown when expanded, if not the main one (a tapped bubble). */
@@ -83,6 +88,7 @@ class IslandController(val ctx: Context) {
     private val torch = TorchSource(this)
     private val events = SystemEventsSource(this)
     private val hotspot = HotspotSource(this)
+    private val foreground = ForegroundWatcher(this)
     internal val windowRef = IslandWindow(ctx, this)
 
     private val eventTimeout = Runnable { advanceEvent() }
@@ -98,6 +104,7 @@ class IslandController(val ctx: Context) {
         startSafely("torch") { torch.start() }
         startSafely("systemEvents") { events.start() }
         startSafely("hotspot") { hotspot.start() }
+        startSafely("foreground") { foreground.start(); Hooks.status["foreground"] = "ok" }
         Hooks.status["island"] = "running"
     }
 
@@ -115,6 +122,7 @@ class IslandController(val ctx: Context) {
         val prio = c.priority
         return activities.values
             .filter { it.kind in c.activities }
+            .filter { !c.hideForegroundApp || it.pkg == null || it.pkg != foregroundPkg }
             .sortedWith(compareBy<LiveActivity>(
                 { if (it.id == pinnedId) 0 else 1 },
                 { if (it.incoming) 0 else 1 },
@@ -163,6 +171,31 @@ class IslandController(val ctx: Context) {
 
     // ---------------------------------------------------------------- activities
 
+    /** The app in front changed. Leaving an app with an activity brings it out of the camera. */
+    fun onForegroundApp(pkg: String?) {
+        val prev = foregroundPkg
+        if (pkg == prev) return
+        foregroundPkg = pkg
+        if (prev != null && config.hideForegroundApp &&
+            activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
+    }
+
+    private var sentIslandApps: Set<String>? = null
+
+    /** Tells Pixel Launcher which apps should shrink into the island when you swipe home. */
+    private fun syncLauncher(force: Boolean = false) {
+        val c = config
+        val pkgs = if (c.enabled && c.flyIntoIsland)
+            activities.values.filter { it.kind in c.activities }.mapNotNull { it.pkg }.toSet()
+        else emptySet()
+        if (!force && pkgs == sentIslandApps) return
+        sentIslandApps = pkgs
+        runCatching {
+            ctx.sendBroadcast(Intent(Ipc.ACTION_ISLAND_APPS).setPackage(Ipc.LAUNCHER_PKG)
+                .putStringArrayListExtra(Ipc.EXTRA_PACKAGES, ArrayList(pkgs)))
+        }.onFailure { log("syncLauncher: $it") }
+    }
+
     fun upsert(a: LiveActivity, notificationKey: String? = null) {
         val wasIncoming = activities[a.id]?.incoming == true
         activities[a.id] = a
@@ -174,6 +207,7 @@ class IslandController(val ctx: Context) {
             expand(autoCollapse = false)
         }
         if (!a.incoming && wasIncoming && expanded) scheduleAutoCollapse()
+        syncLauncher()
     }
 
     fun remove(id: String, notificationKey: String? = null) {
@@ -182,6 +216,7 @@ class IslandController(val ctx: Context) {
         if (pinnedId == id) pinnedId = null
         if (expandedId == id) expandedId = null
         if (expanded && ordered().isEmpty()) collapse()
+        syncLauncher()
     }
 
     /** Tracks media notification keys so the stock media chip is hidden too. */
@@ -449,6 +484,7 @@ class IslandController(val ctx: Context) {
         notifications.refreshAll()
         if (!systemAllows) collapse()
         refreshFootprint()
+        syncLauncher()
     }
 
     private fun registerReceivers() {
@@ -458,6 +494,7 @@ class IslandController(val ctx: Context) {
             addAction(Intent.ACTION_USER_UNLOCKED)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Ipc.ACTION_REQUEST_ISLAND_APPS)
         }
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -466,6 +503,7 @@ class IslandController(val ctx: Context) {
                         Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
                         Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
                         Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
+                        Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)
                         Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
                     }
                 } catch (t: Throwable) {

@@ -85,7 +85,7 @@ class NotificationSource(private val c: IslandController) {
             return
         }
         tracked[sbn.key] = sbn
-        c.upsert(activity, sbn.key)
+        c.upsert(activity.copy(pkg = activity.pkg ?: sbn.packageName), sbn.key)
     }
 
     // ------------------------------------------------------------------ classification

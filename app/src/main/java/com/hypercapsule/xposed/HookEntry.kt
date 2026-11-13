@@ -8,6 +8,15 @@ import java.io.File
 
 class HookEntry : IXposedHookLoadPackage {
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
+        if (lp.packageName == Ipc.LAUNCHER_PKG) {
+            // Pixel Launcher (only if ticked in LSPosed): swipe-home into the island.
+            if (lp.processName == Ipc.LAUNCHER_PKG && launcherInstalled.compareAndSet(false, true)) {
+                try { LauncherHooks.install(lp.classLoader) } catch (t: Throwable) {
+                    XposedBridge.log("HyperCapsule: launcher hooks failed: $t")
+                }
+            }
+            return
+        }
         if (lp.packageName != Ipc.SYSTEMUI_PKG) return
         // SystemUI has helper processes (e.g. :screenshot); only the main one draws the status bar.
         if (lp.processName != Ipc.SYSTEMUI_PKG) return
@@ -33,6 +42,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     companion object {
         private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val launcherInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 }
 
