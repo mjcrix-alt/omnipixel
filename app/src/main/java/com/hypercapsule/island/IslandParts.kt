@@ -109,7 +109,8 @@ fun TrailingView(t: Trailing, h: Dp) {
             style = Expressive.text(fontSize, color = t.tone.color()),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 180.dp),
+            // Both sides of the camera grow together, so keep long text from doubling the pill.
+            modifier = Modifier.widthIn(max = h * 3),
         )
         is Trailing.Chrono -> BasicText(
             chronoText(t.base, t.countDown),
@@ -118,6 +119,18 @@ fun TrailingView(t: Trailing, h: Dp) {
         )
         is Trailing.Progress -> ProgressRing(t.fraction, h * 0.56f)
         is Trailing.Equalizer -> Equalizer(t.playing, h * 0.5f)
+        is Trailing.Icon -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = rememberVectorPainter(t.icon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(t.tone.color()),
+                modifier = Modifier.size(h * 0.52f),
+            )
+            t.text?.let {
+                Spacer(Modifier.width(3.dp))
+                BasicText(it, style = Expressive.text(fontSize, color = Tone.OnSurface.color(), tabular = true), maxLines = 1)
+            }
+        }
         is Trailing.Level -> BasicText(
             "${t.percent}%",
             style = Expressive.text(fontSize, weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -249,6 +262,9 @@ private fun Header(a: LiveActivity) {
                 style = Expressive.text(30.sp, color = t.tone.color(), tabular = true),
             )
             is Trailing.Level -> BasicText("${t.percent}%", style = Expressive.text(30.sp, color = Expressive.Positive, tabular = true))
+            is Trailing.Icon -> t.text?.let {
+                BasicText(it, style = Expressive.text(30.sp, color = t.tone.color(), tabular = true))
+            }
             is Trailing.Text -> if (a.kind == ActivityKind.LIVE_UPDATE) {
                 BasicText(t.text, style = Expressive.text(20.sp, color = Tone.Primary.color()), maxLines = 1)
             }

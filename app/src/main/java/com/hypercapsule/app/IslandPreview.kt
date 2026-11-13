@@ -54,8 +54,10 @@ fun IslandPreview(cfg: Config, cutout: Rect?, statusBarPx: Int, modifier: Modifi
 
     // Pill layout in screen dp (mirrors CompactRow in IslandUi).
     val textW = measurer.measure(sample, style(1f)).size.width / density
-    val trailW = max(g.leadW, 2f + textW + g.h * IslandGeometry.TRAIL_PAD)
-    val pillW = g.leadW + g.holeW + trailW
+    // Both sides of the camera are as wide as the wider one (mirrors CompactRow).
+    val side = max(g.leadW, 2f + textW + g.h * IslandGeometry.TRAIL_PAD)
+    val pillW = side * 2 + g.holeW
+    val pillLeft = g.pillLeft(pillW)
     val statusBarDp = if (statusBarPx > 0) statusBarPx / density else g.cutoutBottom + 8f
 
     Column(modifier) {
@@ -65,7 +67,7 @@ fun IslandPreview(cfg: Config, cutout: Rect?, statusBarPx: Int, modifier: Modifi
             val viewW = maxWidth.value
             val zoom = (viewW / (pillW + 56f)).coerceIn(1f, 3f)
             val visibleW = viewW / zoom
-            val x0 = g.pillLeft + pillW / 2 - visibleW / 2
+            val x0 = pillLeft + pillW / 2 - visibleW / 2
             val contentH = max(statusBarDp, g.top + g.h) + 10f
 
             Canvas(Modifier.fillMaxWidth().height((contentH * zoom).dp)) {
@@ -82,18 +84,18 @@ fun IslandPreview(cfg: Config, cutout: Rect?, statusBarPx: Int, modifier: Modifi
 
                 // The pill.
                 drawRoundRect(
-                    Color.Black, topLeft = Offset(x(g.pillLeft), y(g.top)), size = Size(pillW * s, g.h * s),
+                    Color.Black, topLeft = Offset(x(pillLeft), y(g.top)), size = Size(pillW * s, g.h * s),
                     cornerRadius = CornerRadius(g.h / 2 * s),
                 )
                 // Leading glyph placeholder.
                 val glyph = g.h * IslandGeometry.GLYPH
                 drawCircle(
                     scheme.primary, radius = glyph / 2 * s,
-                    center = Offset(x(g.pillLeft + g.h * IslandGeometry.LEAD_PAD + glyph / 2), y(g.top + g.h / 2)),
+                    center = Offset(x(pillLeft + g.h * IslandGeometry.LEAD_PAD + glyph / 2), y(g.top + g.h / 2)),
                 )
                 // Trailing sample text, right-aligned like the island.
                 val text = measurer.measure(sample, style(zoom))
-                val right = g.pillLeft + pillW - g.h * IslandGeometry.TRAIL_PAD
+                val right = pillLeft + pillW - g.h * IslandGeometry.TRAIL_PAD
                 drawText(
                     text,
                     topLeft = Offset(x(right) - text.size.width, y(g.top + g.h / 2) - text.size.height / 2f),

@@ -14,7 +14,7 @@ import android.view.DisplayCutout
  * @property top pill top edge (screen coordinates)
  * @property cx horizontal centre of the gap (screen coordinates, includes calibration)
  * @property holeCx / [holeCy] actual centre of the camera hole (no calibration)
- * @property leadW width of the leading slot (and minimum width of the trailing slot)
+ * @property leadW minimum width of each side of the pill (the glyph side and the trailing side)
  */
 data class IslandGeometry(
     val hole: Float,
@@ -27,8 +27,8 @@ data class IslandGeometry(
     val cutoutBottom: Float,
     val leadW: Float,
 ) {
-    /** Left edge of the compact pill. */
-    val pillLeft get() = cx - holeW / 2 - leadW
+    /** Left edge of a compact pill [pillW] wide: it's always centred on the camera gap. */
+    fun pillLeft(pillW: Float) = cx - pillW / 2
 
     companion object {
         // Compact pill proportions, as fractions of the pill height.

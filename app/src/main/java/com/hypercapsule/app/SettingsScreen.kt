@@ -124,6 +124,8 @@ fun SettingsScreen(
                         cfg.reflowStatusBar) { update(cfg.copy(reflowStatusBar = it)) }
                     SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }
                     SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
+                    SwitchRow("Tap small icons to switch", "Tapping an activity beside the pill makes it the main one, instead of opening it. Tap the pill to open it.",
+                        cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
                     SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
                         update(cfg.copy(eventDurationMs = (it * 1000).toLong()))
                     }

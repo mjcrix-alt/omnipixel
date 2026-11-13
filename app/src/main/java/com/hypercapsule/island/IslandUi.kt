@@ -26,7 +26,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -94,9 +93,9 @@ import kotlin.math.sin
 
 /**
  * The island. Geometry is anchored to the punch-hole: in compact/event states the camera
- * sits between the leading slot and the trailing content, and the pill grows to the right
- * of a fixed leading slot (so the hole never drifts). Up to two more activities sit beside
- * it as bubbles. Expanded, it morphs into a centred card. Size changes use AnimatedContent's
+ * sits between the leading glyph and the trailing content, and the pill is always centred on
+ * the camera, growing equally on both sides. Up to two more activities sit beside it as
+ * bubbles. Expanded, it morphs into a centred card. Size changes use AnimatedContent's
  * SizeTransform with bouncy springs, and content blurs in and out.
  */
 @Composable
@@ -119,8 +118,6 @@ private data class Geo(
     /** The camera hole itself: diameter and centre (no calibration offsets). */
     val hole: Dp, val holeCx: Dp, val holeCy: Dp,
 ) {
-    /** Left edge of the compact pill (fixed, so the camera gap stays over the hole). */
-    val pillLeft get() = cx - holeW / 2 - leadW
 }
 
 /** Space between the pill and each bubble. */
@@ -162,13 +159,10 @@ private fun IslandSurface(c: IslandController) {
     val isHidden = display is Display.Hidden
     val bubbles = (display as? Display.Compact)?.bubbles.orEmpty()
 
-    // Where the pill's left edge goes so the hole stays over the camera.
-    val targetX = when (display) {
-        is Display.Expanded -> (geo.screenW - geo.cardW) / 2
-        is Display.Hidden -> geo.cx - geo.holeW / 2
-        else -> geo.pillLeft
-    }
-    val x by animateFloatAsState(targetX.value, Expressive.bouncy(), label = "x")
+    // Where the pill's centre goes: on the camera, or mid-screen for the expanded card. The
+    // pill is placed around it at whatever width it currently has, so it stays symmetric.
+    val targetCx = if (display is Display.Expanded) geo.screenW / 2 else geo.cx
+    val centreX by animateFloatAsState(targetCx.value, Expressive.bouncy(), label = "centreX")
     val corner by animateDpAsState(if (isExpanded) 36.dp else geo.h / 2, Expressive.bouncy(), label = "corner")
     val alphaState = animateFloatAsState(if (isHidden) 0f else 1f, Expressive.effectsSlow(), label = "alpha")
     val alpha by alphaState
@@ -216,7 +210,7 @@ private fun IslandSurface(c: IslandController) {
                     val h = geo.h.toPx().roundToInt()
                     val bubble = (BUBBLE_GAP + geo.h).toPx().roundToInt()
                     val touchH = (geo.h + BUBBLE_TOUCH_EXTRA).toPx().roundToInt()
-                    val pillLeft = geo.pillLeft.toPx().roundToInt()
+                    val pillLeft = (geo.cx.toPx() - compactW / 2f).roundToInt()
                     Rect(
                         pillLeft - if (bubbles.size >= 2) bubble else 0,
                         top,
@@ -246,20 +240,18 @@ private fun IslandSurface(c: IslandController) {
         swapDone = swap
     }
 
-    // Status bar gap: symmetric around the camera, wide enough for the wider side.
+    // Status bar gap around the camera (wider on whichever side has a bubble).
     LaunchedEffect(compactW, bubbles.size, display.key, isHidden, geo) {
         if (display is Display.Expanded) return@LaunchedEffect // keep last compact footprint
         if (isHidden || compactW <= 0) { c.reportFootprint(0, 0); return@LaunchedEffect }
         with(density) {
             // Reach either side of the camera's centre; the status bar makes room per side, so
             // a bubble on the right doesn't squeeze the clock and icons on the left.
-            val halfHole = geo.holeW.toPx() / 2
-            val lead = geo.leadW.toPx()
+            val half = compactW / 2f
             val bubbleW = (BUBBLE_GAP + geo.h).toPx()
             val margin = 4.dp.toPx()
-            val trailing = compactW - lead - geo.holeW.toPx()
-            val left = halfHole + lead + (if (bubbles.size >= 2) bubbleW else 0f) + margin
-            val right = halfHole + trailing + (if (bubbles.isNotEmpty()) bubbleW else 0f) + margin
+            val left = half + (if (bubbles.size >= 2) bubbleW else 0f) + margin
+            val right = half + (if (bubbles.isNotEmpty()) bubbleW else 0f) + margin
             c.reportFootprint(left.roundToInt(), right.roundToInt())
         }
     }
@@ -277,112 +269,113 @@ private fun IslandSurface(c: IslandController) {
 
     Layout(
         content = {
-            Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier
-                        // Rubber-band stretch while dragging the pill (like the iPhone island):
-                        // it stretches towards the finger, anchored on the far side, and
-                        // springs back with a bounce on release.
-                        .graphicsLayer {
-                            val p = pull.value
-                            if (p != Offset.Zero && size.width > 0f) {
-                                transformOrigin = TransformOrigin(if (p.x >= 0f) 0f else 1f, if (p.y >= 0f) 0f else 1f)
-                                scaleX = 1f + abs(p.x) / size.width
-                                scaleY = 1f + abs(p.y) / size.height * 0.5f
-                            }
+            Box(
+                Modifier
+                    // Rubber-band stretch while dragging the pill (like the iPhone island):
+                    // it stretches towards the finger, anchored on the far side, and
+                    // springs back with a bounce on release.
+                    .graphicsLayer {
+                        val p = pull.value
+                        if (p != Offset.Zero && size.width > 0f) {
+                            transformOrigin = TransformOrigin(if (p.x >= 0f) 0f else 1f, if (p.y >= 0f) 0f else 1f)
+                            scaleX = 1f + abs(p.x) / size.width
+                            scaleY = 1f + abs(p.y) / size.height * 0.5f
                         }
-                        // Alpha and corner are read inside the layer block, so animating them
-                        // only updates the layer, without recomposition.
-                        .graphicsLayer {
-                            this.alpha = if (swapping) 0f else alpha
-                            shape = RoundedCornerShape(corner)
-                            clip = true
+                    }
+                    // Alpha and corner are read inside the layer block, so animating them
+                    // only updates the layer, without recomposition.
+                    .graphicsLayer {
+                        this.alpha = if (swapping) 0f else alpha
+                        shape = RoundedCornerShape(corner)
+                        clip = true
+                    }
+                    .background(Expressive.Island)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS); c.onInteraction() },
+                            onTap = { c.onTap() },
+                            onLongPress = { c.onLongPress() },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        var total = Offset.Zero
+                        val limitX = PULL_LIMIT_X.toPx()
+                        val limitY = PULL_LIMIT_Y.toPx()
+                        fun release() {
+                            scope.launch { pull.animateTo(Offset.Zero, spring(dampingRatio = 0.42f, stiffness = 520f)) }
                         }
-                        .background(Expressive.Island)
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onPress = { c.windowRef.boostFrameRate(FRAME_RATE_BOOST_MS); c.onInteraction() },
-                                onTap = { c.onTap() },
-                                onLongPress = { c.onLongPress() },
-                            )
+                        detectDragGestures(
+                            onDragStart = { total = Offset.Zero },
+                            onDragEnd = {
+                                // Mostly-vertical swipes still collapse (up) / expand (down).
+                                if (abs(total.y) > abs(total.x)) {
+                                    if (total.y < -24.dp.toPx()) c.onSwipe(up = true)
+                                    else if (total.y > 24.dp.toPx()) c.onSwipe(up = false)
+                                }
+                                release()
+                            },
+                            onDragCancel = { release() },
+                        ) { change, d ->
+                            change.consume()
+                            total += d
+                            scope.launch { pull.snapTo(Offset(rubber(total.x, limitX), rubber(total.y, limitY))) }
                         }
-                        .pointerInput(Unit) {
-                            var total = Offset.Zero
-                            val limitX = PULL_LIMIT_X.toPx()
-                            val limitY = PULL_LIMIT_Y.toPx()
-                            fun release() {
-                                scope.launch { pull.animateTo(Offset.Zero, spring(dampingRatio = 0.42f, stiffness = 520f)) }
+                    },
+            ) {
+                AnimatedContent(
+                    targetState = display,
+                    contentKey = { it.key },
+                    // Centred, so the camera gap stays on the camera while the size springs.
+                    contentAlignment = Alignment.TopCenter,
+                    transitionSpec = {
+                        if (isReorder(initialState, targetState)) {
+                            // The swap overlay does the motion; the pill underneath just
+                            // takes its new size and content immediately.
+                            EnterTransition.None togetherWith ExitTransition.None using
+                                SizeTransform(clip = true) { _, _ -> snap() }
+                        } else {
+                            // Old content leaves quickly, new content arrives just after
+                            // (each also blurring, see morphBlur); the container stretches.
+                            (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS, easing = LinearOutSlowInEasing)) +
+                                scaleIn(Expressive.bouncyFast(), initialScale = 0.86f)) togetherWith
+                                (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
+                                    scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.94f)) using
+                                SizeTransform(clip = true) { _, _ -> Expressive.bouncy() }
+                        }
+                    },
+                    label = "island",
+                ) { d ->
+                    Box(if (swapping) Modifier else Modifier.morphBlur(this)) {
+                        when (d) {
+                            is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
+                            is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
+                                if (d.key == display.key) compactW = it
                             }
-                            detectDragGestures(
-                                onDragStart = { total = Offset.Zero },
-                                onDragEnd = {
-                                    // Mostly-vertical swipes still collapse (up) / expand (down).
-                                    if (abs(total.y) > abs(total.x)) {
-                                        if (total.y < -24.dp.toPx()) c.onSwipe(up = true)
-                                        else if (total.y > 24.dp.toPx()) c.onSwipe(up = false)
-                                    }
-                                    release()
-                                },
-                                onDragCancel = { release() },
-                            ) { change, d ->
-                                change.consume()
-                                total += d
-                                scope.launch { pull.snapTo(Offset(rubber(total.x, limitX), rubber(total.y, limitY))) }
-                            }
-                        },
-                ) {
-                    AnimatedContent(
-                        targetState = display,
-                        contentKey = { it.key },
-                        transitionSpec = {
-                            if (isReorder(initialState, targetState)) {
-                                // The swap overlay does the motion; the pill underneath just
-                                // takes its new size and content immediately.
-                                EnterTransition.None togetherWith ExitTransition.None using
-                                    SizeTransform(clip = true) { _, _ -> snap() }
-                            } else {
-                                // Old content leaves quickly, new content arrives just after
-                                // (each also blurring, see morphBlur); the container stretches.
-                                (fadeIn(tween(CONTENT_IN_MS, delayMillis = CONTENT_IN_DELAY_MS, easing = LinearOutSlowInEasing)) +
-                                    scaleIn(Expressive.bouncyFast(), initialScale = 0.86f)) togetherWith
-                                    (fadeOut(tween(CONTENT_OUT_MS, easing = FastOutLinearInEasing)) +
-                                        scaleOut(tween(CONTENT_OUT_MS), targetScale = 0.94f)) using
-                                    SizeTransform(clip = true) { _, _ -> Expressive.bouncy() }
-                            }
-                        },
-                        label = "island",
-                    ) { d ->
-                        Box(if (swapping) Modifier else Modifier.morphBlur(this)) {
-                            when (d) {
-                                is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
-                                is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
+                            is Display.Compact -> {
+                                val a = c.liveById(d.activity.id) ?: d.activity
+                                CompactRow(a.leading, a.trailing, geo) {
                                     if (d.key == display.key) compactW = it
                                 }
-                                is Display.Compact -> {
-                                    val a = c.liveById(d.activity.id) ?: d.activity
-                                    CompactRow(a.leading, a.trailing, geo) {
-                                        if (d.key == display.key) compactW = it
-                                    }
-                                }
-                                is Display.Expanded -> {
-                                    val a = c.liveById(d.activity.id) ?: d.activity
-                                    Box(Modifier.onSizeChanged { if (d.key == display.key) expandedH = it.height }) {
-                                        ExpandedCard(
-                                            a, c,
-                                            width = geo.cardW,
-                                            topPad = geo.cutoutBottom - geo.top + 12.dp,
-                                        )
-                                    }
+                            }
+                            is Display.Expanded -> {
+                                val a = c.liveById(d.activity.id) ?: d.activity
+                                Box(Modifier.onSizeChanged { if (d.key == display.key) expandedH = it.height }) {
+                                    ExpandedCard(
+                                        a, c,
+                                        width = geo.cardW,
+                                        topPad = geo.cutoutBottom - geo.top + 12.dp,
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                // First extra activity on the right of the pill…
-                bubbles.getOrNull(0)?.let { b ->
-                    Spacer(Modifier.width(BUBBLE_GAP))
-                    key(b.id) {
+            // First extra activity on the right of the pill…
+            bubbles.getOrNull(0)?.let { b ->
+                key(b.id) {
+                    Box(Modifier.layoutId(ID_RIGHT)) {
                         Bubble(
                             a = c.liveById(b.id) ?: b,
                             geo = geo,
@@ -396,7 +389,7 @@ private fun IslandSurface(c: IslandController) {
                     }
                 }
             }
-            // …and the second on its left (placed explicitly, so the pill doesn't move).
+            // …and the second on its left .
             bubbles.getOrNull(1)?.let { b ->
                 key(b.id) {
                     Box(Modifier.layoutId(ID_LEFT)) {
@@ -422,6 +415,7 @@ private fun IslandSurface(c: IslandController) {
         },
     ) { measurables, constraints ->
         val p = measurables.first().measure(Constraints())
+        val right = measurables.firstOrNull { it.layoutId == ID_RIGHT }?.measure(Constraints())
         val left = measurables.firstOrNull { it.layoutId == ID_LEFT }?.measure(Constraints())
         val overlay = measurables.firstOrNull { it.layoutId == ID_OVERLAY }
             ?.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
@@ -440,28 +434,42 @@ private fun IslandSurface(c: IslandController) {
                 }
             }
         layout(constraints.maxWidth, constraints.maxHeight) {
-            val px = x.dp.roundToPx()
+            val px = (centreX.dp.toPx() - p.width / 2f).roundToInt()
             val top = geo.top.roundToPx()
+            val gap = BUBBLE_GAP.roundToPx()
             placeTucked(p, px, top)
-            left?.let { placeTucked(it, px - (BUBBLE_GAP + geo.h).roundToPx(), top) }
+            right?.let { placeTucked(it, px + p.width + gap, top) }
+            left?.let { placeTucked(it, px - gap - geo.h.roundToPx(), top) }
             overlay?.place(0, 0, zIndex = 1f)
         }
     }
 }
 
-/** Leading glyph | camera gap | trailing content. [onWidth] gets the row's width in px. */
+/**
+ * Leading glyph | camera gap | trailing content, with both sides the same width (that of the
+ * wider side), so the camera is always in the middle. [onWidth] gets the row's width in px.
+ */
 @Composable
 private fun CompactRow(leading: Glyph, trailing: Trailing, geo: Geo, onWidth: (Int) -> Unit = {}) {
-    Row(
-        Modifier.height(geo.h).onSizeChanged { onWidth(it.width) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.width(geo.leadW).fillMaxHeight().padding(start = geo.h * IslandGeometry.LEAD_PAD),
-            contentAlignment = Alignment.CenterStart,
-        ) { GlyphView(leading, geo.h * IslandGeometry.GLYPH) }
-        Spacer(Modifier.width(geo.holeW))
-        TrailingSlot(trailing, geo)
+    Layout(
+        content = {
+            Box(
+                Modifier.fillMaxHeight().padding(start = geo.h * IslandGeometry.LEAD_PAD),
+                contentAlignment = Alignment.CenterStart,
+            ) { GlyphView(leading, geo.h * IslandGeometry.GLYPH) }
+            TrailingSlot(trailing, geo)
+        },
+        modifier = Modifier.height(geo.h).onSizeChanged { onWidth(it.width) },
+    ) { (lead, trail), constraints ->
+        val h = geo.h.roundToPx()
+        val t = trail.measure(Constraints(minHeight = h, maxHeight = h))
+        val side = max(t.width, geo.leadW.roundToPx())
+        val l = lead.measure(Constraints.fixed(side, h))
+        val gap = geo.holeW.roundToPx()
+        layout(side * 2 + gap, h) {
+            l.place(0, 0)
+            t.place(side * 2 + gap - t.width, 0)
+        }
     }
 }
 
@@ -600,7 +608,7 @@ private fun detectSwap(prev: Display?, now: Display, oldWidthPx: Int, dragDx: Ma
 
 /** Slot geometry in window px: index 0 is the pill, 1.. are bubbles. */
 private class Slots(geo: Geo, d: Density) {
-    private val pillLeft = with(d) { geo.pillLeft.toPx() }
+    private val cx = with(d) { geo.cx.toPx() }
     private val h = with(d) { geo.h.toPx() }
     private val gap = with(d) { BUBBLE_GAP.toPx() }
     private val leadPad = h * IslandGeometry.LEAD_PAD
@@ -609,16 +617,16 @@ private class Slots(geo: Geo, d: Density) {
 
     /** 0 = pill, 1 = bubble right of it, 2 = bubble left of it. */
     fun left(index: Int, pillW: Float) = when (index) {
-        0 -> pillLeft
-        1 -> pillLeft + pillW + gap
-        else -> pillLeft - gap - h
+        0 -> cx - pillW / 2
+        1 -> cx + pillW / 2 + gap
+        else -> cx - pillW / 2 - gap - h
     }
 
     fun width(index: Int, pillW: Float) = if (index == 0) pillW else h
 
     /** Centre x of the activity's glyph in that slot. */
     fun glyphX(index: Int, pillW: Float) =
-        if (index == 0) pillLeft + leadPad + h * IslandGeometry.GLYPH / 2 else left(index, pillW) + h / 2
+        left(index, pillW) + if (index == 0) leadPad + h * IslandGeometry.GLYPH / 2 else h / 2
 
     fun glyphSize(index: Int) = h * if (index == 0) IslandGeometry.GLYPH else BUBBLE_GLYPH
 }
@@ -719,6 +727,7 @@ private val BUBBLE_TOUCH_EXTRA = 14.dp
 /** Tucking into the camera when the shade opens. */
 private const val HIDE_MS = 170
 private const val ID_LEFT = "leftBubble"
+private const val ID_RIGHT = "rightBubble"
 private const val ID_OVERLAY = "swapOverlay"
 /** A swipe this long on a bubble (towards the pill) swaps it in… */
 private val SWAP_SWIPE = 12.dp

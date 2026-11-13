@@ -35,8 +35,8 @@ enum class EventType(val label: String, val group: String) {
     HOTSPOT_OFF("Hotspot disabled", "Hotspot"),
     VPN_ON("VPN enabled", "VPN"),
     VPN_OFF("VPN disabled", "VPN"),
-    HEADPHONES_CONNECTED("Headphones connected", "Headphones"),
-    HEADPHONES_DISCONNECTED("Headphones disconnected", "Headphones"),
+    HEADPHONES_CONNECTED("Bluetooth device connected", "Bluetooth device"),
+    HEADPHONES_DISCONNECTED("Bluetooth device disconnected", "Bluetooth device"),
     BT_ON("Bluetooth enabled", "Bluetooth"),
     BT_OFF("Bluetooth disabled", "Bluetooth"),
     AIRPLANE_ON("Airplane mode on", "Airplane mode"),
@@ -58,6 +58,7 @@ enum class ActivityKind(val label: String, val description: String) {
     TIMER("Timer & stopwatch", "Clock timers and stopwatches"),
     LIVE_UPDATE("Live Updates & progress", "Maps, Play Store, Telegram and other progress"),
     MEDIA("Media player", "While media is playing"),
+    HOTSPOT("Hotspot", "While the hotspot is on, with how many devices are connected"),
     FLASHLIGHT("Flashlight", "While the flashlight is on"),
 }
 
@@ -67,7 +68,7 @@ data class Config(
     val activities: Set<ActivityKind> = ActivityKind.entries.toSet(),
     val priority: List<ActivityKind> = listOf(
         ActivityKind.CALL, ActivityKind.SCREEN_RECORD, ActivityKind.TIMER, ActivityKind.LIVE_UPDATE,
-        ActivityKind.MEDIA, ActivityKind.FLASHLIGHT,
+        ActivityKind.MEDIA, ActivityKind.HOTSPOT, ActivityKind.FLASHLIGHT,
     ),
     /** Swallow the stock status-bar battery chip animation when charging starts. */
     val replaceChargingAnimation: Boolean = true,
@@ -82,6 +83,8 @@ data class Config(
     val eventDurationMs: Long = 2500,
     val autoCollapseMs: Long = 6000,
     val haptics: Boolean = true,
+    /** Tapping a small activity beside the pill makes it the main one (instead of expanding it). */
+    val bubbleTapSwaps: Boolean = false,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -101,6 +104,7 @@ data class Config(
         put("eventDurationMs", eventDurationMs)
         put("autoCollapseMs", autoCollapseMs)
         put("haptics", haptics)
+        put("bubbleTapSwaps", bubbleTapSwaps)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -137,6 +141,7 @@ data class Config(
                     eventDurationMs = o.optLong("eventDurationMs", d.eventDurationMs),
                     autoCollapseMs = o.optLong("autoCollapseMs", d.autoCollapseMs),
                     haptics = o.optBoolean("haptics", d.haptics),
+                    bubbleTapSwaps = o.optBoolean("bubbleTapSwaps", d.bubbleTapSwaps),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

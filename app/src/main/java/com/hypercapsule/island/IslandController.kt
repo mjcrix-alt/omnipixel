@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hypercapsule.island.sources.HotspotSource
 import com.hypercapsule.island.sources.MediaSource
 import com.hypercapsule.island.sources.NotificationSource
 import com.hypercapsule.island.sources.SystemEventsSource
@@ -78,6 +79,7 @@ class IslandController(val ctx: Context) {
     internal val media = MediaSource(this)
     private val torch = TorchSource(this)
     private val events = SystemEventsSource(this)
+    private val hotspot = HotspotSource(this)
     internal val windowRef = IslandWindow(ctx, this)
 
     private val eventTimeout = Runnable { advanceEvent() }
@@ -92,6 +94,7 @@ class IslandController(val ctx: Context) {
         startSafely("media") { media.start() }
         startSafely("torch") { torch.start() }
         startSafely("systemEvents") { events.start() }
+        startSafely("hotspot") { hotspot.start() }
         Hooks.status["island"] = "running"
     }
 
@@ -250,9 +253,13 @@ class IslandController(val ctx: Context) {
         if (expanded) collapse(feedback = true)
     }
 
-    /** Tap on a bubble: open that activity in the expanded island (it stays a bubble). */
+    /**
+     * Tap on a bubble: open that activity in the expanded island (it stays a bubble), or, with
+     * "Tap small icons to switch" on, make it the main activity.
+     */
     fun onBubbleTap(id: String) {
         if (activities[id] == null) return
+        if (config.bubbleTapSwaps) { onBubbleSwipe(id); return }
         expandedId = id
         expand()
     }

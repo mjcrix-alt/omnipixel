@@ -1,6 +1,7 @@
 package com.hypercapsule.island.sources
 
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -17,7 +18,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.WifiInfo
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.material.icons.Icons
@@ -28,21 +28,26 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Earbuds
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PortableWifiOff
 import androidx.compose.material.icons.rounded.ScreenLockRotation
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.UsbOff
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -67,7 +72,7 @@ class SystemEventsSource(private val c: IslandController) {
     private val startedAt = SystemClock.elapsedRealtime()
     private val wifiNetworks = mutableMapOf<Network, Boolean>() // network -> announced
     private val vpnNetworks = mutableSetOf<Network>()
-    private val recentHeadphones = mutableMapOf<String, Long>()
+    private val recentDevices = mutableMapOf<String, Long>()
     private var lastNight: Boolean? = null
 
     fun start() {
@@ -81,7 +86,7 @@ class SystemEventsSource(private val c: IslandController) {
                      trailing: Trailing? = null, settings: String? = null) {
         if (SystemClock.elapsedRealtime() - startedAt < WARMUP_MS) return
         val open = settings?.let { action -> { openSettings(ctx, action) } }
-        c.postEvent(IslandEvent(type, Glyph.Vector(icon, tone), trailing ?: Trailing.Text(label), open))
+        c.postEvent(IslandEvent(type, Glyph.Vector(icon, tone), trailing ?: Trailing.Text(label, tone.textTone()), open))
     }
 
     // ------------------------------------------------------------------ broadcasts
@@ -93,6 +98,8 @@ class SystemEventsSource(private val c: IslandController) {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(A2DP_CONNECTION_CHANGED)
             addAction(LE_AUDIO_CONNECTION_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(WIFI_AP_STATE_CHANGED)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -107,8 +114,8 @@ class SystemEventsSource(private val c: IslandController) {
     private fun handle(i: Intent) {
         when (i.action) {
             Intent.ACTION_AIRPLANE_MODE_CHANGED -> if (i.getBooleanExtra("state", false))
-                emit(EventType.AIRPLANE_ON, Icons.Rounded.AirplanemodeActive, "Airplane mode", settings = Settings.ACTION_AIRPLANE_MODE_SETTINGS)
-            else emit(EventType.AIRPLANE_OFF, Icons.Rounded.AirplanemodeInactive, "Airplane off", Tone.Muted, settings = Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+                emit(EventType.AIRPLANE_ON, Icons.Rounded.AirplanemodeActive, "On", settings = Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            else emit(EventType.AIRPLANE_OFF, Icons.Rounded.AirplanemodeInactive, "Off", Tone.Muted, settings = Settings.ACTION_AIRPLANE_MODE_SETTINGS)
 
             AudioManager.RINGER_MODE_CHANGED_ACTION -> when (i.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1)) {
                 AudioManager.RINGER_MODE_NORMAL -> emit(EventType.SOUND_MODE, Icons.Rounded.NotificationsActive, "Ring", settings = Settings.ACTION_SOUND_SETTINGS)
@@ -117,44 +124,86 @@ class SystemEventsSource(private val c: IslandController) {
             }
 
             BluetoothAdapter.ACTION_STATE_CHANGED -> when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
-                BluetoothAdapter.STATE_ON -> emit(EventType.BT_ON, Icons.Rounded.Bluetooth, "Bluetooth on", Tone.Tertiary, settings = Settings.ACTION_BLUETOOTH_SETTINGS)
-                BluetoothAdapter.STATE_OFF -> emit(EventType.BT_OFF, Icons.Rounded.BluetoothDisabled, "Bluetooth off", Tone.Muted, settings = Settings.ACTION_BLUETOOTH_SETTINGS)
+                BluetoothAdapter.STATE_ON -> emit(EventType.BT_ON, Icons.Rounded.Bluetooth, "On", Tone.Tertiary, settings = Settings.ACTION_BLUETOOTH_SETTINGS)
+                BluetoothAdapter.STATE_OFF -> emit(EventType.BT_OFF, Icons.Rounded.BluetoothDisabled, "Off", Tone.Muted, settings = Settings.ACTION_BLUETOOTH_SETTINGS)
             }
 
             A2DP_CONNECTION_CHANGED, LE_AUDIO_CONNECTION_CHANGED -> {
                 val device = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
                 val state = i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
                 if (state != BluetoothProfile.STATE_CONNECTED && state != BluetoothProfile.STATE_DISCONNECTED) return
-                // A2DP and LE Audio can both fire for the same buds; announce once.
-                val dedupeKey = device.address + state
-                val now = SystemClock.elapsedRealtime()
-                if ((recentHeadphones[dedupeKey] ?: 0) > now - 4000) return
-                recentHeadphones[dedupeKey] = now
-                val name = runCatching { device.alias ?: device.name }.getOrNull() ?: "Headphones"
-                if (state == BluetoothProfile.STATE_CONNECTED) {
-                    val battery = batteryLevel(device)
-                    emit(EventType.HEADPHONES_CONNECTED, Icons.Rounded.Headphones, name, Tone.Tertiary,
-                        trailing = if (battery in 0..100) Trailing.Level(battery) else null,
-                        settings = Settings.ACTION_BLUETOOTH_SETTINGS)
-                } else {
-                    emit(EventType.HEADPHONES_DISCONNECTED, Icons.Rounded.HeadsetOff, name, Tone.Muted,
-                        settings = Settings.ACTION_BLUETOOTH_SETTINGS)
-                }
+                deviceEvent(device, state == BluetoothProfile.STATE_CONNECTED)
             }
 
-            WIFI_AP_STATE_CHANGED -> when (i.getIntExtra("wifi_state", -1)) {
-                AP_ENABLED -> emit(EventType.HOTSPOT_ON, Icons.Rounded.WifiTethering, "Hotspot on", settings = TETHER_SETTINGS)
-                AP_DISABLED -> emit(EventType.HOTSPOT_OFF, Icons.Rounded.PortableWifiOff, "Hotspot off", Tone.Muted, settings = TETHER_SETTINGS)
+            // Watches don't use the audio profiles; catch them by their raw link instead.
+            BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                val device = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
+                if (deviceKind(device) != DeviceKind.Watch) return
+                deviceEvent(device, i.action == BluetoothDevice.ACTION_ACL_CONNECTED)
             }
 
-            UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                emit(EventType.USB_ATTACHED, Icons.Rounded.Usb, d?.productName ?: "USB device")
+            // With the hotspot live activity on, the island shows it anyway: no pop-up.
+            WIFI_AP_STATE_CHANGED -> if (ActivityKind.HOTSPOT !in c.config.activities) when (i.getIntExtra("wifi_state", -1)) {
+                AP_ENABLED -> emit(EventType.HOTSPOT_ON, Icons.Rounded.WifiTethering, "On", settings = TETHER_SETTINGS)
+                AP_DISABLED -> emit(EventType.HOTSPOT_OFF, Icons.Rounded.PortableWifiOff, "Off", Tone.Muted, settings = TETHER_SETTINGS)
             }
-            UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                emit(EventType.USB_DETACHED, Icons.Rounded.UsbOff, d?.productName ?: "USB removed", Tone.Muted)
-            }
+
+            UsbManager.ACTION_USB_DEVICE_ATTACHED ->
+                emit(EventType.USB_ATTACHED, Icons.Rounded.Usb, "", trailing = Trailing.Icon(Icons.Rounded.Check, Tone.Positive))
+            UsbManager.ACTION_USB_DEVICE_DETACHED ->
+                emit(EventType.USB_DETACHED, Icons.Rounded.UsbOff, "", Tone.Muted, trailing = Trailing.Icon(Icons.Rounded.Close, Tone.Muted))
+        }
+    }
+
+    /** Icon only (no device name, so the pill stays short); battery level when known. */
+    private fun deviceEvent(device: BluetoothDevice, connected: Boolean) {
+        // A2DP and LE Audio (and the raw link) can all fire for the same device; announce once.
+        val dedupeKey = device.address + connected
+        val now = SystemClock.elapsedRealtime()
+        if ((recentDevices[dedupeKey] ?: 0) > now - DEVICE_DEDUPE_MS) return
+        recentDevices[dedupeKey] = now
+        val icon = deviceKind(device).icon
+        if (connected) {
+            val battery = batteryLevel(device)
+            emit(EventType.HEADPHONES_CONNECTED, icon, "", Tone.Tertiary,
+                trailing = if (battery in 0..100) Trailing.Level(battery) else Trailing.Icon(Icons.Rounded.Check, Tone.Positive),
+                settings = Settings.ACTION_BLUETOOTH_SETTINGS)
+        } else {
+            emit(EventType.HEADPHONES_DISCONNECTED, icon, "", Tone.Muted,
+                trailing = Trailing.Icon(Icons.Rounded.Close, Tone.Muted),
+                settings = Settings.ACTION_BLUETOOTH_SETTINGS)
+        }
+    }
+
+    enum class DeviceKind(val icon: ImageVector) {
+        Earbuds(Icons.Rounded.Earbuds), Headphones(Icons.Rounded.Headphones), Speaker(Icons.Rounded.Speaker),
+        Watch(Icons.Rounded.Watch), Car(Icons.Rounded.DirectionsCar), Other(Icons.Rounded.Bluetooth),
+    }
+
+    /** What sort of device it is: the device's own type tag (Fast Pair etc.) first, then its class. */
+    private fun deviceKind(d: BluetoothDevice): DeviceKind {
+        val tag = runCatching {
+            val m = BluetoothDevice::class.java.getMethod("getMetadata", Int::class.javaPrimitiveType)
+            (m.invoke(d, METADATA_DEVICE_TYPE) as? ByteArray)?.let { String(it) }
+        }.getOrNull()
+        when (tag) {
+            "Watch" -> return DeviceKind.Watch
+            "Untethered Headset" -> return DeviceKind.Earbuds
+            "Headset" -> return DeviceKind.Headphones
+            "Speaker" -> return DeviceKind.Speaker
+            "Carkit" -> return DeviceKind.Car
+        }
+        val cls = runCatching { d.bluetoothClass }.getOrNull() ?: return DeviceKind.Other
+        if (cls.majorDeviceClass == BluetoothClass.Device.Major.WEARABLE) return DeviceKind.Watch
+        return when (cls.deviceClass) {
+            BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET,
+            BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE -> DeviceKind.Earbuds
+            BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> DeviceKind.Headphones
+            BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
+            BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
+            BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO -> DeviceKind.Speaker
+            BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO -> DeviceKind.Car
+            else -> if (cls.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO) DeviceKind.Headphones else DeviceKind.Other
         }
     }
 
@@ -167,18 +216,17 @@ class SystemEventsSource(private val c: IslandController) {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
 
         val wifiRequest = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        cm.registerNetworkCallback(wifiRequest, object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        cm.registerNetworkCallback(wifiRequest, object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 c.main.post { wifiNetworks.putIfAbsent(network, false) }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val ssid = (caps.transportInfo as? WifiInfo)?.ssid?.trim('"')
-                    ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
                 c.main.post {
                     if (wifiNetworks[network] == false) {
                         wifiNetworks[network] = true
-                        emit(EventType.WIFI_CONNECTED, Icons.Rounded.Wifi, ssid ?: "Wi-Fi connected",
+                        emit(EventType.WIFI_CONNECTED, Icons.Rounded.Wifi, "",
+                            trailing = Trailing.Icon(Icons.Rounded.Check, Tone.Positive),
                             settings = Settings.ACTION_WIFI_SETTINGS)
                     }
                 }
@@ -188,7 +236,7 @@ class SystemEventsSource(private val c: IslandController) {
                 c.main.post {
                     val announced = wifiNetworks.remove(network) ?: return@post
                     if (announced && wifiNetworks.isEmpty())
-                        emit(EventType.WIFI_DISCONNECTED, Icons.Rounded.WifiOff, "Wi-Fi off", Tone.Muted,
+                        emit(EventType.WIFI_DISCONNECTED, Icons.Rounded.WifiOff, "Off", Tone.Muted,
                             settings = Settings.ACTION_WIFI_SETTINGS)
                 }
             }
@@ -203,14 +251,14 @@ class SystemEventsSource(private val c: IslandController) {
                 c.main.post {
                     val first = vpnNetworks.isEmpty()
                     vpnNetworks += network
-                    if (first) emit(EventType.VPN_ON, Icons.Rounded.VpnKey, "VPN on", settings = Settings.ACTION_VPN_SETTINGS)
+                    if (first) emit(EventType.VPN_ON, Icons.Rounded.VpnKey, "On", settings = Settings.ACTION_VPN_SETTINGS)
                 }
             }
 
             override fun onLost(network: Network) {
                 c.main.post {
                     if (vpnNetworks.remove(network) && vpnNetworks.isEmpty())
-                        emit(EventType.VPN_OFF, Icons.Rounded.VpnLock, "VPN off", Tone.Muted, settings = Settings.ACTION_VPN_SETTINGS)
+                        emit(EventType.VPN_OFF, Icons.Rounded.VpnLock, "Off", Tone.Muted, settings = Settings.ACTION_VPN_SETTINGS)
                 }
             }
         })
@@ -225,16 +273,16 @@ class SystemEventsSource(private val c: IslandController) {
                 override fun onChange(selfChange: Boolean) {
                     val auto = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) ==
                         Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-                    if (auto) emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessAuto, "Adaptive on", settings = Settings.ACTION_DISPLAY_SETTINGS)
-                    else emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessMedium, "Adaptive off", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
+                    if (auto) emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessAuto, "Auto", settings = Settings.ACTION_DISPLAY_SETTINGS)
+                    else emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessMedium, "Manual", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
                 }
             })
         cr.registerContentObserver(Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false,
             object : ContentObserver(c.main) {
                 override fun onChange(selfChange: Boolean) {
                     val on = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
-                    if (on) emit(EventType.ROTATE_ON, Icons.Rounded.ScreenRotation, "Auto-rotate on", settings = Settings.ACTION_DISPLAY_SETTINGS)
-                    else emit(EventType.ROTATE_OFF, Icons.Rounded.ScreenLockRotation, "Rotation locked", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
+                    if (on) emit(EventType.ROTATE_ON, Icons.Rounded.ScreenRotation, "Auto", settings = Settings.ACTION_DISPLAY_SETTINGS)
+                    else emit(EventType.ROTATE_OFF, Icons.Rounded.ScreenLockRotation, "Locked", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
                 }
             })
     }
@@ -246,8 +294,8 @@ class SystemEventsSource(private val c: IslandController) {
                 val night = isNight(newConfig)
                 if (night == lastNight) return
                 lastNight = night
-                if (night) emit(EventType.DARK_THEME, Icons.Rounded.DarkMode, "Dark theme", settings = Settings.ACTION_DISPLAY_SETTINGS)
-                else emit(EventType.DARK_THEME, Icons.Rounded.LightMode, "Light theme", Tone.Tertiary, settings = Settings.ACTION_DISPLAY_SETTINGS)
+                if (night) emit(EventType.DARK_THEME, Icons.Rounded.DarkMode, "Dark", settings = Settings.ACTION_DISPLAY_SETTINGS)
+                else emit(EventType.DARK_THEME, Icons.Rounded.LightMode, "Light", Tone.Tertiary, settings = Settings.ACTION_DISPLAY_SETTINGS)
             }
 
             @Deprecated("Deprecated in Java")
@@ -266,7 +314,11 @@ class SystemEventsSource(private val c: IslandController) {
         private const val AP_DISABLED = 11
         private const val AP_ENABLED = 13
         private const val TETHER_SETTINGS = "android.settings.TETHER_SETTINGS"
-        private const val FLAG_INCLUDE_LOCATION_INFO = 1
+        private const val DEVICE_DEDUPE_MS = 4000L
+        /** BluetoothDevice.METADATA_DEVICE_TYPE (system API). */
+        private const val METADATA_DEVICE_TYPE = 17
+
+        private fun Tone.textTone() = if (this == Tone.Muted) Tone.Muted else Tone.OnSurface
 
         fun openSettings(ctx: Context, action: String) {
             runCatching {
@@ -282,30 +334,33 @@ class SystemEventsSource(private val c: IslandController) {
 
         /** Sample events for the settings app's preview buttons. */
         fun sample(ctx: Context, type: EventType): IslandEvent {
-            val (icon, label) = when (type) {
-                EventType.WIFI_CONNECTED -> Icons.Rounded.Wifi to "HomeNet"
-                EventType.WIFI_DISCONNECTED -> Icons.Rounded.WifiOff to "Wi-Fi off"
-                EventType.HOTSPOT_ON -> Icons.Rounded.WifiTethering to "Hotspot on"
-                EventType.HOTSPOT_OFF -> Icons.Rounded.PortableWifiOff to "Hotspot off"
-                EventType.VPN_ON -> Icons.Rounded.VpnKey to "VPN on"
-                EventType.VPN_OFF -> Icons.Rounded.VpnLock to "VPN off"
-                EventType.HEADPHONES_CONNECTED -> Icons.Rounded.Headphones to "Pixel Buds Pro 2"
-                EventType.HEADPHONES_DISCONNECTED -> Icons.Rounded.HeadsetOff to "Pixel Buds Pro 2"
-                EventType.BT_ON -> Icons.Rounded.Bluetooth to "Bluetooth on"
-                EventType.BT_OFF -> Icons.Rounded.BluetoothDisabled to "Bluetooth off"
-                EventType.AIRPLANE_ON -> Icons.Rounded.AirplanemodeActive to "Airplane mode"
-                EventType.AIRPLANE_OFF -> Icons.Rounded.AirplanemodeInactive to "Airplane off"
-                EventType.SOUND_MODE -> Icons.Rounded.Vibration to "Vibrate"
-                EventType.ADAPTIVE_BRIGHTNESS -> Icons.Rounded.BrightnessAuto to "Adaptive on"
-                EventType.DARK_THEME -> Icons.Rounded.DarkMode to "Dark theme"
-                EventType.ROTATE_ON -> Icons.Rounded.ScreenRotation to "Auto-rotate on"
-                EventType.ROTATE_OFF -> Icons.Rounded.ScreenLockRotation to "Rotation locked"
-                EventType.USB_ATTACHED -> Icons.Rounded.Usb to "USB device"
-                EventType.USB_DETACHED -> Icons.Rounded.UsbOff to "USB removed"
-                EventType.CHARGING_STARTED -> return charging(73)
+            val tick = Trailing.Icon(Icons.Rounded.Check, Tone.Positive)
+            val cross = Trailing.Icon(Icons.Rounded.Close, Tone.Muted)
+            fun on(icon: ImageVector, text: String = "On") = IslandEvent(type, Glyph.Vector(icon), Trailing.Text(text))
+            fun off(icon: ImageVector, text: String = "Off") =
+                IslandEvent(type, Glyph.Vector(icon, Tone.Muted), Trailing.Text(text, Tone.Muted))
+            return when (type) {
+                EventType.WIFI_CONNECTED -> IslandEvent(type, Glyph.Vector(Icons.Rounded.Wifi), tick)
+                EventType.WIFI_DISCONNECTED -> off(Icons.Rounded.WifiOff)
+                EventType.HOTSPOT_ON -> on(Icons.Rounded.WifiTethering)
+                EventType.HOTSPOT_OFF -> off(Icons.Rounded.PortableWifiOff)
+                EventType.VPN_ON -> on(Icons.Rounded.VpnKey)
+                EventType.VPN_OFF -> off(Icons.Rounded.VpnLock)
+                EventType.HEADPHONES_CONNECTED -> IslandEvent(type, Glyph.Vector(Icons.Rounded.Earbuds, Tone.Tertiary), Trailing.Level(80))
+                EventType.HEADPHONES_DISCONNECTED -> IslandEvent(type, Glyph.Vector(Icons.Rounded.Earbuds, Tone.Muted), cross)
+                EventType.BT_ON -> on(Icons.Rounded.Bluetooth)
+                EventType.BT_OFF -> off(Icons.Rounded.BluetoothDisabled)
+                EventType.AIRPLANE_ON -> on(Icons.Rounded.AirplanemodeActive)
+                EventType.AIRPLANE_OFF -> off(Icons.Rounded.AirplanemodeInactive)
+                EventType.SOUND_MODE -> on(Icons.Rounded.Vibration, "Vibrate")
+                EventType.ADAPTIVE_BRIGHTNESS -> on(Icons.Rounded.BrightnessAuto, "Auto")
+                EventType.DARK_THEME -> on(Icons.Rounded.DarkMode, "Dark")
+                EventType.ROTATE_ON -> on(Icons.Rounded.ScreenRotation, "Auto")
+                EventType.ROTATE_OFF -> off(Icons.Rounded.ScreenLockRotation, "Locked")
+                EventType.USB_ATTACHED -> IslandEvent(type, Glyph.Vector(Icons.Rounded.Usb), tick)
+                EventType.USB_DETACHED -> IslandEvent(type, Glyph.Vector(Icons.Rounded.UsbOff, Tone.Muted), cross)
+                EventType.CHARGING_STARTED -> charging(73)
             }
-            val trailing = if (type == EventType.HEADPHONES_CONNECTED) Trailing.Level(80) else Trailing.Text(label)
-            return IslandEvent(type, Glyph.Vector(icon), trailing)
         }
 
         fun sampleActivity(c: IslandController, id: String) = LiveActivity(

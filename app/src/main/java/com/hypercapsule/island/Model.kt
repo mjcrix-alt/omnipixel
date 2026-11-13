@@ -27,6 +27,8 @@ sealed interface Trailing {
     data class Progress(val fraction: Float) : Trailing
     data class Equalizer(val playing: Boolean) : Trailing
     data class Level(val percent: Int) : Trailing
+    /** Small icon, optionally followed by short text (e.g. a device count). */
+    data class Icon(val icon: ImageVector, val tone: Tone = Tone.OnSurface, val text: String? = null) : Trailing
 }
 
 /** Kinds of haptic feedback, matched to the island's animations. */
