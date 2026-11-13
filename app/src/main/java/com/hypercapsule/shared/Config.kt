@@ -99,6 +99,8 @@ data class Config(
     val flyIntoIsland: Boolean = true,
     /** Don't show an app's own activity (music, call…) while that app is open. */
     val hideForegroundApp: Boolean = true,
+    /** Hide the island while an app is full screen (status bar hidden), like Hyper Island. */
+    val hideInFullscreen: Boolean = true,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -121,6 +123,7 @@ data class Config(
         put("bubbleTapSwaps", bubbleTapSwaps)
         put("flyIntoIsland", flyIntoIsland)
         put("hideForegroundApp", hideForegroundApp)
+        put("hideInFullscreen", hideInFullscreen)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -160,6 +163,7 @@ data class Config(
                     bubbleTapSwaps = o.optBoolean("bubbleTapSwaps", d.bubbleTapSwaps),
                     flyIntoIsland = o.optBoolean("flyIntoIsland", d.flyIntoIsland),
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
+                    hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

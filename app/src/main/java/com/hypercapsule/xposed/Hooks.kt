@@ -27,6 +27,7 @@ object Hooks {
     private const val SHADE_WINDOW_CONTROLLER = "com.android.systemui.shade.NotificationShadeWindowControllerImpl"
     private const val SHADE_WINDOW_STATE = "com.android.systemui.shade.NotificationShadeWindowState"
     private const val NOTIFICATION_LISTENER = "com.android.systemui.statusbar.NotificationListener"
+    private const val COMMAND_QUEUE = "com.android.systemui.statusbar.CommandQueue"
     const val APPLICATION = "com.android.systemui.application.impl.SystemUIApplicationImpl"
 
     @Volatile var chargingHookActive = false
@@ -86,6 +87,28 @@ object Hooks {
                         bouncer = b("bouncerShowing"),
                     )
                 })
+        }
+
+        // Full-screen apps: the app in front asks for the status bar to be hidden
+        // (requestedVisibleTypes, arg 5), and a swipe from the edge shows it transiently.
+        hook("systemBars") {
+            val cls = XposedHelpers.findClass(COMMAND_QUEUE, cl)
+            val attrs = XposedBridge.hookAllMethods(cls, "onSystemBarAttributesChanged", after { p ->
+                val display = p.args.getOrNull(0) as? Int ?: return@after
+                val visibleTypes = p.args.getOrNull(5) as? Int ?: return@after
+                Island.onSystemBars(display, visibleTypes)
+            }).size
+            XposedBridge.hookAllMethods(cls, "showTransient", after { p ->
+                val display = p.args.getOrNull(0) as? Int ?: return@after
+                val types = p.args.getOrNull(1) as? Int ?: return@after
+                Island.onTransientBars(display, types, shown = true)
+            })
+            XposedBridge.hookAllMethods(cls, "abortTransient", after { p ->
+                val display = p.args.getOrNull(0) as? Int ?: return@after
+                val types = p.args.getOrNull(1) as? Int ?: return@after
+                Island.onTransientBars(display, types, shown = false)
+            })
+            check(attrs > 0) { "onSystemBarAttributesChanged not found" }
         }
 
         hook("notifications") {

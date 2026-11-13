@@ -44,6 +44,21 @@ object Island {
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) =
         post { it.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
 
+    /** Called on a binder thread; only the built-in display matters. */
+    fun onSystemBars(displayId: Int, requestedVisibleTypes: Int) {
+        if (displayId != 0) return
+        val hidden = requestedVisibleTypes and STATUS_BARS == 0
+        post { it.onAppFullscreen(hidden) }
+    }
+
+    fun onTransientBars(displayId: Int, types: Int, shown: Boolean) {
+        if (displayId != 0 || types and STATUS_BARS == 0) return
+        post { it.onTransientStatusBar(shown) }
+    }
+
+    /** WindowInsets.Type.statusBars(). */
+    private const val STATUS_BARS = 1
+
     fun onNotificationPosted(sbn: StatusBarNotification) = post { it.notifications.onPosted(sbn) }
     fun onNotificationRemoved(sbn: StatusBarNotification) = post { it.notifications.onRemoved(sbn) }
 

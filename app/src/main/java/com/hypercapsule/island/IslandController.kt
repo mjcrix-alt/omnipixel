@@ -57,7 +57,24 @@ class IslandController(val ctx: Context) {
     // Geometry (window == screen coordinates; the window sits at 0,0).
     var cutout by mutableStateOf<Rect?>(null)
     var screenWidth by mutableIntStateOf(0)
+    /** From our window's insets; often unknown (then true). See [barsShown]. */
     var statusBarVisible by mutableStateOf(true)
+    /** The app in front has hidden the status bar (full screen)… */
+    private var appFullscreen by mutableStateOf(false)
+    /** …unless it's been swiped in temporarily. */
+    private var transientBar by mutableStateOf(false)
+
+    /** Whether activities should show: the status bar is on screen, or the user wants them anyway. */
+    private val barsShown: Boolean
+        get() = statusBarVisible && (!config.hideInFullscreen || !appFullscreen || transientBar)
+
+    fun onAppFullscreen(hidden: Boolean) {
+        appFullscreen = hidden
+        if (!hidden) transientBar = false
+        if (hidden && config.hideInFullscreen && expanded && event == null) collapse()
+    }
+
+    fun onTransientStatusBar(shown: Boolean) { transientBar = shown }
     /** Status bar height in px (0 = unknown); the compact island never gets taller than this. */
     var statusBarHeight by mutableIntStateOf(0)
 
@@ -144,8 +161,8 @@ class IslandController(val ctx: Context) {
                 if (target != null) return Display.Expanded(target)
             }
             // Like Hyper Island, the compact island follows the status bar (hidden in full-screen apps).
-            event?.let { return Display.Event(it, if (statusBarVisible) list.take(MAX_BUBBLES) else emptyList()) }
-            if (primary != null && statusBarVisible) return Display.Compact(primary, list.drop(1).take(MAX_BUBBLES))
+            event?.let { return Display.Event(it, if (barsShown) list.take(MAX_BUBBLES) else emptyList()) }
+            if (primary != null && barsShown) return Display.Compact(primary, list.drop(1).take(MAX_BUBBLES))
             return Display.Hidden
         }
 
@@ -166,6 +183,7 @@ class IslandController(val ctx: Context) {
         append(", bouncer=").append(bouncer)
         append(", statusBarVisible=").append(statusBarVisible)
         append(", foreground=").append(foregroundPkg)
+        append(", fullscreen=").append(appFullscreen).append(", transientBar=").append(transientBar)
         append(", cutout=").append(cutout != null)
         append(", activities=").append(activities.values.joinToString(prefix = "[", postfix = "]") { "${it.kind}:${it.id}" })
         append(", allowedKinds=").append(config.activities.joinToString(prefix = "[", postfix = "]"))
