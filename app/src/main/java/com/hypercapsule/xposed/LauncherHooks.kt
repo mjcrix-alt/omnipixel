@@ -50,9 +50,10 @@ object LauncherHooks {
 
     fun install(cl: ClassLoader) {
         safely("context") {
-            XposedHelpers.findAndHookMethod(Application::class.java, "onCreate", after { p ->
-                register(p.thisObject as Context)
-            })
+            // Instrumentation always runs this for the app's Application (whether or not the
+            // launcher's own onCreate calls super).
+            XposedHelpers.findAndHookMethod(android.app.Instrumentation::class.java, "callApplicationOnCreate",
+                Application::class.java, after { p -> register(p.args[0] as Context) })
         }
         safely("homeAnimation") {
             val handler = XposedHelpers.findClass(HANDLER, cl)
@@ -68,6 +69,8 @@ object LauncherHooks {
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(p: MethodHookParam) {
                         building = try {
+                            // Fallback in case the launcher was already running when we hooked it.
+                            if (app == null) android.app.AndroidAppHelper.currentApplication()?.let(::register)
                             val pip = p.args[3] as? Boolean ?: false
                             val pkg = taskPackage(p.args[4], p.args[5])
                             val rect = islandRect()
