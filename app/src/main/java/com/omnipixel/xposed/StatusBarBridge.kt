@@ -92,6 +92,7 @@ object StatusBarBridge {
     /** Battery icon hidden (the capsule shows the battery) / clock side pushed off screen. */
     @Volatile private var hideBattery = false
     @Volatile private var hideStart = false
+    private var loggedTree = false
     private val batteryIds = listOf("battery", "battery_meter_view", "unified_battery", "battery_icon")
 
     /**
@@ -134,11 +135,26 @@ object StatusBarBridge {
         }
         // Android 17: the battery is a ComposeView (no id) inside system_icons, after statusIcons.
         val sysId = res.getIdentifier("system_icons", "id", root.context.packageName)
-        (if (sysId != 0) root.findViewById<View>(sysId) else null)?.let { sys ->
-            if (sys is ViewGroup) for (i in 0 until sys.childCount) {
-                val v = sys.getChildAt(i)
-                if (v.javaClass.name.contains("ComposeView")) return v
+        val endId = res.getIdentifier("status_bar_end_side_content", "id", root.context.packageName)
+        val scope = (if (sysId != 0) root.findViewById<View>(sysId) else null)
+            ?: (if (endId != 0) root.findViewById<View>(endId) else null)
+        scope?.let { sys ->
+            fun compose(v: View): View? {
+                if (v.javaClass.name.endsWith(".ComposeView")) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) compose(v.getChildAt(i))?.let { return it }
+                return null
             }
+            compose(sys)?.let { return it }
+        }
+        if (!loggedTree) {
+            loggedTree = true
+            fun dump(v: View, d: Int) {
+                val name = runCatching { if (v.id != View.NO_ID) res.getResourceEntryName(v.id) else "-" }.getOrDefault("?")
+                Hooks.log("sb: " + "  ".repeat(d) + v.javaClass.name + " #" + name)
+                if (v is ViewGroup && d < 8) for (i in 0 until v.childCount) dump(v.getChildAt(i), d + 1)
+            }
+            Hooks.log("sb: system_icons=$sysId end=$endId scope=${scope?.javaClass?.name}")
+            dump(root, 0)
         }
         fun walk(v: View): View? {
             if (v.javaClass.name.contains("Battery", ignoreCase = true)) return v

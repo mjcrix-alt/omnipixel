@@ -3,8 +3,8 @@
 A suite of mods for a rooted Pixel: an LSPosed/Vector module (the OmniPixel app) plus a
 KernelSU-format root module. Features:
 
-- **HyperCapsule** — a Hyper Island–style dynamic island for Pixel SystemUI, styled with
-  Material 3 Expressive. It runs inside SystemUI, so unlike an accessibility overlay the status
+- **HyperCapsule** — a dynamic island for Pixel SystemUI in two styles: OPPO (ColorOS 16
+  "Fluid Cloud" motion) or Classic (Hyper Island–style), with Material You colours. It runs inside SystemUI, so unlike an accessibility overlay the status
   bar actually makes room for it, and it can replace the stock charging animation.
 - Coming next: ColorOS-style motion (app open/close, unlock, shade and Quick Settings).
 
@@ -25,8 +25,22 @@ sound mode, adaptive brightness, dark theme, auto-rotate, USB devices, and charg
 
 No ordinary notifications, by design.
 
-**Gestures**: tap to expand · hold to open the app · swipe up to collapse · swipe down to
-expand · up to three activities at once: tap a bubble to expand it, drag it onto the pill to make it the main one.
+**Two styles** (Settings → HyperCapsule → Island style; switches live):
+
+- **OPPO** (default), modelled on ColorOS 16's "Fluid Cloud": everything grows out of the camera
+  (a black dot first, then a stretch ~16 % past its width that relaxes) and shrinks back into it.
+  Music shows the album art as a camera-sized circle and a six-bar waveform that freezes on
+  pause; paused music leaves after 5 s. Content changes blur-cross-fade with a small "breath".
+  Only the newest activity sits in the pill, thin "( )" brackets hint at the others.
+  Tap: the cards drip out of the pill one per activity (they stay until you tap outside or swipe
+  them up; tap a card to open its app) · hold: open the app · swipe sideways: dismiss until its
+  next update, or switch when several are running · swipe down: notification shade.
+  Charging shows a green "Charging NN%" capsule (wider "Fast charging" with a ring of light that
+  pushes the clock aside) while the status-bar battery icon steps out; the torch shows a glowing
+  disc and "On".
+- **Classic**: the original HyperCapsule. Tap to expand · hold to open the app · swipe up to
+  collapse · swipe down to expand · up to three activities at once: tap a bubble to expand it,
+  drag it onto the pill to make it the main one; the expanded island collapses on its own.
 
 ## Install
 

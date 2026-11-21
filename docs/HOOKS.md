@@ -26,6 +26,13 @@ no `notificationKey`) is hidden while the island shows the recording, which it p
 SystemUI's ongoing notification on the `screen_record` channel. Each distinct chip's key and
 fields are logged once (logcat tag `OmniPixel`) to help re-targeting.
 
+The OPPO-style charging capsule hides the status-bar battery icon and slides the clock side away
+without any extra hook: `StatusBarBridge` finds the views in the registered `PhoneStatusBarView`
+(`system_icons` → its `ComposeView` child is the Android 17 battery; the start-side container is the
+spacer's left neighbour) and only changes their alpha/visibility/translation, restoring them after.
+Swipe-down on the pill opens the shade through the public-ish `StatusBarManager#expandNotificationsPanel`
+(SystemUI holds `EXPAND_STATUS_BAR`).
+
 The island itself is a separate window (`TYPE_NAVIGATION_BAR_PANEL`, 2024) added from
 SystemUI's process. Its touchable area is restricted with the hidden
 `ViewTreeObserver.OnComputeInternalInsetsListener` (reported as `touchRegion` in the status card).
