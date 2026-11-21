@@ -114,9 +114,8 @@ fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
     }
 
     // Seek bar with times.
-    if (m.durationMs > 0) {
-        Box(Modifier.reveal(2)) { WaveSeek(m, accent, c) }
-    }
+    // Always there (a track change can briefly report no duration; the card mustn't jump).
+    Box(Modifier.reveal(2)) { WaveSeek(m, accent, c) }
 
     // Controls: custom action, previous, play/pause, next, custom action.
     Row(
@@ -332,6 +331,7 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController) {
         }
     }
     fun position(): Long {
+        if (m.durationMs <= 0) return 0
         val pos = if (m.playing) m.positionMs + ((nowMs - m.updatedAtElapsed) * m.speed).toLong() else m.positionMs
         return pos.coerceIn(0, m.durationMs)
     }
@@ -342,8 +342,8 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController) {
     val shownMs = shownSec * 1000
     Column {
         Canvas(
-            Modifier.fillMaxWidth().height(30.dp).pointerInput(m.seekTo != null) {
-                if (m.seekTo == null) return@pointerInput
+            Modifier.fillMaxWidth().height(30.dp).pointerInput(m.seekTo != null && m.durationMs > 0) {
+                if (m.seekTo == null || m.durationMs <= 0) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
@@ -363,7 +363,7 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController) {
         ) {
             val stroke = 5.dp.toPx()
             val y = size.height / 2
-            val frac = dragFrac ?: (position() / m.durationMs.toFloat())
+            val frac = dragFrac ?: if (m.durationMs > 0) position() / m.durationMs.toFloat() else 0f
             val f = (frac * (1f - back.value)).coerceIn(0f, 1f)
             val x = size.width * f
             // Track.

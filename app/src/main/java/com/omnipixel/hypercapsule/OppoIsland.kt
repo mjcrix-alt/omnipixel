@@ -222,6 +222,15 @@ internal fun OppoSurface(c: IslandController) {
     IslandLaunch.view = c.windowRef.view
     // A fresh surface (e.g. after switching from Classic) re-sends the status bar room.
     LaunchedEffect(Unit) { lastFootprint = -1 }
+    DisposableEffect(Unit) {
+        c.probe = {
+            val rest = st.pill?.key?.let { st.measured[it] } ?: 0
+            "pill=${st.pill?.key} w=${st.pillW.value.roundToInt()}/$rest h=${st.pillH.value.roundToInt()} " +
+                "content=${"%.2f".format(st.content.value)} tucked=${st.tucked} cards=" +
+                st.cards.joinToString("|") { "${it.id.take(12)}:${it.mode}:${if (it.warm) "warm" else if (it.leaving) "leaving" else "%.2f".format(it.inflate.value)}" }
+        }
+        onDispose { c.probe = null }
+    }
 
     // ------------------------------------------------------------ the choreography
     LaunchedEffect(geo) {

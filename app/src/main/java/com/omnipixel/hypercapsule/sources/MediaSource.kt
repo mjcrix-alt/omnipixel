@@ -119,7 +119,9 @@ class MediaSource(private val c: IslandController) {
 
         shownToken = current.sessionToken
         val state = current.playbackState
-        val isPlaying = state?.state == PlaybackState.STATE_PLAYING
+        // Buffering after play / next counts as playing for the UI (no ▶ flicker mid-track-change).
+        val isPlaying = state?.state == PlaybackState.STATE_PLAYING || state?.state == PlaybackState.STATE_BUFFERING ||
+            state?.state == PlaybackState.STATE_CONNECTING
         c.main.removeCallbacks(removeAfterPause)
         if (!isPlaying) c.main.postDelayed(removeAfterPause, PAUSE_GRACE_MS)
 

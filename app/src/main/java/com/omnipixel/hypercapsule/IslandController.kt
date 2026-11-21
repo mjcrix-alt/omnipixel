@@ -189,8 +189,12 @@ class IslandController(val ctx: Context) {
     fun handlesScreenRecord() = ActivityKind.SCREEN_RECORD in config.activities &&
         activities.values.any { it.kind == ActivityKind.SCREEN_RECORD }
 
+    /** The OPPO surface describes what it's drawing (for checking it against [display]). */
+    @Volatile var probe: (() -> String)? = null
+
     /** One-line snapshot of why the island shows what it shows (for the status card). */
     fun debugState(): String = buildString {
+        probe?.let { append("drawn={").append(runCatching { it() }.getOrElse { "?" }).append("}, ") }
         append("style=").append(config.style)
         append(", display=").append(display.key)
         append(", expanded=").append(expanded)
