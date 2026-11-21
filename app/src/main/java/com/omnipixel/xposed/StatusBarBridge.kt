@@ -28,11 +28,29 @@ object StatusBarBridge {
     @Volatile private var reachLeft = 0
     @Volatile private var reachRight = 0
 
+    /**
+     * OPPO style: make room by sliding the two sides (translationX, animated on the RenderThread)
+     * instead of resizing the cutout spacer. Resizing made the whole status bar re-measure for
+     * ~16 frames at 15–30 ms each, right while the island was animating on the same main thread.
+     */
+    @Volatile var translateMode = false
+        set(value) {
+            if (field == value) return
+            field = value
+            views.forEach { ref -> ref.get()?.let { runCatching { if (value) clearSpacer(it) else clearTranslation(it); apply(it) } } }
+        }
+
     fun register(statusBar: View) {
         // Only the built-in display has the punch-hole.
         if ((statusBar.display?.displayId ?: 0) != 0) return
         views.removeAll { it.get() == null || it.get() === statusBar }
         views += WeakReference(statusBar)
+        // Notification icons come and go: re-check how far each side's content reaches.
+        runCatching {
+            statusBar.viewTreeObserver.addOnGlobalLayoutListener {
+                if (translateMode && (reachLeft > 0 || reachRight > 0 || hideStart)) runCatching { applyTranslate(statusBar) }
+            }
+        }
         onSystemLayout(statusBar)
     }
 
@@ -52,6 +70,7 @@ object StatusBarBridge {
     }
 
     private fun apply(statusBar: View) {
+        if (translateMode) { applyTranslate(statusBar); return }
         val spacer = spacer(statusBar) ?: return
         val lp = spacer.layoutParams ?: return
         val base = systemWidth[statusBar] ?: lp.width
@@ -72,6 +91,80 @@ object StatusBarBridge {
         val i = parent.indexOfChild(spacer)
         parent.getChildAt(i - 1)?.let { addPadding(it, start = 0, end = extraStart) }
         parent.getChildAt(i + 1)?.let { addPadding(it, start = extraEnd, end = 0) }
+    }
+
+    // ------------------------------------------------------------ translate mode
+
+    private val lastShift = WeakHashMap<View, Float>()
+
+    private fun sides(statusBar: View): Pair<View, View>? {
+        val spacer = spacer(statusBar) ?: return null
+        val parent = spacer.parent as? ViewGroup ?: return null
+        val i = parent.indexOfChild(spacer)
+        val start = parent.getChildAt(i - 1) ?: return null
+        val end = parent.getChildAt(i + 1) ?: return null
+        return start to end
+    }
+
+    private fun applyTranslate(statusBar: View) {
+        val spacer = spacer(statusBar) ?: return
+        val (start, end) = sides(statusBar) ?: return
+        val active = spacer.visibility == View.VISIBLE
+        val loc = IntArray(2)
+        spacer.getLocationInWindow(loc)
+        val cx = loc[0] - spacer.translationX + spacer.width / 2f
+        // Where each side's content really ends (without our own shift).
+        val startRight = edge(start, right = true)?.let { it - start.translationX }
+        val endLeft = edge(end, right = false)?.let { it - end.translationX }
+        val d = statusBar.resources.displayMetrics.density
+        var shiftStart = if (active && reachLeft > 0 && startRight != null) -(startRight - (cx - reachLeft)).coerceAtLeast(0f) else 0f
+        var shiftEnd = if (active && reachRight > 0 && endLeft != null) ((cx + reachRight) - endLeft).coerceAtLeast(0f) else 0f
+        // Never push the end side off the screen (it would rather sit under the island).
+        edge(end, right = true)?.let { r -> shiftEnd = shiftEnd.coerceAtMost((statusBar.width - (r - end.translationX) - 2 * d).coerceAtLeast(0f)) }
+        if (hideStart && startRight != null) shiftStart = -(startRight + 24 * d)
+        slide(start, shiftStart, if (hideStart) 320L else 280L)
+        slide(end, shiftEnd, 280L)
+    }
+
+    private fun slide(v: View, to: Float, ms: Long) {
+        if (lastShift[v] == to) return
+        lastShift[v] = to
+        v.animate().translationX(to).setDuration(ms)
+            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).start()
+    }
+
+    /** Right-most (or left-most) edge of the visible leaf views in [v], in window px. */
+    private fun edge(v: View, right: Boolean): Float? {
+        var best: Float? = null
+        val loc = IntArray(2)
+        fun walk(x: View, depth: Int) {
+            if (x.visibility != View.VISIBLE || x.alpha <= 0.01f || x.width <= 0) return
+            val group = x as? ViewGroup
+            val hasKids = group != null && depth < 7 && (0 until group.childCount).any { group.getChildAt(it).visibility == View.VISIBLE }
+            if (hasKids) { for (i in 0 until group!!.childCount) walk(group.getChildAt(i), depth + 1); return }
+            x.getLocationInWindow(loc)
+            val e = if (right) loc[0] + x.width * x.scaleX else loc[0].toFloat()
+            best = best?.let { if (right) maxOf(it, e) else minOf(it, e) } ?: e
+        }
+        walk(v, 0)
+        return best
+    }
+
+    private fun clearTranslation(statusBar: View) {
+        val (start, end) = sides(statusBar) ?: return
+        lastShift.remove(start); lastShift.remove(end)
+        start.animate().cancel(); end.animate().cancel()
+        start.translationX = 0f; end.translationX = 0f
+    }
+
+    private fun clearSpacer(statusBar: View) {
+        val spacer = spacer(statusBar) ?: return
+        val lp = spacer.layoutParams ?: return
+        val base = systemWidth[statusBar] ?: lp.width
+        if (lp.width != base) { lp.width = base; spacer.layoutParams = lp }
+        val (start, end) = sides(statusBar) ?: return
+        addPadding(start, 0, 0)
+        addPadding(end, 0, 0)
     }
 
     /** Sets [v]'s relative padding to its own padding plus ours (restores it with 0, 0). */
@@ -119,6 +212,7 @@ object StatusBarBridge {
             }
             Hooks.status["batteryIcon"] = "ok (${b.javaClass.simpleName})"
         } ?: run { Hooks.status["batteryIcon"] = "not found" }
+        if (translateMode) { applyTranslate(statusBar); return }
         val spacer = spacer(statusBar) ?: return
         val parent = spacer.parent as? ViewGroup ?: return
         val start = parent.getChildAt(parent.indexOfChild(spacer) - 1) ?: return

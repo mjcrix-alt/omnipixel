@@ -700,6 +700,7 @@ class IslandController(val ctx: Context) {
     private fun applyConfig(c: Config) {
         val styleChanged = c.style != config.style
         config = c
+        StatusBarBridge.translateMode = c.oppo
         if (styleChanged) {
             // Start the new style from a clean slate.
             collapse()

@@ -220,6 +220,8 @@ internal fun OppoSurface(c: IslandController) {
     val st = remember { OState() }
     val scope = rememberCoroutineScope()
     IslandLaunch.view = c.windowRef.view
+    // A fresh surface (e.g. after switching from Classic) re-sends the status bar room.
+    LaunchedEffect(Unit) { lastFootprint = -1 }
 
     // ------------------------------------------------------------ the choreography
     LaunchedEffect(geo) {
@@ -1002,7 +1004,8 @@ private fun OppoTrailing(t: Trailing, h: Dp) {
     when (t) {
         is Trailing.Chrono -> RollingText(chronoText(t.base, t.countDown), Expressive.text(fontSize, color = t.tone.color(), tabular = true))
         is Trailing.Level -> RollingText("${t.percent}%", Expressive.text(fontSize, FontWeight.SemiBold, Expressive.Positive, tabular = true))
-        is Trailing.Text -> RollingText(t.text, Expressive.text(fontSize, color = t.tone.color(), tabular = true))
+        is Trailing.Text -> if (t.text.length <= 8) RollingText(t.text, Expressive.text(fontSize, color = t.tone.color(), tabular = true))
+            else TrailingView(t, h)
         else -> TrailingView(t, h)
     }
 }
