@@ -18,6 +18,10 @@ class HookEntry : IXposedHookLoadPackage {
                 try { LauncherHooks.install(lp.classLoader) } catch (t: Throwable) {
                     XposedBridge.log("OmniPixel: launcher hooks failed: $t")
                 }
+                // App animations (independent of the island).
+                try { AppMotionHooks.install(lp.classLoader) } catch (t: Throwable) {
+                    XposedBridge.log("OmniPixel: app animation hooks failed: $t")
+                }
             }
             return
         }

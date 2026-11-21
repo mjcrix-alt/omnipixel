@@ -105,12 +105,17 @@ data class Config(
     val hideForegroundApp: Boolean = true,
     /** Hide the island while an app is full screen (status bar hidden), like Hyper Island. */
     val hideInFullscreen: Boolean = true,
+    /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
+    val appMotion: Boolean = true,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
     val holePadHDp: Float = 3f,
     val holePadVDp: Float = 5f,
 ) {
+    /** App animations don't depend on the island's master switch. */
+    fun enabledAppMotion() = appMotion
+
     fun toJson(): String = JSONObject().apply {
         put("enabled", enabled)
         put("events", JSONArray(events.map { it.name }))
@@ -128,6 +133,7 @@ data class Config(
         put("flyIntoIsland", flyIntoIsland)
         put("hideForegroundApp", hideForegroundApp)
         put("hideInFullscreen", hideInFullscreen)
+        put("appMotion", appMotion)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -168,6 +174,7 @@ data class Config(
                     flyIntoIsland = o.optBoolean("flyIntoIsland", d.flyIntoIsland),
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
+                    appMotion = o.optBoolean("appMotion", d.appMotion),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

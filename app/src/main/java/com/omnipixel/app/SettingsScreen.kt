@@ -85,6 +85,13 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { StatusCard(status, safeMode, onPing, onRestartSystemUi, onRearm) }
+            item { FeatureHeader("App animations", "ColorOS-style app open and close in Pixel Launcher.") }
+            item {
+                SettingCard {
+                    SwitchRow("App open & close", "The app races to the middle as a small card, then fills the screen; closing curves back into its icon",
+                        cfg.appMotion) { update(cfg.copy(appMotion = it)) }
+                }
+            }
             item { FeatureHeader("HyperCapsule", "Dynamic island around the camera: live activities, pop-ups and swipe-home into the island.") }
             item {
                 SettingCard {

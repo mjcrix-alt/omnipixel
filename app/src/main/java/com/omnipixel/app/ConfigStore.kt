@@ -23,6 +23,7 @@ object ConfigStore {
     fun save(ctx: Context, c: Config) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, c.toJson()).apply()
         ctx.sendBroadcast(Intent(Ipc.ACTION_CONFIG_CHANGED).setPackage(Ipc.SYSTEMUI_PKG))
+        ctx.sendBroadcast(Intent(Ipc.ACTION_CONFIG_CHANGED).setPackage(Ipc.LAUNCHER_PKG))
     }
 
     fun broadcast(ctx: Context, action: String, extra: String? = null) {
@@ -32,7 +33,7 @@ object ConfigStore {
     }
 }
 
-/** Read-only settings for SystemUI. Only SystemUI (and ourselves) may read it. */
+/** Read-only settings for the hooks. Only SystemUI, Pixel Launcher (and ourselves) may read it. */
 class ConfigProvider : ContentProvider() {
     override fun onCreate() = true
 
@@ -40,7 +41,7 @@ class ConfigProvider : ContentProvider() {
                        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
         val ctx = context ?: return null
         val callerPkgs = ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
-        if (callerPkgs.none { it == Ipc.SYSTEMUI_PKG || it == Ipc.MODULE_PKG }) return null
+        if (callerPkgs.none { it == Ipc.SYSTEMUI_PKG || it == Ipc.MODULE_PKG || it == Ipc.LAUNCHER_PKG }) return null
         return MatrixCursor(arrayOf("json")).apply { addRow(arrayOf(ConfigStore.load(ctx).toJson())) }
     }
 

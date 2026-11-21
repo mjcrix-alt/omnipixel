@@ -135,6 +135,22 @@ object LauncherHooks {
         }, IntentFilter(Ipc.ACTION_ISLAND_APPS), Context.RECEIVER_EXPORTED)
         // The launcher may have (re)started after SystemUI: ask for the current list.
         ctx.sendBroadcast(Intent(Ipc.ACTION_REQUEST_ISLAND_APPS).setPackage(Ipc.SYSTEMUI_PKG))
+        // OmniPixel settings for launcher-side features (e.g. App animations).
+        ctx.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, i: Intent) = loadConfig(context)
+        }, IntentFilter(Ipc.ACTION_CONFIG_CHANGED), Context.RECEIVER_EXPORTED)
+        loadConfig(ctx)
+    }
+
+    private fun loadConfig(ctx: Context) {
+        Thread {
+            val json = runCatching {
+                ctx.contentResolver.query(Ipc.CONFIG_URI, null, null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.onFailure { log("config: $it") }.getOrNull()
+            val cfg = com.omnipixel.shared.Config.fromJson(json)
+            com.omnipixel.shared.Motion.appMotion = cfg.enabledAppMotion()
+            log("config: appMotion=${com.omnipixel.shared.Motion.appMotion}${if (json == null) " (defaults)" else ""}")
+        }.start()
     }
 
     private fun emerge(pkg: String) {
