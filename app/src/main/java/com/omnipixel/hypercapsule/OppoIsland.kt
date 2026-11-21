@@ -297,7 +297,10 @@ internal fun OppoSurface(c: IslandController) {
         // the content, so the blur stays cheap.
         st.pill?.let { pc ->
             key(pc.key) {
-                Layout(content = { PillRow(c, pc, geo, st) { w -> st.measured[pc.key] = w } }) { m, cons ->
+                Layout(content = { PillRow(c, pc, geo, st) { w ->
+                    if (st.measured[pc.key] != w) c.log("oppo: measured ${pc.key} = $w (was ${st.measured[pc.key]})")
+                    st.measured[pc.key] = w
+                } }) { m, cons ->
                     val p = m.first().measure(Constraints())
                     layout(cons.maxWidth, cons.maxHeight) {
                         p.placeWithLayer((geo.cx - p.width / 2f).roundToInt(), geo.top.roundToInt()) {
@@ -357,8 +360,13 @@ private fun IslandController.footprint(geo: OGeo, w: Float) {
     reportFootprint(reach, reach)
 }
 
-/** Stretch from the current width to ~1.16x [w], then relax to [w]; height to the pill height. */
-private suspend fun OState.grow(c: IslandController, geo: OGeo, w: Float, landing: Boolean, firstMs: Int = 280) = coroutineScope {
+/**
+ * Stretch from the current width to ~1.16x [w], then relax to [w]; height to the pill height.
+ * Each phase re-reads the latest measured width (content can re-measure after the first frame).
+ */
+private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landing: Boolean, firstMs: Int = 280) = coroutineScope {
+    val key = pill?.key
+    fun w() = key?.let { measured[it]?.toFloat() } ?: w0
     launch {
         if (landing) {
             // The window "lands" in the island: squash taller, then settle (haptic at the peak).
@@ -368,9 +376,10 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w: Float, landin
         } else pillH.animateTo(geo.h, spring(dampingRatio = 0.95f, stiffness = 650f))
     }
     launch { delay((firstMs * 0.45f).toLong()); contentIn() }
-    pillW.animateTo(w * OVERSHOOT, tween(firstMs, easing = Decelerate))
+    pillW.animateTo(w() * OVERSHOOT, tween(firstMs, easing = Decelerate))
     delay(50)
-    pillW.animateTo(w, tween(450, easing = Standard))
+    pillW.animateTo(w(), tween(450, easing = Standard))
+    if (abs(pillW.value - w()) > 1f) pillW.animateTo(w(), spring(dampingRatio = 0.9f, stiffness = 500f))
 }
 
 /** Dot over the camera (~45 ms), then stretch. */
@@ -496,14 +505,15 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
     val order = t.ids.withIndex().associate { it.value to it.index }
     val sorted = cards.sortedBy { order[it.id] ?: -1 }
     if (sorted != cards.toList()) { cards.clear(); cards.addAll(sorted) }
-    if (fresh) {
-        // The pill squeezes a little and drains into the camera while the drops fall out. Its
-        // content stays composed (only faded) so collapsing back doesn't have to rebuild it.
+    // The pill squeezes a little and drains into the camera while the drops fall out (and any
+    // pill left over from an interrupted expand drains too). Its content stays composed (only
+    // faded) so collapsing back doesn't have to rebuild it.
+    if (pillW.value > 0f || content.value > 0f) {
         launch { contentOut(120) }
         launch {
-            pillW.animateTo(pillW.value * 0.94f, tween(25))
+            if (fresh) pillW.animateTo(pillW.value * 0.94f, tween(25))
             launch { pillH.animateTo(geo.hole * 0.5f, tween(300, easing = LinearEasing)) }
-            pillW.animateTo(0f, tween((pillW.value / (0.85f * geo.unit)).roundToInt().coerceIn(220, 340), easing = LinearEasing))
+            pillW.animateTo(0f, tween((pillW.value / (0.85f * geo.unit)).roundToInt().coerceIn(120, 340), easing = LinearEasing))
         }
     }
     // Wait until the new cards have been measured, then drop them, the lowest first.
