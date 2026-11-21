@@ -87,6 +87,59 @@ object StatusBarBridge {
         ourPadding[v] = want
     }
 
+    // ------------------------------------------------------------ OPPO charging capsule
+
+    /** Battery icon hidden (the capsule shows the battery) / clock side pushed off screen. */
+    @Volatile private var hideBattery = false
+    @Volatile private var hideStart = false
+    private val batteryIds = listOf("battery", "battery_meter_view", "unified_battery", "battery_icon")
+
+    /**
+     * While the OPPO charging capsule shows, the status bar's battery icon goes (the other icons
+     * close up), and for the wide "Fast charging" capsule the clock side slides off the left edge.
+     * Only plain View properties of SystemUI's own views; restored when it ends.
+     */
+    fun setChargingChrome(battery: Boolean, start: Boolean) {
+        if (battery == hideBattery && start == hideStart) return
+        hideBattery = battery
+        hideStart = start
+        views.removeAll { it.get() == null }
+        views.forEach { ref -> ref.get()?.let { runCatching { applyChrome(it) }.onFailure { e -> Hooks.log("chrome: $e") } } }
+    }
+
+    private fun applyChrome(statusBar: View) {
+        findBattery(statusBar)?.let { b ->
+            val want = if (hideBattery) View.GONE else View.VISIBLE
+            if (hideBattery) {
+                b.animate().alpha(0f).setDuration(120).withEndAction { if (hideBattery) b.visibility = View.GONE }.start()
+            } else if (b.visibility == View.GONE || b.alpha < 1f) {
+                b.visibility = want
+                b.animate().alpha(1f).setDuration(220).start()
+            }
+            Hooks.status["batteryIcon"] = "ok (${b.javaClass.simpleName})"
+        } ?: run { Hooks.status["batteryIcon"] = "not found" }
+        val spacer = spacer(statusBar) ?: return
+        val parent = spacer.parent as? ViewGroup ?: return
+        val start = parent.getChildAt(parent.indexOfChild(spacer) - 1) ?: return
+        val off = -(start.right + 24f * statusBar.resources.displayMetrics.density)
+        start.animate().translationX(if (hideStart) off else 0f).setDuration(if (hideStart) 320 else 380)
+            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).start()
+    }
+
+    private fun findBattery(root: View): View? {
+        val res = root.resources
+        for (name in batteryIds) {
+            val id = res.getIdentifier(name, "id", root.context.packageName)
+            if (id != 0) root.findViewById<View>(id)?.let { return it }
+        }
+        fun walk(v: View): View? {
+            if (v.javaClass.name.contains("Battery", ignoreCase = true)) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        return walk(root)
+    }
+
     private fun spacer(statusBar: View): View? =
         runCatching { XposedHelpers.getObjectField(statusBar, "mCutoutSpace") as? View }.getOrNull()
 }

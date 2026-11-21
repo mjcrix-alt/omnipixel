@@ -42,7 +42,7 @@ class TorchSource(private val c: IslandController) {
             LiveActivity(
                 id = ID,
                 kind = ActivityKind.FLASHLIGHT,
-                leading = Glyph.Vector(Icons.Rounded.FlashlightOn, Tone.Tertiary),
+                leading = Glyph.Glow(Icons.Rounded.FlashlightOn, Tone.Tertiary),
                 trailing = Trailing.Text(if (max > 1) "${(level * 100f / max).toInt()}%" else "On"),
                 title = "Flashlight",
                 subtitle = if (max > 1) "Brightness ${(level * 100f / max).toInt()}%" else null,

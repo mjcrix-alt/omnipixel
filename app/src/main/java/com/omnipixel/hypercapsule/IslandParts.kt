@@ -98,6 +98,12 @@ fun GlyphView(g: Glyph, size: Dp) {
             colorFilter = ColorFilter.tint(g.argb?.let { Color(it) } ?: Tone.Primary.color()),
             modifier = Modifier.size(size * 0.86f),
         )
+        is Glyph.Glow -> Image(
+            painter = rememberVectorPainter(g.icon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(g.tone.color()),
+            modifier = Modifier.size(size),
+        )
     }
 }
 
@@ -133,8 +139,8 @@ fun TrailingView(t: Trailing, h: Dp) {
                 BasicText(it, style = Expressive.text(fontSize, color = Tone.OnSurface.color(), tabular = true), maxLines = 1)
             }
         }
-        is Trailing.Level -> BasicText(
-            "${t.percent}%",
+        is Trailing.Level, is Trailing.Charging -> BasicText(
+            "${if (t is Trailing.Level) t.percent else (t as Trailing.Charging).percent}%",
             style = Expressive.text(fontSize, weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 color = Expressive.Positive, tabular = true),
             maxLines = 1,
@@ -306,6 +312,7 @@ private fun Header(a: LiveActivity) {
                 style = Expressive.text(30.sp, color = t.tone.color(), tabular = true),
             )
             is Trailing.Level -> BasicText("${t.percent}%", style = Expressive.text(30.sp, color = Expressive.Positive, tabular = true))
+            is Trailing.Charging -> BasicText("${t.percent}%", style = Expressive.text(30.sp, color = Expressive.Positive, tabular = true))
             is Trailing.Icon -> t.text?.let {
                 BasicText(it, style = Expressive.text(30.sp, color = t.tone.color(), tabular = true))
             }

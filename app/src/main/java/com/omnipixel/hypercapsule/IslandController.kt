@@ -47,6 +47,8 @@ sealed interface Display {
         override val key = "compact-${activity.id}"
     }
     data class Expanded(val activity: LiveActivity) : Display { override val key = "expanded-${activity.id}" }
+    /** OPPO style: every activity as its own card, stacked under the camera. */
+    data class Stack(val activities: List<LiveActivity>) : Display { override val key = "stack" }
 }
 
 class IslandController(val ctx: Context) {
@@ -87,6 +89,15 @@ class IslandController(val ctx: Context) {
 
     // Content.
     private val activities = mutableStateMapOf<String, LiveActivity>()
+    /** OPPO style: swiped away until their next meaningful update (id -> what it showed). */
+    private val dismissed = mutableStateMapOf<String, DismissSig>()
+    /** OPPO style: media paused for a while; hidden from the pill until it plays again. */
+    private val quiet = mutableStateMapOf<String, Boolean>()
+    private val quietRunnables = mutableMapOf<String, Runnable>()
+
+    data class DismissSig(val title: String, val playing: Boolean?, val incoming: Boolean)
+
+    val oppo: Boolean get() = config.oppo
     var event by mutableStateOf<IslandEvent?>(null); private set
     /** App in front (from [ForegroundWatcher]); its own activities are hidden meanwhile. */
     private var foregroundPkg by mutableStateOf<String?>(null)
@@ -141,6 +152,7 @@ class IslandController(val ctx: Context) {
         return activities.values
             .filter { it.kind in c.activities }
             .filter { !c.hideForegroundApp || it.pkg == null || it.pkg != foregroundPkg }
+            .filter { !c.oppo || (it.id !in dismissed && (it.id !in quiet || expanded)) }
             .sortedWith(compareBy<LiveActivity>(
                 { if (it.id == pinnedId) 0 else 1 },
                 { if (it.incoming) 0 else 1 },
@@ -155,14 +167,19 @@ class IslandController(val ctx: Context) {
             if (!systemAllows) return Display.Hidden
             val list = ordered()
             val primary = list.firstOrNull()
-            if (expanded) {
+            if (expanded && config.oppo) {
+                // Media cards go to the bottom of the stack (they're the tallest).
+                if (list.isNotEmpty()) return Display.Stack(list.sortedBy { if (it.kind == ActivityKind.MEDIA) 1 else 0 })
+            } else if (expanded) {
                 // A bubble can be expanded directly without becoming the main activity.
                 val target = expandedId?.let { id -> list.firstOrNull { it.id == id } } ?: primary
                 if (target != null) return Display.Expanded(target)
             }
             // Like Hyper Island, the compact island follows the status bar (hidden in full-screen apps).
             event?.let { return Display.Event(it, if (barsShown) list.take(MAX_BUBBLES) else emptyList()) }
-            if (primary != null && barsShown) return Display.Compact(primary, list.drop(1).take(MAX_BUBBLES))
+            if (primary != null && barsShown) {
+                return Display.Compact(primary, if (config.oppo) list.drop(1) else list.drop(1).take(MAX_BUBBLES))
+            }
             return Display.Hidden
         }
 
@@ -174,7 +191,11 @@ class IslandController(val ctx: Context) {
 
     /** One-line snapshot of why the island shows what it shows (for the status card). */
     fun debugState(): String = buildString {
-        append("display=").append(display.key)
+        append("style=").append(config.style)
+        append(", display=").append(display.key)
+        append(", expanded=").append(expanded)
+        append(", dismissed=").append(dismissed.keys.toList())
+        append(", quiet=").append(quiet.keys.toList())
         append(", enabled=").append(config.enabled)
         append(", screenOn=").append(screenOn)
         append(", shadeOpen=").append(shadeOpen)
@@ -307,8 +328,11 @@ class IslandController(val ctx: Context) {
             suspended.filter { activities[it]?.pkg == a.pkg && activities[it]?.kind == a.kind }
                 .forEach { suspended -= it; activities.remove(it) }
         }
-        val wasIncoming = activities[a.id]?.incoming == true
+        val prev = activities[a.id]
+        val wasIncoming = prev?.incoming == true
         activities[a.id] = a
+        trackDismissed(a)
+        trackQuiet(a, prev)
         if (notificationKey != null) {
             if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey
         }
@@ -316,7 +340,7 @@ class IslandController(val ctx: Context) {
             pinnedId = a.id
             expand(autoCollapse = false)
         }
-        if (!a.incoming && wasIncoming && expanded) scheduleAutoCollapse()
+        if (!a.incoming && wasIncoming && expanded) scheduleAutoCollapse(afterCall = true)
         // Its window already went into the camera: come out of it now that there's something.
         if (a.pkg != null && a.pkg == pendingEmergePkg) {
             pendingEmergePkg = null
@@ -325,8 +349,37 @@ class IslandController(val ctx: Context) {
         syncLauncher()
     }
 
+    /** A dismissed activity comes back once it shows something new (next track, play, new call…). */
+    private fun trackDismissed(a: LiveActivity) {
+        val sig = dismissed[a.id] ?: return
+        val playing = a.media?.playing
+        val changed = a.title != sig.title || a.incoming != sig.incoming ||
+            (playing == true && sig.playing != true)
+        if (changed) dismissed.remove(a.id)
+        else if (playing != sig.playing) dismissed[a.id] = sig.copy(playing = playing)
+    }
+
+    /** Paused media leaves the pill after [QUIET_AFTER_MS] (OPPO); it comes back when it plays. */
+    private fun trackQuiet(a: LiveActivity, prev: LiveActivity?) {
+        val m = a.media ?: return
+        if (m.playing) {
+            quietRunnables.remove(a.id)?.let(main::removeCallbacks)
+            quiet.remove(a.id)
+        } else if (prev?.media?.playing != false && a.id !in quiet && a.id !in quietRunnables) {
+            val r = Runnable {
+                quietRunnables.remove(a.id)
+                if (activities[a.id]?.media?.playing == false) quiet[a.id] = true
+            }
+            quietRunnables[a.id] = r
+            main.postDelayed(r, QUIET_AFTER_MS)
+        }
+    }
+
     fun remove(id: String, notificationKey: String? = null) {
         activities.remove(id)
+        dismissed.remove(id)
+        quiet.remove(id)
+        quietRunnables.remove(id)?.let(main::removeCallbacks)
         notificationKey?.let { shownKeys -= it }
         if (pinnedId == id) pinnedId = null
         if (expandedId == id) expandedId = null
@@ -349,7 +402,7 @@ class IslandController(val ctx: Context) {
         if (event?.type?.group == e.type.group) {
             event = e
             main.removeCallbacks(eventTimeout)
-            main.postDelayed(eventTimeout, c.eventDurationMs)
+            main.postDelayed(eventTimeout, e.durationMs ?: c.eventDurationMs)
             return
         }
         eventQueue.addLast(e)
@@ -359,7 +412,7 @@ class IslandController(val ctx: Context) {
     private fun advanceEvent() {
         main.removeCallbacks(eventTimeout)
         event = eventQueue.removeFirstOrNull()
-        if (event != null) main.postDelayed(eventTimeout, config.eventDurationMs)
+        event?.let { main.postDelayed(eventTimeout, it.durationMs ?: config.eventDurationMs) }
     }
 
     fun onChargingStarted(level: Int): Boolean {
@@ -368,7 +421,10 @@ class IslandController(val ctx: Context) {
         // Only take over from the stock animation when the island can actually show it
         // (not on the lock screen / AOD / with the shade open).
         if (!systemAllows) return false
-        main.post { postEvent(SystemEventsSource.charging(level)) }
+        main.post {
+            postEvent(if (c.oppo) SystemEventsSource.chargingCapsule(level, SystemEventsSource.isFastCharging(ctx))
+                else SystemEventsSource.charging(level))
+        }
         return c.replaceChargingAnimation
     }
 
@@ -378,10 +434,50 @@ class IslandController(val ctx: Context) {
         when {
             // Taps inside the expanded card just keep it open; it collapses on a tap outside
             // it (onOutsideTouch) or a swipe up.
-            expanded -> scheduleAutoCollapse()
+            expanded -> if (!config.oppo) scheduleAutoCollapse()
             event != null -> { haptic(Haptic.Tick); advanceEvent() }
-            ordered().isNotEmpty() -> expand()
+            ordered().isNotEmpty() -> expand(autoCollapse = !config.oppo)
         }
+    }
+
+    /**
+     * OPPO style, sideways swipe on the pill: a pop-up goes away; with one activity it's dismissed
+     * until its next update; with several the next one comes to the front.
+     */
+    fun onSwipeSideways() {
+        if (expanded) return
+        if (event != null) { haptic(Haptic.Tick); advanceEvent(); return }
+        val list = ordered()
+        val primary = list.firstOrNull() ?: return
+        haptic(Haptic.Switch)
+        if (list.size == 1) {
+            dismissed[primary.id] = DismissSig(primary.title, primary.media?.playing, primary.incoming)
+            if (pinnedId == primary.id) pinnedId = null
+            return
+        }
+        // Cycle in priority order (ignoring the pin), starting after the one in front.
+        val byPriority = list.sortedWith(compareBy<LiveActivity>(
+            { if (it.incoming) 0 else 1 },
+            { config.priority.indexOf(it.kind).let { i -> if (i < 0) 99 else i } },
+        ))
+        val next = byPriority[(byPriority.indexOfFirst { it.id == primary.id } + 1) % byPriority.size]
+        pinnedId = next.id
+    }
+
+    /** OPPO style, swipe down on the pill: falls through to the notification shade. */
+    fun openShade() {
+        runCatching {
+            val sb = ctx.getSystemService("statusbar") ?: return
+            sb.javaClass.getMethod("expandNotificationsPanel").invoke(sb)
+        }.onFailure { log("openShade: $it") }
+    }
+
+    /** OPPO style: the body of a card was tapped: open its app (the card set the launch source). */
+    fun onCardTap(id: String) {
+        val a = activities[id] ?: return
+        haptic(Haptic.Tick)
+        collapse()
+        a.open?.invoke()
     }
 
     fun onLongPress() {
@@ -426,13 +522,13 @@ class IslandController(val ctx: Context) {
 
     /** Any touch inside the expanded card keeps it open a little longer. */
     fun onInteraction() {
-        if (expanded) scheduleAutoCollapse()
+        if (expanded && !config.oppo) scheduleAutoCollapse()
     }
 
     fun runAction(action: IslandAction) {
         // (The button itself gives the haptic.)
         action.run()
-        scheduleAutoCollapse()
+        if (!config.oppo) scheduleAutoCollapse()
     }
 
     private fun expand(autoCollapse: Boolean = true) {
@@ -455,11 +551,16 @@ class IslandController(val ctx: Context) {
         if (event == null) main.postDelayed({ if (event == null && !expanded) advanceEvent() }, 350)
     }
 
-    private fun scheduleAutoCollapse() {
+    /**
+     * Classic: the expanded island collapses after a while. OPPO cards don't time out, except
+     * once a call that expanded them has been answered.
+     */
+    private fun scheduleAutoCollapse(afterCall: Boolean = false) {
         main.removeCallbacks(autoCollapse)
         val primary = ordered().firstOrNull()
         if (primary?.incoming == true) return // stay open while ringing
-        main.postDelayed(autoCollapse, config.autoCollapseMs)
+        if (config.oppo && !afterCall) return
+        main.postDelayed(autoCollapse, if (config.oppo) CALL_COLLAPSE_MS else config.autoCollapseMs)
     }
 
     private val vibrator: Vibrator? by lazy {
@@ -594,7 +695,16 @@ class IslandController(val ctx: Context) {
     }
 
     private fun applyConfig(c: Config) {
+        val styleChanged = c.style != config.style
         config = c
+        if (styleChanged) {
+            // Start the new style from a clean slate.
+            collapse()
+            dismissed.clear()
+            quiet.clear()
+            pinnedId = null
+        }
+        if (c.oppo) main.removeCallbacks(autoCollapse)
         // Re-evaluate which notification keys we own under the new settings.
         notifications.refreshAll()
         if (!systemAllows) collapse()
@@ -634,7 +744,9 @@ class IslandController(val ctx: Context) {
 
     private fun preview(what: String) {
         when {
-            what == "charging" -> postEvent(SystemEventsSource.charging(73))
+            what == "charging" -> postEvent(if (config.oppo) SystemEventsSource.chargingCapsule(73, fast = false)
+                else SystemEventsSource.charging(73))
+            what == "charging-fast" -> postEvent(SystemEventsSource.chargingCapsule(64, fast = true))
             what.startsWith("event:") -> runCatching { EventType.valueOf(what.removePrefix("event:")) }
                 .getOrNull()?.let { postEvent(SystemEventsSource.sample(ctx, it)) }
             what == "activity" -> {
@@ -666,5 +778,9 @@ class IslandController(val ctx: Context) {
         private const val SUSPEND_GRACE_MS = 4000L
         private const val PENDING_EMERGE_MS = 2500L
         private const val SLIDER_TICK_MIN_MS = 18L
+        /** OPPO: paused media leaves the pill after this long. */
+        const val QUIET_AFTER_MS = 5000L
+        /** OPPO: an answered call's cards fold back after this long. */
+        private const val CALL_COLLAPSE_MS = 3000L
     }
 }

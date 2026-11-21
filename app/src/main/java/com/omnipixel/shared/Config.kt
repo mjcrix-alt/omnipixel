@@ -76,8 +76,17 @@ enum class ActivityKind(val label: String, val description: String) {
     FLASHLIGHT("Flashlight", "While the flashlight is on"),
 }
 
+/** How the island looks and behaves. */
+enum class IslandStyle(val label: String) {
+    /** ColorOS 16 "Fluid Cloud": dot-first entry, droplet cards, brackets for more activities. */
+    OPPO("OPPO"),
+    /** The original HyperCapsule: side bubbles, morphing card with auto-collapse. */
+    CLASSIC("Classic"),
+}
+
 data class Config(
     val enabled: Boolean = true,
+    val style: IslandStyle = IslandStyle.OPPO,
     val events: Set<EventType> = EventType.entries.toSet(),
     val activities: Set<ActivityKind> = ActivityKind.entries.toSet(),
     val priority: List<ActivityKind> = listOf(
@@ -113,11 +122,14 @@ data class Config(
     val holePadHDp: Float = 3f,
     val holePadVDp: Float = 5f,
 ) {
+    val oppo get() = style == IslandStyle.OPPO
+
     /** App animations don't depend on the island's master switch. */
     fun enabledAppMotion() = appMotion
 
     fun toJson(): String = JSONObject().apply {
         put("enabled", enabled)
+        put("style", style.name)
         put("events", JSONArray(events.map { it.name }))
         put("activities", JSONArray(activities.map { it.name }))
         put("priority", JSONArray(priority.map { it.name }))
@@ -159,6 +171,7 @@ data class Config(
                 }
                 Config(
                     enabled = o.optBoolean("enabled", d.enabled),
+                    style = IslandStyle.entries.firstOrNull { it.name == o.optString("style") } ?: d.style,
                     events = names("events", EventType.entries.toTypedArray(), d.events).toSet(),
                     activities = names("activities", ActivityKind.entries.toTypedArray(), d.activities).toSet() + added,
                     priority = mergedPrio,

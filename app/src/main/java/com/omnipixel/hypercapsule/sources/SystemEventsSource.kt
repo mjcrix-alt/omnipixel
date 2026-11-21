@@ -332,6 +332,26 @@ class SystemEventsSource(private val c: IslandController) {
             if (level in 0..100) Trailing.Level(level) else Trailing.Text("Charging", Tone.Positive),
         )
 
+        /** OPPO-style charging capsule: shows for about 4 s, then goes back into the camera. */
+        fun chargingCapsule(level: Int, fast: Boolean) = IslandEvent(
+            EventType.CHARGING_STARTED,
+            Glyph.Vector(Icons.Rounded.BatteryChargingFull, Tone.Positive),
+            Trailing.Charging(level.coerceIn(0, 100), fast),
+            durationMs = if (fast) 4600L else 3800L,
+        )
+
+        /**
+         * Whether the charger is fast, the way SystemUI decides "Charging rapidly": max current x
+         * voltage from the sticky battery broadcast above 7.5 W.
+         */
+        fun isFastCharging(ctx: Context): Boolean = runCatching {
+            val i = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+            val ua = i.getIntExtra("max_charging_current", -1)
+            var uv = i.getIntExtra("max_charging_voltage", -1)
+            if (uv <= 0) uv = 5_000_000
+            ua > 0 && (ua / 1000L) * (uv / 1000L) > 7_500_000L
+        }.getOrDefault(false)
+
         /** Sample events for the settings app's preview buttons. */
         fun sample(ctx: Context, type: EventType): IslandEvent {
             val tick = Trailing.Icon(Icons.Rounded.Check, Tone.Positive)

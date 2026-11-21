@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.omnipixel.shared.ActivityKind
 import com.omnipixel.shared.Config
 import com.omnipixel.shared.EventType
+import com.omnipixel.shared.IslandStyle
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +97,21 @@ fun SettingsScreen(
             item {
                 SettingCard {
                     SwitchRow("HyperCapsule", "Turn the island on or off", cfg.enabled) { update(cfg.copy(enabled = it)) }
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Island style", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (cfg.oppo) "OPPO: grows out of the camera and back into it, music shows art and a waveform, " +
+                                "tap drips the cards out, more activities wait behind \"( )\" brackets"
+                            else "Classic: the original HyperCapsule, with small bubbles beside the pill and a card that collapses on its own",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IslandStyle.entries.forEach { st ->
+                                if (cfg.style == st) Button(onClick = {}) { Text(st.label) }
+                                else OutlinedButton(onClick = { update(cfg.copy(style = st)) }) { Text(st.label) }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -124,7 +140,8 @@ fun SettingsScreen(
             section("Behaviour", null)
             item {
                 SettingCard {
-                    SwitchRow("Replace charging animation", "Show charging in the island instead of the status bar battery animation",
+                    SwitchRow("Replace charging animation", if (cfg.oppo) "A green \"Charging\" capsule grows out of the camera (wider for fast charging) and the battery icon steps aside"
+                        else "Show charging in the island instead of the status bar battery animation",
                         cfg.replaceChargingAnimation) { update(cfg.copy(replaceChargingAnimation = it)) }
                     SwitchRow("Hide duplicate status bar chips", "Hide stock call/Live Update chips the island already shows",
                         cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
@@ -132,7 +149,7 @@ fun SettingsScreen(
                         cfg.reflowStatusBar) { update(cfg.copy(reflowStatusBar = it)) }
                     SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }
                     SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
-                    SwitchRow("Tap small icons to switch", "Tapping an activity beside the pill makes it the main one, instead of opening it. Tap the pill to open it.",
+                    if (!cfg.oppo) SwitchRow("Tap small icons to switch", "Classic style: tapping an activity beside the pill makes it the main one, instead of opening it. Tap the pill to open it.",
                         cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
                     SwitchRow("Hide in full-screen apps", "Hide the island while an app hides the status bar (videos, games). Pop-ups still show",
                         cfg.hideInFullscreen) { update(cfg.copy(hideInFullscreen = it)) }
@@ -143,7 +160,7 @@ fun SettingsScreen(
                     SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
                         update(cfg.copy(eventDurationMs = (it * 1000).toLong()))
                     }
-                    SliderRow("Auto-collapse expanded island", cfg.autoCollapseMs / 1000f, 3f..20f, "s", step = 1f) {
+                    if (!cfg.oppo) SliderRow("Auto-collapse expanded island", cfg.autoCollapseMs / 1000f, 3f..20f, "s", step = 1f) {
                         update(cfg.copy(autoCollapseMs = (it * 1000).toLong()))
                     }
                 }
@@ -163,6 +180,7 @@ fun SettingsScreen(
                         onLive = { draft = cfg.copy(holePadVDp = it) }) { draft = null; update(cfg.copy(holePadVDp = it)) }
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { onPreview("charging") }) { Text("Charging") }
+                        if (cfg.oppo) FilledTonalButton(onClick = { onPreview("charging-fast") }) { Text("Fast") }
                         FilledTonalButton(onClick = { onPreview("activity") }) { Text("Live activity") }
                         OutlinedButton(onClick = { onPreview("clear") }) { Text("Clear") }
                     }
@@ -173,7 +191,11 @@ fun SettingsScreen(
             item {
                 SettingCard {
                     Text(
-                        "Tap to expand · Hold to open the app · Swipe up to collapse · Swipe down to expand · " +
+                        if (cfg.oppo) "Tap to drop out the cards (one per activity) · Hold to open the app · " +
+                            "Swipe sideways to dismiss, or to switch when several are running · Swipe down for the shade · " +
+                            "Cards stay until you tap outside them or swipe them up; tap a card to open its app. " +
+                            "Paused music leaves the island after 5 s and comes back when it plays."
+                        else "Tap to expand · Hold to open the app · Swipe up to collapse · Swipe down to expand · " +
                             "Tap the small bubble to swap the two running activities.",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(16.dp),

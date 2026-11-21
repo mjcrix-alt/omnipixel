@@ -15,6 +15,8 @@ sealed interface Glyph {
     data class Picture(val bitmap: Bitmap, val circle: Boolean) : Glyph
     /** Monochrome app small icon, tinted with [argb] (or primary when null). */
     data class Mono(val bitmap: Bitmap, val argb: Int?) : Glyph
+    /** OPPO style: a glowing accent disc as tall as the pill with [icon] on it (flashlight). */
+    data class Glow(val icon: ImageVector, val tone: Tone = Tone.Tertiary) : Glyph
 }
 
 /** What sits to the right of the camera in the compact pill. */
@@ -27,6 +29,8 @@ sealed interface Trailing {
     data class Progress(val fraction: Float) : Trailing
     data class Equalizer(val playing: Boolean) : Trailing
     data class Level(val percent: Int) : Trailing
+    /** Charging started: level and whether it's charging fast (the OPPO style draws its own capsule). */
+    data class Charging(val percent: Int, val fast: Boolean) : Trailing
     /** Small icon, optionally followed by short text (e.g. a device count). */
     data class Icon(val icon: ImageVector, val tone: Tone = Tone.OnSurface, val text: String? = null) : Trailing
 }
@@ -87,6 +91,8 @@ data class IslandEvent(
     val leading: Glyph,
     val trailing: Trailing,
     val open: (() -> Unit)? = null,
+    /** How long it shows; null = the user's pop-up duration. */
+    val durationMs: Long? = null,
     val seq: Long = nextSeq(),
 ) {
     companion object {
@@ -95,9 +101,29 @@ data class IslandEvent(
     }
 }
 
+/**
+ * Where the next app launched from the island should grow out of (screen px), set by the OPPO
+ * island just before it opens an app, used once. The view is the island's window view.
+ */
+object IslandLaunch {
+    @Volatile var source: android.graphics.Rect? = null
+    @Volatile var view: android.view.View? = null
+
+    /** Options for an app launch from the island: grows out of [source] when one is set. */
+    fun options(): ActivityOptions {
+        val r = source
+        val v = view
+        source = null
+        if (r != null && v != null && !r.isEmpty) {
+            runCatching { return ActivityOptions.makeScaleUpAnimation(v, r.left, r.top, r.width(), r.height()) }
+        }
+        return ActivityOptions.makeBasic()
+    }
+}
+
 /** SystemUI may start activities from the background; opt in so taps on the island work. */
 fun PendingIntent.sendFromIsland() {
-    val opts = ActivityOptions.makeBasic()
+    val opts = IslandLaunch.options()
     @Suppress("DEPRECATION")
     runCatching { opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED) }
     runCatching { send(null, 0, null, null, null, null, opts.toBundle()) }

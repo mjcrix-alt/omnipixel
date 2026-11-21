@@ -108,7 +108,8 @@ fun IslandRoot(c: IslandController) {
         LocalHaptics provides c::haptic,
         LocalSliderHaptic provides c::sliderTick,
     ) {
-        IslandSurface(c)
+        // Both styles share the controller and sources; switching is live.
+        if (c.config.oppo) OppoSurface(c) else IslandSurface(c)
     }
 }
 
@@ -395,7 +396,7 @@ private fun IslandSurface(c: IslandController) {
                 ) { d ->
                     Box(if (swapping) Modifier else Modifier.morphBlur(this)) {
                         when (d) {
-                            is Display.Hidden -> Spacer(Modifier.size(geo.holeW, geo.h))
+                            is Display.Hidden, is Display.Stack -> Spacer(Modifier.size(geo.holeW, geo.h))
                             is Display.Event -> CompactRow(d.event.leading, d.event.trailing, geo) {
                                 if (d.key == display.key) compactW = it
                             }
