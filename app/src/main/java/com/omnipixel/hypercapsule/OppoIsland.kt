@@ -350,6 +350,8 @@ private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pi
 
 /** Shrink linearly into the camera (~0.85 px/ms at 1080 px), content blurring out first. */
 private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
+    // An activity that's re-posted (removed and added back) shouldn't make the pill blink.
+    if (!fast && pillW.value > 0.5f && cards.isEmpty()) delay(HIDE_DEBOUNCE_MS)
     StatusBarBridge.setChargingChrome(false, false)
     if (cards.isNotEmpty()) {
         if (fast) {
@@ -445,6 +447,7 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 
 
 private const val OVERSHOOT = 1.16f
+private const val HIDE_DEBOUNCE_MS = 120L
 private const val LONG_PRESS_MS = 500L
 
 // ---------------------------------------------------------------- drawing
@@ -497,7 +500,14 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), settle)
         val color = lerp(black, cd.color, cd.tint.value.coerceIn(0f, 1f))
         drawRoundRect(color, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
-        if (pw > 1f) drawNeck(geo, pw, ph, r, alpha)
+        // The neck only exists while the drop is attached: until it pinches off at the start of
+        // the inflate, and again once the shrinking card reaches the pill on collapse.
+        val neck = when {
+            cd.merge.value > 0f -> ((cd.merge.value - 0.65f) / 0.35f).coerceIn(0f, 1f)
+            cd.inflate.value > 0f -> (1f - cd.inflate.value / 0.18f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        if (pw > 1f && neck > 0f) drawNeck(geo, pw, ph, r, alpha, neck)
     }
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
@@ -519,14 +529,14 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
 private val BRACKET = Color(0xB3A6A6A6)
 
 /** A metaball-style neck between the pill and a card that's (nearly) touching it. */
-private fun DrawScope.drawNeck(geo: OGeo, pw: Float, ph: Float, r: R4, alpha: Float) {
+private fun DrawScope.drawNeck(geo: OGeo, pw: Float, ph: Float, r: R4, alpha: Float, strength: Float) {
     val pb = geo.cy + ph / 2
     val gap = r.t - pb
     val maxGap = geo.hole * 0.6f
     if (gap >= maxGap || r.t < geo.cy) return
     val half = min(pw, r.w) * 0.32f
     if (half < 1f) return
-    val waist = if (gap <= 0f) half else half * (1f - gap / maxGap) * 0.8f
+    val waist = (if (gap <= 0f) half else half * (1f - gap / maxGap) * 0.8f) * strength
     val y1 = pb - ph * 0.3f
     val y2 = r.t + min(r.h * 0.4f, geo.cardCorner)
     val cx = geo.cx
