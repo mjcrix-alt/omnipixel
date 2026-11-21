@@ -133,11 +133,12 @@ object StatusBarBridge {
             val id = res.getIdentifier(name, "id", root.context.packageName)
             if (id != 0) root.findViewById<View>(id)?.let { return it }
         }
-        // Android 17: the battery is a ComposeView (no id) inside system_icons, after statusIcons.
+        // Android 17: the battery is a ComposeView (no id) after system_icons.
         val sysId = res.getIdentifier("system_icons", "id", root.context.packageName)
         val endId = res.getIdentifier("status_bar_end_side_content", "id", root.context.packageName)
-        val scope = (if (sysId != 0) root.findViewById<View>(sysId) else null)
-            ?: (if (endId != 0) root.findViewById<View>(endId) else null)
+        // The battery ComposeView sits in the end-side content, next to system_icons.
+        val scope = (if (endId != 0) root.findViewById<View>(endId) else null)
+            ?: (if (sysId != 0) root.findViewById<View>(sysId) else null)
         scope?.let { sys ->
             fun compose(v: View): View? {
                 if (v.javaClass.name.endsWith(".ComposeView")) return v
