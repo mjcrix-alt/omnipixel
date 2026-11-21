@@ -375,7 +375,7 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landi
             pillH.animateTo(geo.h, spring(dampingRatio = 1f, stiffness = 260f))
         } else pillH.animateTo(geo.h, spring(dampingRatio = 0.95f, stiffness = 650f))
     }
-    launch { delay((firstMs * 0.45f).toLong()); contentIn() }
+    launch { delay((firstMs * 0.3f).toLong()); contentIn() }
     pillW.animateTo(w() * OVERSHOOT, tween(firstMs, easing = Decelerate))
     delay(50)
     pillW.animateTo(w(), tween(450, easing = Standard))
@@ -561,11 +561,12 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     merging.forEach { cd -> cd.from = cd.rect(geo, kpW); cd.mode = CardMode.Merge; cd.merge.snapTo(0f) }
     coroutineScope {
         merging.forEach { cd ->
-            launch { cd.content.animateTo(0f, tween(80)) }
-            launch { cd.tint.animateTo(0f, tween(110)) }
+            // Like ColorOS: the card starts shrinking at once (nearly linearly) while its content
+            // blurs out and its colour drains to black over ~100 ms; merges at ~150 ms.
+            launch { cd.content.animateTo(0f, tween(90)) }
+            launch { cd.tint.animateTo(0f, tween(120, easing = LinearEasing)) }
             launch {
-                delay(20)
-                cd.merge.animateTo(1f, tween(150, easing = FastOutLinearInEasing))
+                cd.merge.animateTo(1f, tween(150, easing = LinearEasing))
                 cd.merge.animateTo(2f, tween(100, easing = LinearOutSlowInEasing))
             }
         }
