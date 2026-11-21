@@ -132,6 +132,14 @@ object StatusBarBridge {
             val id = res.getIdentifier(name, "id", root.context.packageName)
             if (id != 0) root.findViewById<View>(id)?.let { return it }
         }
+        // Android 17: the battery is a ComposeView (no id) inside system_icons, after statusIcons.
+        val sysId = res.getIdentifier("system_icons", "id", root.context.packageName)
+        (if (sysId != 0) root.findViewById<View>(sysId) else null)?.let { sys ->
+            if (sys is ViewGroup) for (i in 0 until sys.childCount) {
+                val v = sys.getChildAt(i)
+                if (v.javaClass.name.contains("ComposeView")) return v
+            }
+        }
         fun walk(v: View): View? {
             if (v.javaClass.name.contains("Battery", ignoreCase = true)) return v
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }

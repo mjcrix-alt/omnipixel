@@ -400,10 +400,19 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
     withTimeoutOrNull(300) { snapshotFlow { added.all { id -> (cards.firstOrNull { it.id == id }?.finalH ?: 0f) > 0f } }.first { it } }
     val drops = cards.filter { it.id in added }
     drops.reversed().forEachIndexed { i, cd -> launch { delay(i * 65L); cd.drop(fresh) } }
+    // Drops interrupted by an earlier target change carry on from where they stopped.
+    cards.filter { !it.leaving && it.id !in added && (it.inflate.value < 1f || it.content.value < 1f || it.tint.value < 1f) }
+        .forEach { cd ->
+            launch {
+                cd.merge.snapTo(0f)
+                cd.fade.snapTo(1f)
+                cd.drop(fromPill = false)
+            }
+        }
 }
 
 private suspend fun CardAnim.drop(fromPill: Boolean) = coroutineScope {
-    lobe.animateTo(1f, tween(if (fromPill) 70 else 90, easing = LinearEasing))
+    if (lobe.value < 1f) lobe.animateTo(1f, tween(if (fromPill) 70 else 90, easing = LinearEasing))
     launch { tint.animateTo(1f, tween(200, easing = LinearEasing)) }
     launch { delay(90); content.animateTo(1f, tween(170, easing = LinearOutSlowInEasing)) }
     inflate.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))

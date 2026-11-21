@@ -333,6 +333,9 @@ class IslandController(val ctx: Context) {
         activities[a.id] = a
         trackDismissed(a)
         trackQuiet(a, prev)
+        // OPPO: the newest activity takes the pill (the others wait behind the brackets).
+        if (config.oppo && prev == null && a.kind in config.activities && activities.size > 1 &&
+            activities.values.none { it.incoming && it.id != a.id }) pinnedId = a.id
         if (notificationKey != null) {
             if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey
         }
