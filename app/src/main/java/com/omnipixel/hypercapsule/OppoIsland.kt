@@ -869,7 +869,9 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                 // Card-level: a quick blur-in; the elements then stagger (LocalReveal).
                                 val v = cd.content.value.coerceIn(0f, 1f)
                                 alpha = (v * 2.5f).coerceAtMost(1f) * cd.fade.value.coerceIn(0f, 1f)
-                                val r = (1f - (v * 2f).coerceAtMost(1f)) * geo.blur
+                                // A short, light blur only (a card-sized blur costs ~5 ms per frame on
+                                // the RenderThread); the elements' own stagger does the rest.
+                                val r = (1f - (v * 3f).coerceAtMost(1f)) * geo.blur * 0.6f
                                 renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
                                 translationY = cd.yOff.value + cd.drag.value
                             }

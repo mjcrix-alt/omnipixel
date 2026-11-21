@@ -245,15 +245,15 @@ class MediaSource(private val c: IslandController) {
         }
     }
 
+    /**
+     * The session's art as is: Compose draws it directly (hardware bitmaps included), and scaling
+     * it here meant a GPU read-back on SystemUI's main thread at every track change.
+     */
     private fun art(key: String, md: MediaMetadata): Bitmap? = artCache.getOrPut(key) {
         if (artCache.size > 8) artCache.clear()
-        val src = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+        md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            ?: return@getOrPut null
-        val max = 256
-        if (src.width <= max && src.height <= max) src
-        else Bitmap.createScaledBitmap(src, max, (max * src.height / src.width.toFloat()).toInt().coerceAtLeast(1), true)
     }
 
     companion object {

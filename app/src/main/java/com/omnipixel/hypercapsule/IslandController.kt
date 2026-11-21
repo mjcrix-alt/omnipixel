@@ -231,6 +231,9 @@ class IslandController(val ctx: Context) {
         }
         val shownBefore = ordered()
         foregroundPkg = pkg
+        // Opening an app (from a card, or any other way) closes the expanded island; it isn't
+        // kept open invisibly to come back when you return home.
+        if (pkg != null && expanded) collapse()
         if (prev != null && config.hideForegroundApp &&
             activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
         // Opening an app whose activity was showing: it goes back into the camera.
@@ -284,6 +287,7 @@ class IslandController(val ctx: Context) {
         leftPkg = pkg
         leftAt = SystemClock.uptimeMillis()
         if (foregroundPkg == pkg) foregroundPkg = null
+        if (expanded) collapse()
         emergeSeq++
         if (activities.values.none { it.pkg == pkg && it.kind in config.activities }) {
             pendingEmergePkg = pkg
