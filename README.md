@@ -35,6 +35,11 @@ No ordinary notifications, by design.
   Tap: the cards drip out of the pill one per activity (they stay until you tap outside or swipe
   them up; tap a card to open its app) · hold: open the app · swipe sideways: dismiss until its
   next update, or switch when several are running · swipe down: notification shade.
+  The music card takes its colours from the album art (gradient background, accent seek bar and
+  play button), flips the art on a track change, has a wavy seek bar you can drag, the app icon,
+  output device and the app's own actions (like, shuffle…); its parts come in one after another.
+  Every animation can be interrupted mid-way and continues from where it is; status-bar room and
+  the shade hide animate on the RenderThread so they stay smooth while SystemUI is busy.
   Charging shows a green "Charging NN%" capsule (wider "Fast charging" with a ring of light that
   pushes the clock aside) while the status-bar battery icon steps out; the torch shows a glowing
   disc and "On".
