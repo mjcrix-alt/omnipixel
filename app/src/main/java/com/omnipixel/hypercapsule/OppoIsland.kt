@@ -156,6 +156,8 @@ private class CardAnim(val id: String, var last: LiveActivity) {
     var finalTop by mutableFloatStateOf(0f)
     var finalH by mutableFloatStateOf(0f)
     var color by mutableStateOf(Color.Black)
+    /** Second gradient stop (media: neighbouring hue from the art). */
+    var color2 by mutableStateOf(Color.Black)
     val shown get() = !warm && !leaving
 }
 
@@ -645,8 +647,15 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
         val alpha = cd.fade.value.coerceIn(0f, 1f)
         val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), cd.settle())
-        val color = lerp(black, cd.color, cd.tint.value.coerceIn(0f, 1f))
-        drawRoundRect(color, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
+        val tint = cd.tint.value.coerceIn(0f, 1f)
+        if (cd.color2 != cd.color && tint > 0f) {
+            // Art gradient: top-left colour into a neighbouring hue at the bottom-right.
+            drawRoundRect(
+                Brush.linearGradient(listOf(lerp(black, cd.color, tint), lerp(black, cd.color2, tint)),
+                    start = Offset(r.l, r.t), end = Offset(r.r, r.b)),
+                Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha,
+            )
+        } else drawRoundRect(lerp(black, cd.color, tint), Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
         val neck = cd.neck()
         if (pw > 1f && neck > 0f) drawNeck(geo, pcx, pw, ph, r, alpha, neck)
     }
@@ -818,7 +827,9 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                     val a = c.liveById(cd.id)?.also { cd.last = it } ?: cd.last
                     // Card colour eases to a new track's art colour instead of jumping.
                     val tint by animateColorAsState(cardTint(a), tween(420), label = "tint")
+                    val tint2 by animateColorAsState(a.media?.palette?.let { Color(it.containerEnd) } ?: cardTint(a), tween(420), label = "tint2")
                     cd.color = tint
+                    cd.color2 = tint2
                     // Slide up when a card above goes away (after it has faded).
                     LaunchedEffect(cd) {
                         var last = Float.NaN
@@ -877,7 +888,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                             },
                     ) {
                         CompositionLocalProvider(LocalReveal provides { if (cd.warm) 0f else cd.content.value }) {
-                            ExpandedCard(a, c, width = cardWdp, topPad = 20.dp)
+                            ExpandedCard(a, c, width = cardWdp, topPad = 20.dp, oppo = true)
                         }
                     }
                 }
@@ -1025,13 +1036,13 @@ private fun RollingChar(ch: Char, style: TextStyle) {
     }
     Box(Modifier.onSizeChanged { hPx = it.height }) {
         previous?.let { old ->
-            BasicText(old.toString(), style, modifier = Modifier.graphicsLayer {
+            BasicText(old.toString(), style = style, modifier = Modifier.graphicsLayer {
                 val v = p.value.coerceIn(0f, 1f)
                 translationY = -v * hPx * 0.55f
                 alpha = 1f - v
             })
         }
-        BasicText(shown.toString(), style, modifier = Modifier.graphicsLayer {
+        BasicText(shown.toString(), style = style, modifier = Modifier.graphicsLayer {
             if (previous == null) return@graphicsLayer
             val v = p.value
             translationY = (1f - v) * hPx * 0.55f
@@ -1228,7 +1239,7 @@ private fun ChargingRow(t: Trailing.Charging, geo: OGeo) {
                 }
             }
             // Text lifts towards white while the ring is over it.
-            val lift = { x: Float -> val p = flare.value; if (p <= 0f || p >= 1f) 0f else
+            val lift: (Float) -> Float = { x -> val p = flare.value; if (p <= 0f || p >= 1f) 0f else
                 (1f - (abs(abs(x - w / 2) - ringR(p)) / (18 * geo.density))).coerceIn(0f, 1f) * (1f - p) }
             Box(
                 Modifier.size((sideW - h * 0.3f).toDp(), h.toDp()).offsetPx(h * 0.32f, 0f)
@@ -1238,7 +1249,7 @@ private fun ChargingRow(t: Trailing.Charging, geo: OGeo) {
             ) {
                 val lx = h * 0.32f + (sideW - h * 0.3f) / 2
                 BasicText(text, style = Expressive.text(fs, color = CHARGE_GREEN), maxLines = 1, softWrap = false,
-                    overflow = TextOverflow.Clip, color = { lerp(CHARGE_GREEN, Color.White, lift(lx)) })
+                    overflow = TextOverflow.Clip, color = androidx.compose.ui.graphics.ColorProducer { lerp(CHARGE_GREEN, Color.White, lift(lx)) })
             }
             Box(Modifier.size((sideW - h * 0.26f).toDp(), h.toDp()).offsetPx(w / 2 + geo.holeW / 2, 0f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

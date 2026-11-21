@@ -249,13 +249,13 @@ fun Modifier.reveal(index: Int): Modifier {
 }
 
 @Composable
-fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
+fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, oppo: Boolean = false) {
     Column(
         Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
-            MediaCard(a, a.media, c)
+            if (oppo) OppoMediaCard(a, a.media, c) else MediaCard(a, a.media, c)
         } else {
             Box(Modifier.reveal(0)) { Header(a) }
             a.progress?.let { Box(Modifier.reveal(1)) { LinearBar(it) } }
