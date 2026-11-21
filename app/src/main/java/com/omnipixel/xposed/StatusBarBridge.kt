@@ -126,11 +126,14 @@ object StatusBarBridge {
         slide(end, shiftEnd, 280L)
     }
 
+    private val slideCurve = android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)
+
+    /** Slides on the RenderThread (see RtAnim): no status bar frames on the main thread. */
     private fun slide(v: View, to: Float, ms: Long) {
         if (lastShift[v] == to) return
         lastShift[v] = to
-        v.animate().translationX(to).setDuration(ms)
-            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).start()
+        RtAnim.animate(v, RtAnim.TRANSLATION_X, to, ms, slideCurve)
+        Hooks.status["statusBarSlide"] = RtAnim.status
     }
 
     /** Right-most (or left-most) edge of the visible leaf views in [v], in window px. */
@@ -153,6 +156,7 @@ object StatusBarBridge {
     private fun clearTranslation(statusBar: View) {
         val (start, end) = sides(statusBar) ?: return
         lastShift.remove(start); lastShift.remove(end)
+        RtAnim.cancel(start, RtAnim.TRANSLATION_X); RtAnim.cancel(end, RtAnim.TRANSLATION_X)
         start.animate().cancel(); end.animate().cancel()
         start.translationX = 0f; end.translationX = 0f
     }

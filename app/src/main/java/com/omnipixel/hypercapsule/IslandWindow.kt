@@ -185,8 +185,11 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             v.animate().cancel()
             v.pivotX = px
             v.pivotY = py
-            v.animate().scaleX(sx).scaleY(sy).alpha(0f).setDuration(ms)
-                .setInterpolator(android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f)).start()
+            val curve = android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f)
+            com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.SCALE_X, sx, ms, curve)
+            com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.SCALE_Y, sy, ms, curve)
+            com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.ALPHA, 0f, ms, curve)
+            Hooks.status["rtTuck"] = com.omnipixel.xposed.RtAnim.status
         }.onFailure { controller.log("tuck: $it") }
     }
 
@@ -194,11 +197,16 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     fun untuck(animated: Boolean) {
         runCatching {
             val v = view ?: return
+            val rt = com.omnipixel.xposed.RtAnim
             if (v.scaleX == 1f && v.scaleY == 1f && v.alpha == 1f) return
             v.animate().cancel()
-            if (animated) v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180)
-                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
-            else { v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f }
+            if (animated) {
+                val curve = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                rt.animate(v, rt.SCALE_X, 1f, 180, curve); rt.animate(v, rt.SCALE_Y, 1f, 180, curve); rt.animate(v, rt.ALPHA, 1f, 180, curve)
+            } else {
+                rt.cancel(v, rt.SCALE_X); rt.cancel(v, rt.SCALE_Y); rt.cancel(v, rt.ALPHA)
+                v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f
+            }
         }.onFailure { controller.log("untuck: $it") }
     }
 
