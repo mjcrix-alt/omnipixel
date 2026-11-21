@@ -149,7 +149,10 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         boosting = on
         val v = view ?: return@runCatching
         if (android.os.Build.VERSION.SDK_INT >= 35) {
+            // The view-level vote is enough here; changing the window's preferred rate needs a
+            // relayout, which cost a frame right at the start of every animation.
             v.requestedFrameRate = if (on) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+            return@runCatching
         }
         // Window-level vote too (honoured by WM/SurfaceFlinger on all versions).
         val lp = v.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
@@ -170,6 +173,33 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             val vis = if (shown) View.VISIBLE else View.INVISIBLE
             if (v.visibility != vis) v.visibility = vis
         }.onFailure { controller.log("setShown: $it") }
+    }
+
+    /**
+     * Shrink the whole island into the camera on the RenderThread (ViewPropertyAnimator), for when
+     * SystemUI's main thread is busy (the shade opening): it stays smooth however late frames are.
+     */
+    fun tuck(px: Float, py: Float, sx: Float, sy: Float, ms: Long) {
+        runCatching {
+            val v = view ?: return
+            v.animate().cancel()
+            v.pivotX = px
+            v.pivotY = py
+            v.animate().scaleX(sx).scaleY(sy).alpha(0f).setDuration(ms)
+                .setInterpolator(android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f)).start()
+        }.onFailure { controller.log("tuck: $it") }
+    }
+
+    /** Undo [tuck]: at once (nothing visible yet) or animated from wherever it got to. */
+    fun untuck(animated: Boolean) {
+        runCatching {
+            val v = view ?: return
+            if (v.scaleX == 1f && v.scaleY == 1f && v.alpha == 1f) return
+            v.animate().cancel()
+            if (animated) v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180)
+                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+            else { v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f }
+        }.onFailure { controller.log("untuck: $it") }
     }
 
     /** Grow the window (never shrink) so a tall expanded card isn't cut off at the bottom. */

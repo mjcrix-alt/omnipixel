@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -223,6 +224,30 @@ fun Equalizer(playing: Boolean, height: Dp) {
 
 // ------------------------------------------------------------------ expanded card
 
+/**
+ * Reveal progress of the card being drawn (0..1), for staggering its elements in. Classic cards
+ * don't provide one, so everything shows at once there.
+ */
+val LocalReveal = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/**
+ * Element [index] of a card comes in after the ones before it: fades in, rises a few dp and
+ * scales up slightly. Read in the layer block, so it doesn't recompose.
+ */
+@Composable
+fun Modifier.reveal(index: Int): Modifier {
+    val reveal = LocalReveal.current
+    return this.graphicsLayer {
+        val p = ((reveal() - index * 0.13f) / 0.5f).coerceIn(0f, 1f)
+        if (p >= 1f) return@graphicsLayer
+        val e = 1f - (1f - p) * (1f - p) * (1f - p)
+        alpha = e
+        translationY = (1f - e) * 10.dp.toPx()
+        scaleX = 0.96f + 0.04f * e
+        scaleY = scaleX
+    }
+}
+
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
     Column(
@@ -232,11 +257,11 @@ fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
             MediaCard(a, a.media, c)
         } else {
-            Header(a)
-            a.progress?.let { LinearBar(it) }
-            a.strength?.let { StrengthRow(it, c) }
+            Box(Modifier.reveal(0)) { Header(a) }
+            a.progress?.let { Box(Modifier.reveal(1)) { LinearBar(it) } }
+            a.strength?.let { Box(Modifier.reveal(2)) { StrengthRow(it, c) } }
             if (a.actions.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().reveal(3)) {
                     a.actions.take(3).forEach { act ->
                         ActionButton(act, Modifier.weight(1f)) { c.runAction(act) }
                     }

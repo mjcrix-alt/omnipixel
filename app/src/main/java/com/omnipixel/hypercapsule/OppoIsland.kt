@@ -2,6 +2,7 @@ package com.omnipixel.hypercapsule
 
 import android.graphics.Bitmap
 import android.graphics.Rect
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -15,17 +16,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -46,29 +52,35 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.layout.layout
-import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.omnipixel.shared.ActivityKind
 import com.omnipixel.shared.IslandGeometry
 import com.omnipixel.xposed.StatusBarBridge
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -78,9 +90,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sin
 
 /*
@@ -90,8 +104,12 @@ import kotlin.math.sin
  * ~16 % past its width and relaxes; hiding shrinks linearly back into the hole. Content changes
  * blur-cross-fade with a small "breath". A tap drips the cards out of the pill (pill and cards are
  * drawn as one black shape with a goo neck between them), and they merge back into it on
- * collapse. Shapes are drawn on one Canvas from a few Animatables (read only at draw time), so
- * the morphs don't recompose; content sits on top in layers with alpha/blur.
+ * collapse.
+ *
+ * Reliability rules: the controller's display is the only source of truth (one target at a time,
+ * collected with collectLatest), and every phase starts from the values on screen: cards capture
+ * their current rect when they merge or regrow, the pill is never snapped while visible. Shapes are
+ * drawn on one Canvas from Animatables read at draw time, so morphs don't recompose.
  */
 
 /** Geometry in window (= screen) px. */
@@ -103,6 +121,7 @@ private class OGeo(
     val pillBottom get() = top + h
     /** OPPO's numbers are at 1080 px wide. */
     val unit get() = screenW / 1080f
+    val dot get() = hole + 2 * density
 }
 
 private sealed interface Target {
@@ -114,19 +133,30 @@ private sealed interface Target {
 /** What the pill is drawing: an activity (read live by id) or a pop-up. */
 private class PillContent(val key: String, val activityId: String?, val snapshot: Display)
 
+private enum class CardMode { Drop, Merge, Regrow }
+
 private class CardAnim(val id: String, var last: LiveActivity) {
     val lobe = Animatable(0f)
     val inflate = Animatable(0f)
     val tint = Animatable(0f)
     val content = Animatable(0f)
     val merge = Animatable(0f)
+    val regrow = Animatable(0f)
     val fade = Animatable(1f)
     /** Slide when cards above it go away (px, relative to its final place). */
     val yOff = Animatable(0f)
+    /** Finger pulling the card up before it collapses (px, <= 0). */
+    val drag = Animatable(0f)
+    var mode by mutableStateOf(CardMode.Drop)
+    /** Rect captured when a merge / regrow starts, so it continues from what's on screen. */
+    var from: R4? = null
+    /** Composed ahead of a tap (on touch-down) but not shown yet. */
+    var warm by mutableStateOf(false)
     var leaving by mutableStateOf(false)
     var finalTop by mutableFloatStateOf(0f)
     var finalH by mutableFloatStateOf(0f)
     var color by mutableStateOf(Color.Black)
+    val shown get() = !warm && !leaving
 }
 
 private class OState {
@@ -134,14 +164,20 @@ private class OState {
     val pillH = Animatable(0f)
     /** 0 = content gone (blurred), 1 = sharp. */
     val content = Animatable(0f)
-    val press = Animatable(1f)
+    /** Press squash (1 = rest). */
+    val pressX = Animatable(1f)
+    val pressY = Animatable(1f)
+    /** Finger following: sideways rubber band and the pull-down stretch (px). */
+    val dragX = Animatable(0f)
+    val dragY = Animatable(0f)
     val brackets = Animatable(0f)
     var pill by mutableStateOf<PillContent?>(null)
     val measured = mutableStateMapOf<String, Int>()
     val cards = mutableStateListOf<CardAnim>()
     var handledEmerge = 0
-    /** Width of the merged blob just before it flattens into the pill (set by mergeCards). */
+    /** Width of the merged blob just before it flattens into the pill. */
     var kpW = 0f
+    var tucked = false
 }
 
 private fun targetOf(c: IslandController): Target {
@@ -186,28 +222,42 @@ internal fun OppoSurface(c: IslandController) {
     // ------------------------------------------------------------ the choreography
     LaunchedEffect(geo) {
         snapshotFlow { targetOf(c) }.distinctUntilChanged().collectLatest { t ->
-            runCatching {
+            try {
+                c.log("oppo: -> $t (pillW=${st.pillW.value.roundToInt()}, cards=${st.cards.count { it.shown }})")
                 c.windowRef.boostFrameRate(1600)
                 when (t) {
                     is Target.Hidden -> st.hide(c, geo, t.fast)
                     is Target.Pill -> st.showPill(c, geo, t)
                     is Target.Stack -> st.showStack(c, geo, t)
                 }
-            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else c.log("oppo: $it") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                c.log("oppo: $t failed: $e")
+            }
         }
     }
-    // Brackets "( )" when more activities wait behind the one in the pill.
+    // Brackets "( )" when more activities wait behind the one in the pill: spring out of its ends.
     val others = (c.display as? Display.Compact)?.bubbles?.size ?: 0
-    LaunchedEffect(others > 0) { st.brackets.animateTo(if (others > 0) 1f else 0f, tween(220)) }
+    LaunchedEffect(others > 0) {
+        st.brackets.animateTo(if (others > 0) 1f else 0f,
+            if (others > 0) spring(dampingRatio = 0.55f, stiffness = 380f) else tween(160))
+    }
+    // Warm cards that weren't used (touch without a tap) go again.
+    LaunchedEffect(st.cards.count { it.warm }) {
+        if (st.cards.none { it.warm }) return@LaunchedEffect
+        delay(900)
+        if (c.display !is Display.Stack) st.cards.removeAll { it.warm }
+    }
 
-    val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.isNotEmpty() } }
+    val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
     LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
 
     // Touchable region: the pill at its resting size, or the stack of cards.
     val pillKey = st.pill?.key
     val restW = pillKey?.let { st.measured[it] } ?: 0
-    val stackBottom = st.cards.filter { !it.leaving }.maxOfOrNull { it.finalTop + it.finalH } ?: 0f
-    val stacked = st.cards.any { !it.leaving } && c.display is Display.Stack
+    val stackBottom = st.cards.filter { it.shown }.maxOfOrNull { it.finalTop + it.finalH } ?: 0f
+    val stacked = st.cards.any { it.shown } && c.display is Display.Stack
     LaunchedEffect(stacked, restW, stackBottom, windowShown) {
         val r = when {
             !windowShown -> null
@@ -230,23 +280,23 @@ internal fun OppoSurface(c: IslandController) {
         // Black shapes (and tinted cards) for every state, in one pass.
         Canvas(Modifier.fillMaxSize()) { drawShapes(st, geo) }
 
-        // Pill content at its resting place, centred on the camera.
+        // Pill content at its resting place, centred on the camera. The layer is only as big as
+        // the content, so the blur stays cheap.
         st.pill?.let { pc ->
             key(pc.key) {
-                Layout(
-                    content = { PillRow(c, pc, geo) { w -> st.measured[pc.key] = w } },
-                    modifier = Modifier.graphicsLayer {
-                        val v = st.content.value
-                        alpha = v.coerceIn(0f, 1f)
-                        val r = (1f - v) * geo.blur
-                        renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
-                        val s = st.press.value
-                        scaleX = s; scaleY = s
-                    },
-                ) { m, cons ->
+                Layout(content = { PillRow(c, pc, geo, st) { w -> st.measured[pc.key] = w } }) { m, cons ->
                     val p = m.first().measure(Constraints())
                     layout(cons.maxWidth, cons.maxHeight) {
-                        p.place((geo.cx - p.width / 2f).roundToInt(), geo.top.roundToInt())
+                        p.placeWithLayer((geo.cx - p.width / 2f).roundToInt(), geo.top.roundToInt()) {
+                            val v = st.content.value
+                            alpha = v.coerceIn(0f, 1f)
+                            val r = (1f - v) * geo.blur
+                            renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+                            scaleX = st.pressX.value * (0.92f + 0.08f * v.coerceIn(0f, 1f))
+                            scaleY = st.pressY.value * (0.92f + 0.08f * v.coerceIn(0f, 1f))
+                            translationX = st.dragX.value * 0.7f
+                            translationY = st.dragY.value * 0.35f
+                        }
                     }
                 }
             }
@@ -274,28 +324,37 @@ private suspend fun OState.awaitWidth(key: String, geo: OGeo): Float =
 private fun OState.setPill(c: IslandController) {
     val d = c.display
     if (d !is Display.Compact && d !is Display.Event) return
-    pill = PillContent(keyOf(d), (d as? Display.Compact)?.activity?.id, d)
+    val key = keyOf(d)
+    // Only keep widths we can still need (the old content stays drawn while it fades).
+    val keep = setOfNotNull(key, pill?.key)
+    measured.keys.retainAll(keep)
+    pill = PillContent(key, (d as? Display.Compact)?.activity?.id, d)
 }
 
-private suspend fun OState.contentIn(ms: Int = 200) = content.animateTo(1f, tween(ms, easing = LinearOutSlowInEasing))
+private suspend fun OState.contentIn(ms: Int = 220) = content.animateTo(1f, tween(ms, easing = LinearOutSlowInEasing))
 private suspend fun OState.contentOut(ms: Int = 150) = content.animateTo(0f, tween(ms, easing = FastOutLinearInEasing))
 
+/** Status bar room: only on real changes (each one makes the status bar relayout for a while). */
+private var lastFootprint = -1
 private fun IslandController.footprint(geo: OGeo, w: Float) {
-    if (w <= 0f) { reportFootprint(0, 0); return }
-    val reach = (w / 2f + (if ((display as? Display.Compact)?.bubbles?.isNotEmpty() == true) geo.h * 0.25f else 0f) +
+    val reach = if (w <= 0f) 0 else (w / 2f + (if ((display as? Display.Compact)?.bubbles?.isNotEmpty() == true) geo.h * 0.25f else 0f) +
         4 * geo.density).roundToInt()
+    if (reach == lastFootprint || (reach > 0 && lastFootprint > 0 && abs(reach - lastFootprint) < 4 * geo.density)) return
+    lastFootprint = reach
     reportFootprint(reach, reach)
 }
 
 /** Stretch from the current width to ~1.16x [w], then relax to [w]; height to the pill height. */
-private suspend fun OState.grow(geo: OGeo, w: Float, landing: Boolean, firstMs: Int = 280) = coroutineScope {
+private suspend fun OState.grow(c: IslandController, geo: OGeo, w: Float, landing: Boolean, firstMs: Int = 280) = coroutineScope {
     launch {
         if (landing) {
+            // The window "lands" in the island: squash taller, then settle (haptic at the peak).
             pillH.animateTo(geo.h * 1.09f, spring(dampingRatio = 0.85f, stiffness = 700f))
+            c.haptic(Haptic.Tick)
             pillH.animateTo(geo.h, spring(dampingRatio = 1f, stiffness = 260f))
         } else pillH.animateTo(geo.h, spring(dampingRatio = 0.95f, stiffness = 650f))
     }
-    launch { delay((firstMs * 0.5f).toLong()); contentIn() }
+    launch { delay((firstMs * 0.45f).toLong()); contentIn() }
     pillW.animateTo(w * OVERSHOOT, tween(firstMs, easing = Decelerate))
     delay(50)
     pillW.animateTo(w, tween(450, easing = Standard))
@@ -310,125 +369,175 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     c.footprint(geo, w)
     val landing = c.emergeSeq != handledEmerge
     handledEmerge = c.emergeSeq
-    val dot = geo.hole + 2 * geo.density
+    val dot = geo.dot
+    // Invisible until now, so starting from a small dot is not a jump.
     pillW.snapTo(geo.hole * 0.35f); pillH.snapTo(geo.hole * 0.35f)
     launch { pillH.animateTo(dot, tween(45, easing = LinearOutSlowInEasing)) }
     pillW.animateTo(dot, tween(45, easing = LinearOutSlowInEasing))
     delay(15)
-    grow(geo, w, landing)
+    grow(c, geo, w, landing)
 }
 
 private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pill) {
-    if (cards.isNotEmpty()) mergeCards(c, geo, toPill = true)
+    untuck(c)
+    if (cards.any { it.shown }) mergeCards(c, geo, toPill = true)
     else if (pill == null || pillW.value < 1f) appear(c, geo)
     else if (pill?.key != t.key) {
-        // Breath: shrink ~15 % while the old content blurs out, hold, then overshoot with the new.
+        // Breath: shrink ~15 % of the resting width while the old content blurs out, hold empty,
+        // then overshoot with the new. Always from the resting width, so quick changes in a row
+        // don't keep shrinking it.
+        val oldRest = pill?.key?.let { measured[it]?.toFloat() } ?: pillW.value
         coroutineScope {
             launch { contentOut(150) }
-            pillW.animateTo(pillW.value * 0.85f, tween(200, easing = LinearEasing))
+            pillW.animateTo(oldRest * 0.85f, tween(200, easing = LinearEasing))
         }
         setPill(c)
         val w = awaitWidth(t.key, geo)
         c.footprint(geo, w)
         delay(30)
-        grow(geo, w, landing = false, firstMs = 200)
+        grow(c, geo, w, landing = false, firstMs = 200)
     } else {
         coroutineScope {
             launch { contentIn() }
             launch { pillH.animateTo(geo.h, spring(dampingRatio = 1f, stiffness = 500f)) }
-            measured[t.key]?.let { pillW.animateTo(it.toFloat(), spring(dampingRatio = 1f, stiffness = 400f)) }
+            measured[t.key]?.let { pillW.animateTo(it.toFloat(), spring(dampingRatio = 0.8f, stiffness = 400f)) }
         }
     }
+    c.log("oppo: settled pill ${t.key} w=${pillW.value.roundToInt()}")
     // Follow later width changes (timer digits, "Fast charging"…).
     snapshotFlow { measured[t.key] ?: 0 }.collect { w ->
         if (w > 0 && abs(pillW.targetValue - w) > 1f) {
             c.footprint(geo, w.toFloat())
-            pillW.animateTo(w.toFloat(), tween(220, easing = FastOutSlowInEasing))
+            pillW.animateTo(w.toFloat(), spring(dampingRatio = 0.9f, stiffness = 500f))
         }
     }
+}
+
+private fun OState.untuck(c: IslandController) {
+    if (!tucked) return
+    tucked = false
+    c.windowRef.untuck(animated = pillW.value > 0.5f || cards.any { it.shown })
 }
 
 /** Shrink linearly into the camera (~0.85 px/ms at 1080 px), content blurring out first. */
 private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
-    // An activity that's re-posted (removed and added back) shouldn't make the pill blink.
-    if (!fast && pillW.value > 0.5f && cards.isEmpty()) delay(HIDE_DEBOUNCE_MS)
     StatusBarBridge.setChargingChrome(false, false)
-    if (cards.isNotEmpty()) {
-        if (fast) {
-            coroutineScope { cards.toList().forEach { cd -> launch { cd.fade.animateTo(0f, tween(150)) } } }
-            cards.clear()
-        } else mergeCards(c, geo, toPill = false)
+    val visible = pillW.value > 0.5f || cards.any { it.shown }
+    if (fast && visible) {
+        // Shade / screen off: SystemUI's main thread is busy, so the shrink runs on the
+        // RenderThread (whole window into the hole), then the state is cleared while invisible.
+        val w = max(pillW.value, geo.dot)
+        tucked = true
+        c.windowRef.tuck(geo.cx, geo.cy, (geo.hole * 0.4f / w).coerceIn(0.02f, 1f), 0.3f, FAST_HIDE_MS)
+        delay(FAST_HIDE_MS + 20)
+        clearAll(c, geo)
+        untuck(c)
+        return
     }
+    // An activity that's re-posted (removed and added back) shouldn't make the pill blink.
+    if (visible && cards.none { it.shown }) delay(HIDE_DEBOUNCE_MS)
+    untuck(c)
+    if (cards.any { it.shown }) mergeCards(c, geo, toPill = false)
     val w0 = pillW.value
     if (w0 > 0.5f) {
-        val dur = if (fast) 190 else (w0 / (0.85f * geo.unit)).roundToInt().coerceIn(240, 380)
+        val dur = (w0 / (0.85f * geo.unit)).roundToInt().coerceIn(240, 380)
         coroutineScope {
-            launch { contentOut(if (fast) 90 else 150) }
+            launch { contentOut(150) }
             launch { pillH.animateTo(geo.hole * 0.5f, tween(dur, easing = LinearEasing)) }
             pillW.animateTo(0f, tween(dur, easing = LinearEasing))
         }
     }
+    clearAll(c, geo)
+}
+
+/** Nothing on screen: make the state say so too. */
+private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
+    pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f)
+    dragX.snapTo(0f); dragY.snapTo(0f)
+    cards.clear()
     pill = null
+    measured.clear()
     c.footprint(geo, 0f)
+    c.log("oppo: settled hidden")
 }
 
 private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.Stack) = coroutineScope {
-    val fresh = cards.isEmpty()
+    untuck(c)
+    val fresh = cards.none { it.shown }
     // Cards that went away: fade in place; the others then slide up (see CardsLayer).
-    cards.filter { it.id !in t.ids && !it.leaving }.forEach { cd ->
+    cards.filter { it.id !in t.ids && it.shown }.forEach { cd ->
         cd.leaving = true
         launch { cd.fade.animateTo(0f, tween(100)); cards.remove(cd) }
     }
-    val added = t.ids.filter { id -> cards.none { it.id == id && !it.leaving } }
-    added.forEach { id -> c.liveById(id)?.let { cards += CardAnim(id, it) } }
+    cards.removeAll { it.warm && it.id !in t.ids }
+    // New cards (reusing ones composed on touch-down).
+    val added = mutableListOf<String>()
+    t.ids.forEach { id ->
+        val existing = cards.firstOrNull { it.id == id && !it.leaving }
+        when {
+            existing == null -> c.liveById(id)?.let { cards += CardAnim(id, it); added += id }
+            existing.warm -> { existing.warm = false; added += id }
+        }
+    }
     // Order like the target (leaving cards keep their place in the list; they're out of the stack).
     val order = t.ids.withIndex().associate { it.value to it.index }
     val sorted = cards.sortedBy { order[it.id] ?: -1 }
     if (sorted != cards.toList()) { cards.clear(); cards.addAll(sorted) }
     if (fresh) {
-        c.footprint(geo, 0f)
-        // The pill squeezes a little and drains into the camera while the drops fall out.
+        // The pill squeezes a little and drains into the camera while the drops fall out. Its
+        // content stays composed (only faded) so collapsing back doesn't have to rebuild it.
         launch { contentOut(120) }
         launch {
             pillW.animateTo(pillW.value * 0.94f, tween(25))
             launch { pillH.animateTo(geo.hole * 0.5f, tween(300, easing = LinearEasing)) }
             pillW.animateTo(0f, tween((pillW.value / (0.85f * geo.unit)).roundToInt().coerceIn(220, 340), easing = LinearEasing))
-            pill = null
         }
     }
     // Wait until the new cards have been measured, then drop them, the lowest first.
     withTimeoutOrNull(300) { snapshotFlow { added.all { id -> (cards.firstOrNull { it.id == id }?.finalH ?: 0f) > 0f } }.first { it } }
     val drops = cards.filter { it.id in added }
-    drops.reversed().forEachIndexed { i, cd -> launch { delay(i * 65L); cd.drop(fresh) } }
-    // Drops interrupted by an earlier target change carry on from where they stopped.
-    cards.filter { !it.leaving && it.id !in added && (it.inflate.value < 1f || it.content.value < 1f || it.tint.value < 1f) }
-        .forEach { cd ->
-            launch {
-                cd.merge.snapTo(0f)
-                cd.fade.snapTo(1f)
-                cd.drop(fromPill = false)
-            }
-        }
+    drops.reversed().forEachIndexed { i, cd -> launch { delay(i * 65L); cd.drop(fresh && !pillGone()) } }
+    // Cards caught mid-merge (or mid-drop) grow back from wherever they are.
+    cards.filter { it.shown && it.id !in added && (it.mode != CardMode.Drop || it.inflate.value < 1f || it.content.value < 1f) }
+        .forEach { cd -> launch { cd.regrowFrom(geo, kpW) } }
+    c.log("oppo: settled stack ${t.ids}")
 }
 
+private fun OState.pillGone() = pillW.value < 1f
+
 private suspend fun CardAnim.drop(fromPill: Boolean) = coroutineScope {
+    mode = CardMode.Drop
     if (lobe.value < 1f) lobe.animateTo(1f, tween(if (fromPill) 70 else 90, easing = LinearEasing))
-    launch { tint.animateTo(1f, tween(200, easing = LinearEasing)) }
-    launch { delay(90); content.animateTo(1f, tween(170, easing = LinearOutSlowInEasing)) }
+    launch { tint.animateTo(1f, tween(220, easing = LinearEasing)) }
+    launch { delay(70); content.animateTo(1f, tween(420, easing = LinearEasing)) }
     inflate.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))
+}
+
+private suspend fun CardAnim.regrowFrom(geo: OGeo, kpW: Float) = coroutineScope {
+    from = rect(geo, kpW)
+    mode = CardMode.Regrow
+    regrow.snapTo(0f)
+    fade.snapTo(1f)
+    launch { drag.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
+    launch { tint.animateTo(1f, tween(200)) }
+    launch { content.animateTo(1f, tween(300, easing = LinearEasing)) }
+    regrow.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 420f))
 }
 
 /** Cards darken, shrink up into the camera and merge; then the pill comes back (or not). */
 private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Boolean) {
     var restW = geo.holeW * 2.6f
     if (toPill) {
-        setPill(c)
-        content.snapTo(0f)
+        val same = pill?.key == keyOf(c.display)
+        if (!same) { setPill(c); content.snapTo(0f) }
         pill?.key?.let { restW = awaitWidth(it, geo) }
     }
     kpW = restW * 0.78f
+    val merging = cards.filter { it.shown }
+    cards.removeAll { it.warm || it.leaving }
+    merging.forEach { cd -> cd.from = cd.rect(geo, kpW); cd.mode = CardMode.Merge; cd.merge.snapTo(0f) }
     coroutineScope {
-        cards.toList().forEach { cd ->
+        merging.forEach { cd ->
             launch { cd.content.animateTo(0f, tween(80)) }
             launch { cd.tint.animateTo(0f, tween(110)) }
             launch {
@@ -437,26 +546,28 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
                 cd.merge.animateTo(2f, tween(100, easing = LinearOutSlowInEasing))
             }
         }
-        // The dot comes back first and reaches for the card.
-        val dot = geo.hole + 2 * geo.density
-        pillW.snapTo(geo.hole * 0.7f); pillH.snapTo(geo.hole * 0.7f)
-        launch { pillH.animateTo(dot, tween(25)) }
-        pillW.animateTo(dot, tween(25))
-        if (toPill) pillW.animateTo(geo.hole * 1.9f, tween(150, easing = FastOutSlowInEasing))
+        // The dot comes back first (from whatever is left of the pill) and reaches for the card.
+        val dot = geo.dot
+        if (pillW.value < geo.hole * 0.7f) { pillW.snapTo(geo.hole * 0.7f); pillH.snapTo(geo.hole * 0.7f) }
+        launch { pillH.animateTo(dot, tween(40)) }
+        pillW.animateTo(dot, tween(40))
+        if (toPill) pillW.animateTo(geo.hole * 1.9f, tween(140, easing = FastOutSlowInEasing))
     }
-    cards.clear()
+    cards.removeAll(merging)
     if (toPill) {
+        // The merged blob is exactly the pill's shape here (see CardAnim.rect), so swap them.
         pillW.snapTo(kpW); pillH.snapTo(geo.h * 1.5f)
+        c.haptic(Haptic.Tick)
         c.footprint(geo, restW)
-        grow(geo, restW, landing = false)
+        grow(c, geo, restW, landing = false)
     } else {
         pillW.snapTo(geo.hole * 1.2f); pillH.snapTo(geo.hole * 1.2f)
     }
 }
 
-
 private const val OVERSHOOT = 1.16f
 private const val HIDE_DEBOUNCE_MS = 120L
+private const val FAST_HIDE_MS = 190L
 private const val LONG_PRESS_MS = 500L
 
 // ---------------------------------------------------------------- drawing
@@ -475,13 +586,22 @@ private fun centred(cx: Float, w: Float, top: Float, h: Float) = R4(cx - w / 2, 
 
 /** Where a card is right now, from its animation progress. */
 private fun CardAnim.rect(geo: OGeo, kpW: Float): R4 {
-    val f = R4(geo.cardLeft, finalTop + yOff.value, geo.cardLeft + geo.cardW, finalTop + yOff.value + finalH)
+    val y = finalTop + yOff.value + drag.value
+    val f = R4(geo.cardLeft, y, geo.cardLeft + geo.cardW, y + finalH)
     val cx = geo.screenW / 2
-    val m = merge.value
-    if (m > 0f) {
-        val km = centred(cx, f.w * 0.54f, geo.pillBottom - geo.h * 0.35f, f.h * 0.5f)
-        val kp = centred(cx, max(kpW, geo.hole), geo.cy - geo.h * 0.75f, geo.h * 1.5f)
-        return if (m <= 1f) lerpR(f, km, m) else lerpR(km, kp, (m - 1f).coerceAtMost(1f))
+    when (mode) {
+        CardMode.Merge -> {
+            val m = merge.value
+            val start = from ?: f
+            val km = centred(cx, finalH.coerceAtLeast(1f).let { f.w * 0.54f }, geo.pillBottom - geo.h * 0.35f, f.h * 0.5f)
+            val kp = centred(cx, max(kpW, geo.hole), geo.cy - geo.h * 0.75f, geo.h * 1.5f)
+            return if (m <= 1f) lerpR(start, km, m) else lerpR(km, kp, (m - 1f).coerceAtMost(1f))
+        }
+        CardMode.Regrow -> {
+            val g = regrow.value
+            return lerpR(from ?: f, f, g, g.coerceAtMost(1f))
+        }
+        CardMode.Drop -> Unit
     }
     val lobeW = geo.hole * 1.1f
     val k0 = centred(cx, lobeW * 0.5f, geo.cy - geo.h * 0.1f, geo.h * 0.4f)
@@ -494,87 +614,124 @@ private fun CardAnim.rect(geo: OGeo, kpW: Float): R4 {
     return if (b <= 0f) pre else lerpR(k2, f, b, b.coerceAtMost(1f))
 }
 
+/** How "settled" (card-like rather than blob-like) a card is: drives its corner radius. */
+private fun CardAnim.settle(): Float = when (mode) {
+    CardMode.Drop -> inflate.value.coerceIn(0f, 1f)
+    CardMode.Merge -> 1f - merge.value.coerceIn(0f, 1f)
+    CardMode.Regrow -> regrow.value.coerceIn(0f, 1f)
+}
+
+/** How strongly a card is still joined to the pill by the goo neck. */
+private fun CardAnim.neck(): Float = when (mode) {
+    CardMode.Drop -> if (inflate.value > 0f) (1f - inflate.value / 0.18f).coerceIn(0f, 1f) else 1f
+    CardMode.Merge -> ((merge.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
+    CardMode.Regrow -> 0f
+}
+
+private val neckPath = Path()
+
 private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
-    val press = st.press.value
-    val pw = st.pillW.value * press
-    val ph = min(st.pillH.value, st.pillW.value) * press
+    val dx = st.dragX.value
+    val pull = st.dragY.value
+    // The pill stretches towards a sideways drag (and a little taller when pulled down).
+    val pw = (st.pillW.value + abs(dx) * 0.35f) * st.pressX.value
+    val ph = min(st.pillH.value, st.pillW.value) * st.pressY.value
+    val pcx = geo.cx + dx
     val black = Color.Black
     // Cards (and the goo neck while a drop is still attached to the pill).
     st.cards.forEach { cd ->
-        if (cd.finalH <= 0f) return@forEach
+        if (cd.warm || cd.finalH <= 0f) return@forEach
         val r = cd.rect(geo, st.kpW)
         if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
         val alpha = cd.fade.value.coerceIn(0f, 1f)
-        val settle = if (cd.merge.value > 0f) 1f - cd.merge.value.coerceAtMost(1f) else cd.inflate.value.coerceIn(0f, 1f)
-        val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), settle)
+        val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), cd.settle())
         val color = lerp(black, cd.color, cd.tint.value.coerceIn(0f, 1f))
         drawRoundRect(color, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
-        // The neck only exists while the drop is attached: until it pinches off at the start of
-        // the inflate, and again once the shrinking card reaches the pill on collapse.
-        val neck = when {
-            cd.merge.value > 0f -> ((cd.merge.value - 0.65f) / 0.35f).coerceIn(0f, 1f)
-            cd.inflate.value > 0f -> (1f - cd.inflate.value / 0.18f).coerceIn(0f, 1f)
-            else -> 1f
-        }
-        if (pw > 1f && neck > 0f) drawNeck(geo, pw, ph, r, alpha, neck)
+        val neck = cd.neck()
+        if (pw > 1f && neck > 0f) drawNeck(geo, pcx, pw, ph, r, alpha, neck)
     }
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
-        drawRoundRect(black, Offset(geo.cx - pw / 2, geo.cy - ph / 2), Size(pw, ph), CornerRadius(ph / 2))
-        // "( )" brackets hugging the pill when more activities wait behind it.
+        val top = geo.cy - ph / 2
+        drawRoundRect(black, Offset(pcx - pw / 2, top), Size(pw, ph + pull * 0.5f), CornerRadius(ph / 2))
+        // "( )" brackets hugging the pill when more activities wait behind it: they spring out of
+        // the pill's ends and track its width.
         val ba = st.brackets.value * st.content.value.coerceIn(0f, 1f)
         if (ba > 0.01f) {
-            val bh = geo.h * 0.62f
+            val bh = geo.h * 0.62f * (0.6f + 0.4f * ba)
             val bw = geo.h * 0.2f
-            val gap = geo.h * 0.07f
+            val gap = geo.h * 0.07f * ba - geo.h * 0.12f * (1f - ba)
             val stroke = Stroke(width = max(2f, geo.h * 0.035f))
-            val col = BRACKET.copy(alpha = BRACKET.alpha * ba)
-            drawArc(col, 125f, 110f, false, Offset(geo.cx - pw / 2 - gap - bw / 2, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
-            drawArc(col, -55f, 110f, false, Offset(geo.cx + pw / 2 + gap - bw * 1.5f, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
+            val col = BRACKET.copy(alpha = (BRACKET.alpha * ba).coerceIn(0f, 1f))
+            drawArc(col, 125f, 110f, false, Offset(pcx - pw / 2 - gap - bw / 2, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
+            drawArc(col, -55f, 110f, false, Offset(pcx + pw / 2 + gap - bw * 1.5f, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
         }
     }
 }
 
 private val BRACKET = Color(0xB3A6A6A6)
 
-/** A metaball-style neck between the pill and a card that's (nearly) touching it. */
-private fun DrawScope.drawNeck(geo: OGeo, pw: Float, ph: Float, r: R4, alpha: Float, strength: Float) {
+/**
+ * Goo neck between the pill and a card that's (nearly) touching it: two concave sides that pinch
+ * in as the gap grows, like two metaballs pulling apart. The path object is reused.
+ */
+private fun DrawScope.drawNeck(geo: OGeo, cx: Float, pw: Float, ph: Float, r: R4, alpha: Float, strength: Float) {
     val pb = geo.cy + ph / 2
     val gap = r.t - pb
     val maxGap = geo.hole * 0.6f
     if (gap >= maxGap || r.t < geo.cy) return
     val half = min(pw, r.w) * 0.32f
     if (half < 1f) return
-    val waist = (if (gap <= 0f) half else half * (1f - gap / maxGap) * 0.8f) * strength
+    // Pinch: full width when overlapping, a thin waist just before it snaps.
+    val pinch = if (gap <= 0f) 1f else (1f - gap / maxGap)
+    val waist = half * pinch * pinch * 0.85f * strength
     val y1 = pb - ph * 0.3f
     val y2 = r.t + min(r.h * 0.4f, geo.cardCorner)
-    val cx = geo.cx
     val dy = y2 - y1
-    val path = Path().apply {
-        moveTo(cx - half, y1)
-        cubicTo(cx - waist, y1 + dy * 0.35f, cx - waist, y1 + dy * 0.65f, cx - half, y2)
-        lineTo(cx + half, y2)
-        cubicTo(cx + waist, y1 + dy * 0.65f, cx + waist, y1 + dy * 0.35f, cx + half, y1)
-        close()
-    }
-    drawPath(path, Color.Black, alpha = alpha)
+    neckPath.reset()
+    neckPath.moveTo(cx - half, y1)
+    neckPath.cubicTo(cx - half * 0.9f, y1 + dy * 0.3f, cx - waist, y1 + dy * 0.45f, cx - waist, y1 + dy * 0.5f)
+    neckPath.cubicTo(cx - waist, y1 + dy * 0.55f, cx - half * 0.9f, y1 + dy * 0.7f, cx - half, y2)
+    neckPath.lineTo(cx + half, y2)
+    neckPath.cubicTo(cx + half * 0.9f, y1 + dy * 0.7f, cx + waist, y1 + dy * 0.55f, cx + waist, y1 + dy * 0.5f)
+    neckPath.cubicTo(cx + waist, y1 + dy * 0.45f, cx + half * 0.9f, y1 + dy * 0.3f, cx + half, y1)
+    neckPath.close()
+    drawPath(neckPath, Color.Black, alpha = alpha)
 }
 
 // ---------------------------------------------------------------- gestures
 
+/** Rubber band: follows the finger at first, then resists, never passing [limit]. */
+private fun rubber(d: Float, limit: Float): Float =
+    if (limit <= 0f) 0f else sign(d) * limit * (1f - exp(-abs(d) / (limit * 1.6f)))
+
 @Composable
-private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scope: kotlinx.coroutines.CoroutineScope) {
+private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scope: CoroutineScope) {
     val density = LocalDensity.current
     Layout(
         content = {
             Box(Modifier.pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 val swipe = 20.dp.toPx()
+                val flingV = 700.dp.toPx()
+                val limitX = 22.dp.toPx()
+                val limitY = 12.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     c.windowRef.boostFrameRate(1500)
-                    scope.launch { st.press.animateTo(PRESS_SCALE, tween(80)) }
-                    fun release() = scope.launch { st.press.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 600f)) }
+                    // Squash a little (wider than tall), and get the cards composed now so the
+                    // tap's expand doesn't have to build them in its first frame.
+                    scope.launch { st.pressX.animateTo(0.985f, tween(80)) }
+                    scope.launch { st.pressY.animateTo(0.965f, tween(80)) }
+                    st.warmCards(c)
+                    fun release(vx: Float = 0f) {
+                        scope.launch { st.pressX.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 700f)) }
+                        scope.launch { st.pressY.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 700f)) }
+                        scope.launch { st.dragX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 450f), initialVelocity = vx * 0.5f) }
+                        scope.launch { st.dragY.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
+                    }
+                    val vt = VelocityTracker()
+                    vt.addPosition(down.uptimeMillis, down.position)
                     var total = Offset.Zero
                     var res = -1 // 0 tap, 1 drag, 2 cancelled
                     val inTime = withTimeoutOrNull(LONG_PRESS_MS) {
@@ -584,6 +741,7 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
                             if (ch == null) res = 2
                             else if (!ch.pressed) { ch.consume(); res = 0 }
                             else {
+                                vt.addPosition(ch.uptimeMillis, ch.position)
                                 total += ch.positionChange()
                                 if (total.getDistance() > slop) res = 1
                             }
@@ -601,15 +759,24 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
                         res == 1 -> {
                             var fired = false
                             while (true) {
+                                // Follow the finger: sideways rubber band, a stretch when pulled down.
+                                val sideways = abs(total.x) >= abs(total.y)
+                                scope.launch {
+                                    st.dragX.snapTo(if (sideways) rubber(total.x, limitX) else 0f)
+                                    st.dragY.snapTo(if (!sideways && total.y > 0) rubber(total.y, limitY) else 0f)
+                                }
                                 if (!fired && total.y > swipe && total.y > abs(total.x)) { fired = true; c.openShade() }
                                 val e = awaitPointerEvent()
                                 val ch = e.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!ch.pressed) break
+                                vt.addPosition(ch.uptimeMillis, ch.position)
                                 total += ch.positionChange()
                                 ch.consume()
                             }
-                            release()
-                            if (!fired && abs(total.x) > swipe && abs(total.x) > abs(total.y)) c.onSwipeSideways()
+                            val v = vt.calculateVelocity()
+                            release(v.x)
+                            val flung = abs(v.x) > flingV && abs(v.x) > abs(v.y)
+                            if (!fired && abs(total.x) > abs(total.y) && (abs(total.x) > swipe || flung)) c.onSwipeSideways()
                         }
                         else -> release()
                     }
@@ -624,12 +791,16 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
     }
 }
 
+/** Compose the cards a tap would show, invisibly, while the finger is still down. */
+private fun OState.warmCards(c: IslandController) {
+    if (cards.any { it.shown }) return
+    c.ordered().forEach { a -> if (cards.none { it.id == a.id }) cards += CardAnim(a.id, a).also { it.warm = true } }
+}
+
 private fun pillRect(geo: OGeo, st: OState): Rect {
     val w = st.pillW.value
     return Rect((geo.cx - w / 2).roundToInt(), geo.top.roundToInt(), (geo.cx + w / 2).roundToInt(), geo.pillBottom.roundToInt())
 }
-
-private const val PRESS_SCALE = 0.985f
 
 // ---------------------------------------------------------------- cards
 
@@ -638,20 +809,23 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
     val cards = st.cards.toList()
     if (cards.isEmpty()) return
     val density = LocalDensity.current
+    val cardScope = rememberCoroutineScope()
     val cardWdp = with(density) { geo.cardW.toDp() }
     Layout(
         content = {
             cards.forEach { cd ->
                 key(cd.id) {
                     val a = c.liveById(cd.id)?.also { cd.last = it } ?: cd.last
-                    cd.color = cardTint(a)
+                    // Card colour eases to a new track's art colour instead of jumping.
+                    val tint by animateColorAsState(cardTint(a), tween(420), label = "tint")
+                    cd.color = tint
                     // Slide up when a card above goes away (after it has faded).
                     LaunchedEffect(cd) {
                         var last = Float.NaN
                         snapshotFlow { cd.finalTop }.collect { t ->
-                            if (!last.isNaN() && t != last && cd.inflate.value > 0.5f) {
+                            if (!last.isNaN() && t != last && cd.inflate.value > 0.5f && !cd.warm) {
                                 cd.yOff.snapTo(cd.yOff.value + last - t)
-                                cd.yOff.animateTo(0f, tween(220, delayMillis = 140, easing = FastOutSlowInEasing))
+                                cd.yOff.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
                             }
                             last = t
                         }
@@ -659,41 +833,52 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                     Box(
                         Modifier
                             .graphicsLayer {
+                                if (cd.warm) { alpha = 0f; return@graphicsLayer }
+                                // Card-level: a quick blur-in; the elements then stagger (LocalReveal).
                                 val v = cd.content.value.coerceIn(0f, 1f)
-                                alpha = v * cd.fade.value.coerceIn(0f, 1f)
-                                val r = (1f - v) * geo.blur
+                                alpha = (v * 2.5f).coerceAtMost(1f) * cd.fade.value.coerceIn(0f, 1f)
+                                val r = (1f - (v * 2f).coerceAtMost(1f)) * geo.blur
                                 renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
-                                translationY = cd.yOff.value
+                                translationY = cd.yOff.value + cd.drag.value
                             }
                             .pointerInput(cd.id) {
                                 val slop = viewConfiguration.touchSlop
+                                val pullLimit = 28.dp.toPx()
+                                val fire = 22.dp.toPx()
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (cd.warm) return@awaitEachGesture
                                     var total = Offset.Zero
                                     var moved = false
                                     while (true) {
                                         val e = awaitPointerEvent()
-                                        val ch = e.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                        val ch = e.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!ch.pressed) {
                                             if (!moved && !ch.isConsumed) {
                                                 val r = cd.rect(geo, st.kpW)
                                                 IslandLaunch.source = Rect(r.l.roundToInt(), r.t.roundToInt(), r.r.roundToInt(), r.b.roundToInt())
                                                 c.onCardTap(cd.id)
                                             }
-                                            return@awaitEachGesture
+                                            break
                                         }
                                         total += ch.positionChange()
                                         if (total.getDistance() > slop) moved = true
-                                        // Swipe up: collapse at once (the card doesn't follow the finger).
-                                        if (-total.y > slop * 1.5f && -total.y > abs(total.x)) {
-                                            c.collapse(feedback = true)
-                                            return@awaitEachGesture
+                                        // Swipe up: the card follows a little (rubber band), then collapses.
+                                        if (-total.y > slop && -total.y > abs(total.x)) {
+                                            st.cards.forEach { o -> cardScope.launch { o.drag.snapTo(rubber(total.y + slop, pullLimit)) } }
+                                            if (-total.y > fire) {
+                                                c.collapse(feedback = true)
+                                                break
+                                            }
                                         }
                                     }
+                                    if (!moved || -total.y <= fire) st.cards.forEach { o -> springBack(cardScope, o) }
                                 }
                             },
                     ) {
-                        ExpandedCard(a, c, width = cardWdp, topPad = 20.dp)
+                        CompositionLocalProvider(LocalReveal provides { if (cd.warm) 0f else cd.content.value }) {
+                            ExpandedCard(a, c, width = cardWdp, topPad = 20.dp)
+                        }
                     }
                 }
             }
@@ -705,7 +890,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
             if (cd.leaving) return@forEachIndexed
             cd.finalTop = y
             cd.finalH = ps[i].height.toFloat()
-            y += ps[i].height + geo.cardGap
+            if (!cd.warm) y += ps[i].height + geo.cardGap
         }
         layout(cons.maxWidth, cons.maxHeight) {
             cards.forEachIndexed { i, cd -> ps[i].place(geo.cardLeft.roundToInt(), cd.finalTop.roundToInt()) }
@@ -713,15 +898,15 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
     }
 }
 
+private fun springBack(scope: CoroutineScope, cd: CardAnim) {
+    if (cd.drag.value != 0f) scope.launch { cd.drag.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
+}
+
 /** Solid Material You card colour: from the album art for media, else tinted by the activity. */
 @Composable
 private fun cardTint(a: LiveActivity): Color {
     val s = LocalScheme.current
-    val art = (a.leading as? Glyph.Picture)?.bitmap
-    if (a.kind == ActivityKind.MEDIA && art != null) {
-        val fromArt = remember(art) { artTint(art) }
-        if (fromArt != null) return fromArt
-    }
+    if (a.kind == ActivityKind.MEDIA) a.media?.palette?.let { return Color(it.container) }
     val accent = when (val g = a.leading) {
         is Glyph.Vector -> g.tone.color()
         is Glyph.Glow -> g.tone.color()
@@ -731,20 +916,10 @@ private fun cardTint(a: LiveActivity): Color {
     return lerp(s.surfaceContainerHigh, accent, 0.14f)
 }
 
-private fun artTint(b: Bitmap): Color? = runCatching {
-    val src = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b
-    val px = Bitmap.createScaledBitmap(src, 1, 1, true).getPixel(0, 0)
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(px, hsv)
-    hsv[1] = min(hsv[1], 0.55f)
-    hsv[2] = 0.30f
-    Color(android.graphics.Color.HSVToColor(hsv))
-}.getOrNull()
-
 // ---------------------------------------------------------------- pill content
 
 @Composable
-private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, onWidth: (Int) -> Unit) {
+private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, st: OState, onWidth: (Int) -> Unit) {
     val density = LocalDensity.current
     val hDp = with(density) { geo.h.toDp() }
     val (leading, trailing, kind) = when (val d = pc.snapshot) {
@@ -755,11 +930,20 @@ private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, onWidth: (I
         }
         else -> return
     }
+    // The two sides come in one after the other (glyph first), each with a small scale.
+    val lead = Modifier.graphicsLayer {
+        val p = (st.content.value / 0.75f).coerceIn(0f, 1f)
+        alpha = p; scaleX = 0.85f + 0.15f * p; scaleY = scaleX
+    }
+    val trail = Modifier.graphicsLayer {
+        val p = ((st.content.value - 0.2f) / 0.8f).coerceIn(0f, 1f)
+        alpha = p; scaleX = 0.85f + 0.15f * p; scaleY = scaleX
+    }
     Box(Modifier.onSizeChanged { onWidth(it.width) }) {
         when {
-            trailing is Trailing.Charging -> ChargingRow(c, trailing, geo)
-            kind == ActivityKind.MEDIA -> MediaRow(leading, trailing, geo)
-            else -> GenericRow(leading, if (kind == ActivityKind.FLASHLIGHT) Trailing.Text("On", Tone.Tertiary) else trailing, geo, hDp)
+            trailing is Trailing.Charging -> ChargingRow(trailing, geo)
+            kind == ActivityKind.MEDIA -> MediaRow(leading, trailing, geo, lead, trail)
+            else -> GenericRow(leading, if (kind == ActivityKind.FLASHLIGHT) Trailing.Text("On", Tone.Tertiary) else trailing, geo, hDp, lead, trail)
         }
     }
 }
@@ -781,28 +965,80 @@ private fun TwoSides(geo: OGeo, minSide: Float, left: @Composable () -> Unit, ri
 }
 
 @Composable
-private fun GenericRow(leading: Glyph, trailing: Trailing, geo: OGeo, hDp: androidx.compose.ui.unit.Dp) {
-    val density = LocalDensity.current
-    with(density) {
-        TwoSides(
-            geo, minSide = geo.h * IslandGeometry.LEAD_W,
-            left = {
+private fun GenericRow(leading: Glyph, trailing: Trailing, geo: OGeo, hDp: Dp, lead: Modifier, trail: Modifier) {
+    TwoSides(
+        geo, minSide = geo.h * IslandGeometry.LEAD_W,
+        left = {
+            Box(lead) {
                 if (leading is Glyph.Glow) GlowDisc(leading, geo.h)
-                else Box(Modifier.size(hDp, hDp).wrapStart(geo.h * IslandGeometry.LEAD_PAD), contentAlignment = Alignment.CenterStart) {
+                else Box(Modifier.size(hDp, hDp).layoutPad(geo.h * IslandGeometry.LEAD_PAD, 0f), contentAlignment = Alignment.CenterStart) {
                     GlyphView(leading, hDp * IslandGeometry.GLYPH)
                 }
-            },
-            right = {
-                Box(Modifier.height(hDp).padEnd(geo.h * IslandGeometry.TRAIL_PAD), contentAlignment = Alignment.CenterEnd) {
-                    TrailingView(trailing, hDp)
-                }
-            },
-        )
+            }
+        },
+        right = {
+            Box(trail.height(hDp).layoutPad(geo.h * IslandGeometry.TRAIL_PAD * 0.3f, geo.h * IslandGeometry.TRAIL_PAD), contentAlignment = Alignment.CenterEnd) {
+                OppoTrailing(trailing, hDp)
+            }
+        },
+    )
+}
+
+/** Trailing content; changing numbers roll (timer digits, percentages). */
+@Composable
+private fun OppoTrailing(t: Trailing, h: Dp) {
+    val fontSize = (h.value * 0.42f).androidx_sp()
+    when (t) {
+        is Trailing.Chrono -> RollingText(chronoText(t.base, t.countDown), Expressive.text(fontSize, color = t.tone.color(), tabular = true))
+        is Trailing.Level -> RollingText("${t.percent}%", Expressive.text(fontSize, FontWeight.SemiBold, Expressive.Positive, tabular = true))
+        is Trailing.Text -> RollingText(t.text, Expressive.text(fontSize, color = t.tone.color(), tabular = true))
+        else -> TrailingView(t, h)
     }
 }
 
-private fun Modifier.wrapStart(px: Float) = layoutPad(start = px, end = 0f)
-private fun Modifier.padEnd(px: Float) = layoutPad(start = px * 0.3f, end = px)
+private fun Float.androidx_sp() = androidx.compose.ui.unit.TextUnit(this, androidx.compose.ui.unit.TextUnitType.Sp)
+
+/**
+ * Text whose characters roll when they change: the old one slides up and blurs out, the new one
+ * comes up from below (timer digits, percentages). Unchanged characters stay put.
+ */
+@Composable
+private fun RollingText(text: String, style: TextStyle) {
+    Row {
+        text.forEachIndexed { i, ch -> key(i, text.length) { RollingChar(ch, style) } }
+    }
+}
+
+@Composable
+private fun RollingChar(ch: Char, style: TextStyle) {
+    var shown by remember { mutableStateOf(ch) }
+    var previous by remember { mutableStateOf<Char?>(null) }
+    val p = remember { Animatable(1f) }
+    var hPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(ch) {
+        if (ch == shown) return@LaunchedEffect
+        previous = shown
+        shown = ch
+        p.snapTo(0f)
+        p.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 520f))
+        previous = null
+    }
+    Box(Modifier.onSizeChanged { hPx = it.height }) {
+        previous?.let { old ->
+            BasicText(old.toString(), style, modifier = Modifier.graphicsLayer {
+                val v = p.value.coerceIn(0f, 1f)
+                translationY = -v * hPx * 0.55f
+                alpha = 1f - v
+            })
+        }
+        BasicText(shown.toString(), style, modifier = Modifier.graphicsLayer {
+            if (previous == null) return@graphicsLayer
+            val v = p.value
+            translationY = (1f - v) * hPx * 0.55f
+            alpha = v.coerceIn(0f, 1f)
+        })
+    }
+}
 
 /** Horizontal padding in px. */
 private fun Modifier.layoutPad(start: Float, end: Float) = this.layout { m, c ->
@@ -832,7 +1068,7 @@ private fun GlowDisc(g: Glyph.Glow, hPx: Float) {
 
 /** Album art as a circle the size of the camera hole, six-bar waveform on the right. */
 @Composable
-private fun MediaRow(leading: Glyph, trailing: Trailing, geo: OGeo) {
+private fun MediaRow(leading: Glyph, trailing: Trailing, geo: OGeo, lead: Modifier, trail: Modifier) {
     val density = LocalDensity.current
     val playing = (trailing as? Trailing.Equalizer)?.playing ?: false
     val inset = (geo.h - geo.hole) / 2
@@ -840,44 +1076,75 @@ private fun MediaRow(leading: Glyph, trailing: Trailing, geo: OGeo) {
         TwoSides(
             geo, minSide = inset + geo.hole + geo.h * 0.12f,
             left = {
-                Box(Modifier.layoutPad(inset, geo.h * 0.12f)) {
-                    when (leading) {
-                        is Glyph.Picture -> Image(
-                            bitmap = remember(leading.bitmap) { leading.bitmap.asImageBitmap() },
-                            contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.size(geo.hole.toDp()).clip(CircleShape),
-                        )
-                        else -> Box(Modifier.size(geo.hole.toDp()), contentAlignment = Alignment.Center) {
-                            GlyphView(leading, (geo.hole * 0.7f).toDp())
-                        }
+                Box(lead.layoutPad(inset, geo.h * 0.12f)) {
+                    val bmp = (leading as? Glyph.Picture)?.bitmap
+                    if (bmp != null) ArtCircle(bmp, geo.hole.toDp())
+                    else Box(Modifier.size(geo.hole.toDp()), contentAlignment = Alignment.Center) {
+                        GlyphView(leading, (geo.hole * 0.7f).toDp())
                     }
                 }
             },
-            right = { Box(Modifier.layoutPad(geo.h * 0.12f, geo.h * 0.34f)) { Waveform(playing, geo.h) } },
+            right = { Box(trail.layoutPad(geo.h * 0.12f, geo.h * 0.34f)) { Waveform(playing, geo.h) } },
         )
+    }
+}
+
+/** Circular art; a new picture (art arriving late) cross-fades in with a slight scale-down. */
+@Composable
+private fun ArtCircle(bmp: Bitmap, size: Dp) {
+    val img = remember(bmp) { bmp.asImageBitmap() }
+    var current by remember { mutableStateOf(img) }
+    var old by remember { mutableStateOf<ImageBitmap?>(null) }
+    val p = remember { Animatable(1f) }
+    LaunchedEffect(img) {
+        if (img == current) return@LaunchedEffect
+        old = current; current = img
+        p.snapTo(0f); p.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+        old = null
+    }
+    Box(Modifier.size(size).clip(CircleShape)) {
+        old?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.size(size)) }
+        Image(current, null, contentScale = ContentScale.Crop, modifier = Modifier.size(size).graphicsLayer {
+            if (old == null) return@graphicsLayer
+            val v = p.value
+            alpha = v; scaleX = 1.12f - 0.12f * v; scaleY = scaleX
+        })
     }
 }
 
 /** Static "bracket" shape before anything has played (OPPO: 26/9/14/11/16/26 of 36). */
 private val WAIT_BARS = floatArrayOf(26f, 9f, 14f, 11f, 16f, 26f).map { it / 36f }
 private val BAR_PERIODS = floatArrayOf(0.72f, 0.61f, 0.84f, 0.67f, 0.9f, 0.78f)
+private val BAR_PERIODS2 = floatArrayOf(1.31f, 1.07f, 1.53f, 1.19f, 1.41f, 0.97f)
 
 /**
- * Six bars with a procedural ripple (each on its own 0.6–0.9 s cycle plus a travelling wave).
- * The clock only runs while playing, so on pause the bars freeze where they are and no more
- * frames are drawn.
+ * Six bars with a procedural ripple: each bar mixes two of its own cycles (0.6–0.9 s and ~1.2 s)
+ * with a wave travelling across, shaped with smoothstep so peaks are round. The clock speeds up /
+ * slows down over ~180 ms on play / pause, so the bars glide to a stop (and stay frozen there:
+ * no frames are drawn while paused). Updated at ~60 fps, which is plenty for 4 px bars.
  */
 @Composable
 private fun Waveform(playing: Boolean, hPx: Float) {
     val density = LocalDensity.current
     var t by remember { mutableFloatStateOf(0f) }
+    var speed by remember { mutableFloatStateOf(0f) }
     var played by remember { mutableStateOf(false) }
+    // Bars ease from the waiting shape into the ripple when playback first starts.
+    val mix = remember { Animatable(0f) }
     LaunchedEffect(playing) {
-        if (!playing) return@LaunchedEffect
-        played = true
+        if (playing && !played) { played = true; launch { mix.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) } }
+        val target = if (playing) 1f else 0f
         var last = 0L
-        while (true) withFrameNanos { n -> if (last != 0L) t += (n - last) / 1e9f; last = n }
+        while (true) {
+            val n = withFrameNanos { it }
+            val dt = if (last == 0L) 0f else ((n - last) / 1e9f).coerceAtMost(0.05f)
+            last = n
+            speed += (target - speed) * (dt / 0.09f).coerceAtMost(1f)
+            if (abs(target - speed) < 0.01f) speed = target
+            t += dt * speed
+            if (!playing && speed == 0f) break
+            delay(9) // every other frame at 120 Hz
+        }
     }
     val barW = hPx * 0.05f
     val pitch = hPx * 0.098f
@@ -887,13 +1154,15 @@ private fun Waveform(playing: Boolean, hPx: Float) {
     with(density) {
         Canvas(Modifier.size(w.toDp(), maxH.toDp())) {
             val time = t
+            val m = mix.value
             for (i in 0 until 6) {
-                val f = if (!played) WAIT_BARS[i] else {
-                    val own = 0.5f + 0.5f * sin(2 * PI.toFloat() * time / BAR_PERIODS[i] + i * 1.3f)
-                    val wave = 0.5f + 0.5f * sin(2 * PI.toFloat() * time / 1.4f - i * 0.75f)
-                    (0.55f * own + 0.45f * wave)
-                }
-                val bh = minH + (maxH - minH) * f.coerceIn(0f, 1f)
+                val own = 0.5f + 0.5f * sin(2 * PI.toFloat() * time / BAR_PERIODS[i] + i * 1.3f)
+                val slow = 0.5f + 0.5f * sin(2 * PI.toFloat() * time / BAR_PERIODS2[i] + i * 0.7f)
+                val wave = 0.5f + 0.5f * sin(2 * PI.toFloat() * time / 1.4f - i * 0.75f)
+                val raw = (0.45f * own + 0.2f * slow + 0.35f * wave).coerceIn(0f, 1f)
+                val shaped = raw * raw * (3f - 2f * raw)
+                val f = lerpF(WAIT_BARS[i], shaped, m)
+                val bh = minH + (maxH - minH) * f
                 drawRoundRect(BAR, Offset(i * pitch, (size.height - bh) / 2), Size(barW, bh), CornerRadius(barW / 2))
             }
         }
@@ -908,11 +1177,12 @@ private val CHARGE_GREEN = Color(0xFF3DDB5C)
 
 /**
  * "Charging NN%" capsule ~0.41 of the screen wide; a fast charger widens it to ~0.5, pushes the
- * clock off the left edge and sends a ring of light across. The status-bar battery icon hides
- * meanwhile (restored when the capsule goes).
+ * clock off the left edge and sends a ring of light across (twice). Timings from
+ * notes/charging.md: the ring blooms at the camera, expands with ease-in (≈340 ms to the pill's
+ * height), reaches the ends and fades (≈650 ms), lifting the text it passes towards white.
  */
 @Composable
-private fun ChargingRow(c: IslandController, t: Trailing.Charging, geo: OGeo) {
+private fun ChargingRow(t: Trailing.Charging, geo: OGeo) {
     val density = LocalDensity.current
     var wide by remember { mutableStateOf(false) }
     val flare = remember { Animatable(0f) }
@@ -926,9 +1196,9 @@ private fun ChargingRow(c: IslandController, t: Trailing.Charging, geo: OGeo) {
             wide = true
             StatusBarBridge.setChargingChrome(battery = true, start = true)
             launch { label.animateTo(0f, tween(110)); text = "Fast charging"; label.animateTo(1f, tween(200)) }
-            repeat(2) { flare.snapTo(0f); flare.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
+            repeat(2) { flare.snapTo(0f); flare.animateTo(1f, tween(650, easing = LinearEasing)) }
         } else {
-            flare.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+            flare.animateTo(1f, tween(650, easing = LinearEasing))
         }
     }
     DisposableEffect(Unit) { onDispose { StatusBarBridge.setChargingChrome(false, false) } }
@@ -936,16 +1206,17 @@ private fun ChargingRow(c: IslandController, t: Trailing.Charging, geo: OGeo) {
     val h = geo.h
     val fs = with(density) { (h * 0.34f).toSp() }
     val sideW = (w - geo.holeW) / 2
+    // Ring radius over time: ease-in (accelerating) like the recording.
+    fun ringR(p: Float) = lerpF(geo.hole * 0.25f, w * 0.55f, p * p)
     with(density) {
         Box(Modifier.size(w.toDp(), h.toDp()).clip(CircleShape)) {
-            // Ring of light from the camera, clipped to the capsule.
             Canvas(Modifier.size(w.toDp(), h.toDp()).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val p = flare.value
                 if (p > 0f && p < 1f) {
-                    val r = lerpF(geo.hole * 0.2f, w * 0.55f, p)
-                    val a = (if (p < 0.15f) p / 0.15f else 1f - (p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                    val r = ringR(p)
+                    val a = (if (p < 0.12f) p / 0.12f else 1f - ((p - 0.6f) / 0.4f).coerceIn(0f, 1f))
                     val ctr = Offset(size.width / 2, size.height / 2)
-                    drawCircle(Color.White.copy(alpha = 0.12f * a), r, ctr)
+                    drawCircle(Color.White.copy(alpha = 0.1f * a), r, ctr)
                     drawCircle(
                         Brush.radialGradient(
                             0f to Color.Transparent, ((r - 14 * geo.density) / r).coerceIn(0f, 1f) to Color.Transparent,
@@ -956,19 +1227,22 @@ private fun ChargingRow(c: IslandController, t: Trailing.Charging, geo: OGeo) {
                     )
                 }
             }
-            // Label left of the camera, faded out just before it rather than ellipsized.
+            // Text lifts towards white while the ring is over it.
+            val lift = { x: Float -> val p = flare.value; if (p <= 0f || p >= 1f) 0f else
+                (1f - (abs(abs(x - w / 2) - ringR(p)) / (18 * geo.density))).coerceIn(0f, 1f) * (1f - p) }
             Box(
                 Modifier.size((sideW - h * 0.3f).toDp(), h.toDp()).offsetPx(h * 0.32f, 0f)
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = label.value }
                     .fadeEnd(h * 0.35f),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                BasicText(text, style = Expressive.text(fs, color = CHARGE_GREEN), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+                val lx = h * 0.32f + (sideW - h * 0.3f) / 2
+                BasicText(text, style = Expressive.text(fs, color = CHARGE_GREEN), maxLines = 1, softWrap = false,
+                    overflow = TextOverflow.Clip, color = { lerp(CHARGE_GREEN, Color.White, lift(lx)) })
             }
-            // Level and battery right of the camera.
             Box(Modifier.size((sideW - h * 0.26f).toDp(), h.toDp()).offsetPx(w / 2 + geo.holeW / 2, 0f), contentAlignment = Alignment.CenterEnd) {
-                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("${t.percent}%", style = Expressive.text(fs, FontWeight.SemiBold, CHARGE_GREEN, tabular = true), maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RollingText("${t.percent}%", Expressive.text(fs, FontWeight.SemiBold, CHARGE_GREEN, tabular = true))
                     Canvas(Modifier.size((h * 0.5f).toDp(), (h * 0.3f).toDp()).layoutPad(h * 0.08f, 0f)) {
                         val nub = size.width * 0.08f
                         val bw = size.width - nub
@@ -980,7 +1254,6 @@ private fun ChargingRow(c: IslandController, t: Trailing.Charging, geo: OGeo) {
             }
         }
     }
-    // (Width changes are followed by the pill through onSizeChanged.)
 }
 
 private fun Modifier.offsetPx(x: Float, y: Float) = this.layout { m, cons ->
@@ -994,3 +1267,6 @@ private fun Modifier.fadeEnd(px: Float) = this.drawWithContent {
     val start = ((size.width - px) / size.width).coerceIn(0f, 1f)
     drawRect(Brush.horizontalGradient(0f to Color.Black, start to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
 }
+
+@Suppress("unused")
+private val keepOrigin = TransformOrigin.Center

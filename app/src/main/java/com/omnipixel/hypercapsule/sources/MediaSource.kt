@@ -8,8 +8,17 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbUp
+import com.omnipixel.hypercapsule.ArtPalette
 import com.omnipixel.hypercapsule.Glyph
+import com.omnipixel.hypercapsule.IslandAction
 import com.omnipixel.hypercapsule.IslandController
 import com.omnipixel.hypercapsule.LiveActivity
 import com.omnipixel.hypercapsule.MediaState
@@ -117,9 +126,16 @@ class MediaSource(private val c: IslandController) {
         val md = current.metadata!!
         val title = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
         val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-        val art = art(current.packageName + title, md)
+        val artKey = current.packageName + title
+        val art = art(artKey, md)
         val tc = current.transportControls
         val actions = state?.actions ?: 0L
+        val palette = art?.let { palette(artKey, it) }
+        val custom = state?.customActions.orEmpty().take(3).map { ca ->
+            IslandAction(ca.name?.toString() ?: "", customIcon(ca.action, ca.name?.toString())) {
+                runCatching { tc.sendCustomAction(ca, null) }
+            }
+        }
 
         c.upsert(
             LiveActivity(
@@ -147,6 +163,10 @@ class MediaSource(private val c: IslandController) {
                     next = if (actions and PlaybackState.ACTION_SKIP_TO_NEXT != 0L) ({ tc.skipToNext() }) else null,
                     previous = if (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS != 0L) ({ tc.skipToPrevious() }) else null,
                     seekTo = if (actions and PlaybackState.ACTION_SEEK_TO != 0L) ({ ms: Long -> tc.seekTo(ms) }) else null,
+                    palette = palette,
+                    custom = custom,
+                    output = outputName(current),
+                    appIcon = appIcon(current.packageName),
                 ),
             )
         )
@@ -157,6 +177,70 @@ class MediaSource(private val c: IslandController) {
         c.main.removeCallbacks(removeAfterPause)
         shownToken = null
         c.remove(ID)
+    }
+
+    // ---------------------------------------------------------------- colours, icons, output
+
+    private val palettes = mutableMapOf<String, ArtPalette>()
+    private val pending = mutableSetOf<String>()
+    private val worker by lazy { java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "OmniPixel-palette").apply { isDaemon = true } } }
+
+    /** Cached palette, or null now and a refresh once it's been worked out on a worker thread. */
+    private fun palette(key: String, art: Bitmap): ArtPalette? {
+        palettes[key]?.let { return it }
+        if (pending.add(key)) worker.execute {
+            val p = runCatching { extractPalette(art) }.getOrNull()
+            c.main.post {
+                pending.remove(key)
+                if (p != null) {
+                    if (palettes.size > 12) palettes.clear()
+                    palettes[key] = p
+                    safe { refresh() }
+                }
+            }
+        }
+        return null
+    }
+
+    private val icons = mutableMapOf<String, Bitmap?>()
+
+    private fun appIcon(pkg: String): Bitmap? = icons.getOrPut(pkg) {
+        runCatching {
+            val d = c.ctx.packageManager.getApplicationIcon(pkg)
+            val size = 96
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val cv = android.graphics.Canvas(b)
+            d.setBounds(0, 0, size, size)
+            d.draw(cv)
+            b
+        }.getOrNull()
+    }
+
+    /** Name of the output device when it isn't the phone itself. */
+    private fun outputName(ctrl: MediaController): String? = runCatching {
+        val am = c.ctx.getSystemService(android.media.AudioManager::class.java)
+        val devs = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        val ext = devs.firstOrNull {
+            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        if (ctrl.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) "Cast"
+        else ext?.productName?.toString()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun customIcon(action: String, name: String?): androidx.compose.ui.graphics.vector.ImageVector {
+        val s = (action + " " + (name ?: "")).lowercase()
+        return when {
+            "dislike" in s || "thumbs_down" in s -> Icons.Rounded.ThumbDown
+            "like" in s || "thumb" in s || "favorite" in s || "heart" in s -> Icons.Rounded.ThumbUp
+            "shuffle" in s -> Icons.Rounded.Shuffle
+            "repeat" in s -> Icons.Rounded.Repeat
+            "rewind" in s || "back" in s -> Icons.Rounded.Replay10
+            "forward" in s || "skip" in s -> Icons.Rounded.Forward10
+            else -> Icons.Rounded.MoreHoriz
+        }
     }
 
     private fun art(key: String, md: MediaMetadata): Bitmap? = artCache.getOrPut(key) {
@@ -174,4 +258,40 @@ class MediaSource(private val c: IslandController) {
         const val ID = "media"
         private const val PAUSE_GRACE_MS = 60_000L
     }
+}
+
+/**
+ * Dominant colour of the art (saturation-weighted hue histogram on a 24 px copy), turned into a
+ * dark card colour safe for white text, a neighbouring-hue gradient stop and a bright accent.
+ * Runs on a worker thread.
+ */
+internal fun extractPalette(art: Bitmap): ArtPalette {
+    val src = if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art
+    val small = Bitmap.createScaledBitmap(src, 24, 24, true)
+    val px = IntArray(24 * 24)
+    small.getPixels(px, 0, 24, 0, 0, 24, 24)
+    val bins = FloatArray(36)
+    val satSum = FloatArray(36)
+    val hsv = FloatArray(3)
+    var grey = 0f
+    for (c in px) {
+        android.graphics.Color.colorToHSV(c, hsv)
+        val wgt = hsv[1] * (0.3f + hsv[2])
+        if (hsv[1] < 0.12f || hsv[2] < 0.08f) { grey += 1f; continue }
+        val b = ((hsv[0] / 10f).toInt()).coerceIn(0, 35)
+        bins[b] += wgt
+        satSum[b] += hsv[1] * wgt
+    }
+    var best = 0
+    for (i in 1 until 36) if (bins[i] > bins[best]) best = i
+    val colourful = bins[best] > 0.5f
+    val hue = best * 10f + 5f
+    val sat = if (colourful) (satSum[best] / bins[best]).coerceIn(0.25f, 0.6f) else 0.06f
+    fun hsvColor(h: Float, s: Float, v: Float) = android.graphics.Color.HSVToColor(floatArrayOf(((h % 360) + 360) % 360, s, v))
+    return ArtPalette(
+        container = hsvColor(hue, sat * 0.85f, 0.26f),
+        containerEnd = hsvColor(hue + 24f, sat * 0.75f, 0.2f),
+        accent = hsvColor(hue, if (colourful) (sat + 0.15f).coerceAtMost(0.55f) else 0.04f, 0.93f),
+        onAccent = hsvColor(hue, sat * 0.9f, 0.18f),
+    )
 }

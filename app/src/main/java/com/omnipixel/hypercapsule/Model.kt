@@ -64,6 +64,26 @@ data class MediaState(
     val next: (() -> Unit)?,
     val previous: (() -> Unit)?,
     val seekTo: ((Long) -> Unit)?,
+    /** Colours taken from the album art (computed off the main thread, cached per track). */
+    val palette: ArtPalette? = null,
+    /** The session's custom actions (like, shuffle, repeat…), in the app's order. */
+    val custom: List<IslandAction> = emptyList(),
+    /** Where the sound is going (e.g. a Bluetooth headset), null for the phone speaker. */
+    val output: String? = null,
+    /** The app's launcher icon. */
+    val appIcon: Bitmap? = null,
+)
+
+/** Album-art colours for the expanded media card (ARGB). */
+data class ArtPalette(
+    /** Card background, dark enough for white text. */
+    val container: Int,
+    /** Second gradient stop (a neighbouring hue). */
+    val containerEnd: Int,
+    /** Bright accent for the seek bar and play button. */
+    val accent: Int,
+    /** Content on the accent. */
+    val onAccent: Int,
 )
 
 /** Something that stays in the island while it is happening. */
