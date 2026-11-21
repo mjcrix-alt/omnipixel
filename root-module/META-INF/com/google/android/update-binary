@@ -1,0 +1,10 @@
+#!/sbin/sh
+umask 022
+ui_print() { echo "$1"; }
+OUTFD=$2
+ZIPFILE=$3
+. /data/adb/magisk/util_functions.sh 2>/dev/null
+require_new_magisk() { ui_print "This module needs Magisk/KernelSU/APatch"; exit 1; }
+[ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
+install_module
+exit 0

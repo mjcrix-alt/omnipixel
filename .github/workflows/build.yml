@@ -77,12 +77,21 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/*.apk "out/HyperCapsule-${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/*.apk "out/OmniPixel-${VERSION_NAME}.apk"
+
+      - name: Build root module zip
+        run: |
+          rm -rf "$RUNNER_TEMP/module" && cp -r root-module "$RUNNER_TEMP/module"
+          code=$(echo "$VERSION_NAME" | awk -F. '{ printf "%d%02d", $1, $2 }')
+          sed -i "s/@VERSION@/v${VERSION_NAME}/; s/@VERSIONCODE@/${code}/" "$RUNNER_TEMP/module/module.prop"
+          cp "out/OmniPixel-${VERSION_NAME}.apk" "$RUNNER_TEMP/module/OmniPixel.apk"
+          (cd "$RUNNER_TEMP/module" && zip -qr9 "$GITHUB_WORKSPACE/out/OmniPixel-${VERSION_NAME}-root.zip" .)
+          unzip -l "out/OmniPixel-${VERSION_NAME}-root.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: HyperCapsule-${{ steps.version.outputs.version }}
-          path: out/*.apk
+          name: OmniPixel-${{ steps.version.outputs.version }}
+          path: out/*
 
       - name: Publish release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -90,7 +99,9 @@ jobs:
         with:
           tag_name: v${{ steps.version.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: HyperCapsule ${{ steps.version.outputs.version }}
+          name: OmniPixel ${{ steps.version.outputs.version }}
           generate_release_notes: true
           make_latest: true
-          files: out/*.apk
+          files: |
+            out/*.apk
+            out/*.zip

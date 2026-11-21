@@ -24,7 +24,7 @@ working.
 `stockChips` also reads the chip's `key` field: the screen-recording chip (`key == "ScreenRecord"`,
 no `notificationKey`) is hidden while the island shows the recording, which it picks up from
 SystemUI's ongoing notification on the `screen_record` channel. Each distinct chip's key and
-fields are logged once (logcat tag `HyperCapsule`) to help re-targeting.
+fields are logged once (logcat tag `OmniPixel`) to help re-targeting.
 
 The island itself is a separate window (`TYPE_NAVIGATION_BAR_PANEL`, 2024) added from
 SystemUI's process. Its touchable area is restricted with the hidden

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">HyperCapsule</string>
+    <string name="app_name">OmniPixel</string>
     <string name="xposed_description">Hyper Island–style dynamic island for Pixel SystemUI, with Material 3 Expressive styling.</string>
     <string-array name="xposed_scope">
         <item>com.android.systemui</item>

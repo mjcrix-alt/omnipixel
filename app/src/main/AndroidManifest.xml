@@ -5,7 +5,7 @@
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@style/Theme.HyperCapsule">
+        android:theme="@style/Theme.OmniPixel">
 
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
@@ -24,7 +24,7 @@
         <!-- SystemUI reads settings from here (caller is checked in code). -->
         <provider
             android:name=".app.ConfigProvider"
-            android:authorities="com.hypercapsule.config"
+            android:authorities="com.omnipixel.config"
             android:exported="true" />
     </application>
 </manifest>

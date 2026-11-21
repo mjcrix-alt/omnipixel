@@ -1,0 +1,6 @@
+id=omnipixel
+name=OmniPixel
+version=@VERSION@
+versionCode=@VERSIONCODE@
+author=mjcrix-alt
+description=OmniPixel suite for Pixel: installs the OmniPixel app (LSPosed module), boot-loop guard and a one-tap kill switch (Action button).

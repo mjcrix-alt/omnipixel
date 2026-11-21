@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HyperCapsule"
+rootProject.name = "OmniPixel"
 include(":app")

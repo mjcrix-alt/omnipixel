@@ -1,0 +1,325 @@
+package com.omnipixel.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.omnipixel.shared.ActivityKind
+import com.omnipixel.shared.Config
+import com.omnipixel.shared.EventType
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    initial: Config,
+    status: String?,
+    safeMode: Boolean,
+    cutout: android.graphics.Rect?,
+    statusBarPx: Int,
+    onChange: (Config) -> Unit,
+    onPing: () -> Unit,
+    onPreview: (String) -> Unit,
+    onRestartSystemUi: () -> Unit,
+    onRearm: () -> Unit,
+) {
+    var cfg by remember { mutableStateOf(initial) }
+    /** Calibration values while a slider is being dragged (drives the preview live). */
+    var draft by remember { mutableStateOf<Config?>(null) }
+    fun update(c: Config) { cfg = c; onChange(c) }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = { LargeTopAppBar(title = { Text("OmniPixel") }, scrollBehavior = scroll) },
+    ) { pad ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item { StatusCard(status, safeMode, onPing, onRestartSystemUi, onRearm) }
+            item { FeatureHeader("HyperCapsule", "Dynamic island around the camera: live activities, pop-ups and swipe-home into the island.") }
+            item {
+                SettingCard {
+                    SwitchRow("HyperCapsule", "Turn the island on or off", cfg.enabled) { update(cfg.copy(enabled = it)) }
+                }
+            }
+
+            section("Live activities", "Stay in the island while happening. Arrows set priority.")
+            item { ActivitiesCard(cfg, ::update) }
+
+            section("Brief pop-ups", "Shown for a moment, then the island shrinks back.")
+            EventType.entries.groupBy { it.group }.forEach { (group, types) ->
+                item(key = "group-$group") {
+                    SettingCard {
+                        Text(group, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp))
+                        types.forEach { t ->
+                            SwitchRow(t.label, null, t in cfg.events,
+                                trailing = {
+                                    IconButton(onClick = { onPreview("event:${t.name}") }) {
+                                        Icon(Icons.Rounded.Visibility, contentDescription = "Preview")
+                                    }
+                                },
+                            ) { on -> update(cfg.copy(events = if (on) cfg.events + t else cfg.events - t)) }
+                        }
+                    }
+                }
+            }
+
+            section("Behaviour", null)
+            item {
+                SettingCard {
+                    SwitchRow("Replace charging animation", "Show charging in the island instead of the status bar battery animation",
+                        cfg.replaceChargingAnimation) { update(cfg.copy(replaceChargingAnimation = it)) }
+                    SwitchRow("Hide duplicate status bar chips", "Hide stock call/Live Update chips the island already shows",
+                        cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
+                    SwitchRow("Make room in the status bar", "Clock and icons slide aside around the island",
+                        cfg.reflowStatusBar) { update(cfg.copy(reflowStatusBar = it)) }
+                    SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }
+                    SwitchRow("Haptics", null, cfg.haptics) { update(cfg.copy(haptics = it)) }
+                    SwitchRow("Tap small icons to switch", "Tapping an activity beside the pill makes it the main one, instead of opening it. Tap the pill to open it.",
+                        cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
+                    SwitchRow("Hide in full-screen apps", "Hide the island while an app hides the status bar (videos, games). Pop-ups still show",
+                        cfg.hideInFullscreen) { update(cfg.copy(hideInFullscreen = it)) }
+                    SwitchRow("Hide an app's activity while it's open", "E.g. no music pill inside the music app, no call pill in the phone app",
+                        cfg.hideForegroundApp) { update(cfg.copy(hideForegroundApp = it)) }
+                    SwitchRow("Swipe home into the island", "Apps with an activity shrink into the camera when you swipe home (Pixel Launcher must be ticked in this module's LSPosed scope)",
+                        cfg.flyIntoIsland) { update(cfg.copy(flyIntoIsland = it)) }
+                    SliderRow("Pop-up duration", cfg.eventDurationMs / 1000f, 1f..6f, "s", step = 0.5f) {
+                        update(cfg.copy(eventDurationMs = (it * 1000).toLong()))
+                    }
+                    SliderRow("Auto-collapse expanded island", cfg.autoCollapseMs / 1000f, 3f..20f, "s", step = 1f) {
+                        update(cfg.copy(autoCollapseMs = (it * 1000).toLong()))
+                    }
+                }
+            }
+
+            section("Fit around the camera", "Use the preview buttons while adjusting.")
+            item {
+                SettingCard {
+                    IslandPreview(draft ?: cfg, cutout, statusBarPx, Modifier.padding(16.dp))
+                    SliderRow("Horizontal offset", cfg.offsetXDp, -20f..20f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(offsetXDp = it) }) { draft = null; update(cfg.copy(offsetXDp = it)) }
+                    SliderRow("Vertical offset", cfg.offsetYDp, -10f..10f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(offsetYDp = it) }) { draft = null; update(cfg.copy(offsetYDp = it)) }
+                    SliderRow("Gap beside camera", cfg.holePadHDp, 0f..16f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(holePadHDp = it) }) { draft = null; update(cfg.copy(holePadHDp = it)) }
+                    SliderRow("Padding above/below camera", cfg.holePadVDp, 0f..12f, "dp", step = 0.5f,
+                        onLive = { draft = cfg.copy(holePadVDp = it) }) { draft = null; update(cfg.copy(holePadVDp = it)) }
+                    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { onPreview("charging") }) { Text("Charging") }
+                        FilledTonalButton(onClick = { onPreview("activity") }) { Text("Live activity") }
+                        OutlinedButton(onClick = { onPreview("clear") }) { Text("Clear") }
+                    }
+                }
+            }
+
+            section("Gestures", null)
+            item {
+                SettingCard {
+                    Text(
+                        "Tap to expand · Hold to open the app · Swipe up to collapse · Swipe down to expand · " +
+                            "Tap the small bubble to swap the two running activities.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.section(title: String, subtitle: String?) {
+    item(key = "section-$title") {
+        Column(Modifier.padding(start = 8.dp, top = 14.dp, bottom = 2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+/** Top of each OmniPixel feature's group of settings. */
+@Composable
+private fun FeatureHeader(name: String, description: String) {
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 2.dp, start = 4.dp, end = 4.dp)) {
+        Text(name, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+        Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SettingCard(content: @Composable () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Column { content() } }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    trailing: (@Composable () -> Unit)? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        trailing?.invoke()
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** Slider with − / + buttons on either side that nudge the value by [step]. */
+@Composable
+private fun SliderRow(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    unit: String,
+    step: Float,
+    onLive: (Float) -> Unit = {},
+    onDone: (Float) -> Unit,
+) {
+    var v by remember(value) { mutableFloatStateOf(value) }
+    fun nudge(delta: Float) {
+        // Snap to the step grid so repeated taps land on round values.
+        v = (((v + delta) / step).roundToInt() * step).coerceIn(range.start, range.endInclusive)
+        onDone(v)
+    }
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(horizontal = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text("${(v * 10).roundToInt() / 10f} $unit", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { nudge(-step) }, enabled = v > range.start) {
+                Icon(Icons.Rounded.Remove, contentDescription = "Decrease $title")
+            }
+            Slider(
+                value = v,
+                onValueChange = { v = it; onLive(it) },
+                valueRange = range,
+                onValueChangeFinished = { onDone(v) },
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { nudge(step) }, enabled = v < range.endInclusive) {
+                Icon(Icons.Rounded.Add, contentDescription = "Increase $title")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivitiesCard(cfg: Config, update: (Config) -> Unit) {
+    SettingCard {
+        cfg.priority.forEachIndexed { i, kind ->
+            SwitchRow(kind.label, kind.description, kind in cfg.activities, trailing = {
+                IconButton(enabled = i > 0, onClick = { update(cfg.copy(priority = cfg.priority.swap(i, i - 1))) }) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, "Higher priority")
+                }
+                IconButton(enabled = i < cfg.priority.lastIndex, onClick = { update(cfg.copy(priority = cfg.priority.swap(i, i + 1))) }) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, "Lower priority")
+                }
+            }) { on -> update(cfg.copy(activities = if (on) cfg.activities + kind else cfg.activities - kind)) }
+        }
+    }
+}
+
+private fun List<ActivityKind>.swap(a: Int, b: Int) = toMutableList().also { val t = it[a]; it[a] = it[b]; it[b] = t }
+
+@Composable
+private fun StatusCard(status: String?, safeMode: Boolean, onPing: () -> Unit, onRestart: () -> Unit, onRearm: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (safeMode) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        safeMode -> "Safe mode — SystemUI kept crashing"
+                        status == null -> "Not active"
+                        else -> "Active in SystemUI"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (status != null) {
+                    val ctx = LocalContext.current
+                    IconButton(onClick = {
+                        ctx.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("OmniPixel status", status))
+                        Toast.makeText(ctx, "Status copied", Toast.LENGTH_SHORT).show()
+                    }) { Icon(Icons.Rounded.ContentCopy, "Copy status") }
+                }
+                IconButton(onClick = onPing) { Icon(Icons.Rounded.Refresh, "Refresh status") }
+            }
+            Text(
+                status ?: "Enable OmniPixel in LSPosed (System UI, Pixel Launcher and Clock in scope), then restart SystemUI.",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = if (status != null) FontFamily.Monospace else null),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (safeMode) Button(onClick = onRearm) { Text("Re-arm & restart SystemUI") }
+                else FilledTonalButton(onClick = onRestart) { Text("Restart SystemUI") }
+                Spacer(Modifier.width(1.dp))
+            }
+        }
+    }
+}

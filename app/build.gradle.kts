@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.hypercapsule"
+    namespace = "com.omnipixel"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.hypercapsule"
+        applicationId = "com.omnipixel"
         minSdk = 34
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
