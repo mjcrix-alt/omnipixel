@@ -398,6 +398,8 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landi
         } else pillH.animateTo(geo.h, spring(dampingRatio = 0.95f, stiffness = 650f))
     }
     launch { delay((firstMs * 0.3f).toLong()); contentIn() }
+    // The status bar leans out with the overshoot and settles back with it.
+    StatusBarBridge.nudge((OVERSHOOT - 1f) * w() / 2f * NUDGE, (firstMs + 500).toLong())
     pillW.animateTo(w() * OVERSHOOT, tween(firstMs, easing = Decelerate))
     delay(50)
     pillW.animateTo(w(), tween(450, easing = Standard))
@@ -433,6 +435,8 @@ private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pi
         val oldRest = pill?.key?.let { measured[it]?.toFloat() } ?: pillW.value
         coroutineScope {
             launch { contentOut(150) }
+            // …and leans in while the pill breathes in.
+            StatusBarBridge.nudge(-0.15f * oldRest / 2f * NUDGE, 230L)
             pillW.animateTo(oldRest * 0.85f, tween(200, easing = LinearEasing))
         }
         setPill(c)
@@ -620,6 +624,8 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 }
 
 private const val OVERSHOOT = 1.16f
+/** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
+private const val NUDGE = 0.12f
 private const val HIDE_DEBOUNCE_MS = 120L
 private const val FAST_HIDE_MS = 190L
 private const val LONG_PRESS_MS = 500L

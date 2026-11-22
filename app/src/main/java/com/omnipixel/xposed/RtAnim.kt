@@ -26,6 +26,7 @@ object RtAnim {
     private val setDuration by lazy { runCatching { cls!!.getMethod("setDuration", Long::class.javaPrimitiveType) }.getOrNull() }
     private val setInterpolator by lazy { runCatching { cls!!.getMethod("setInterpolator", TimeInterpolator::class.java) }.getOrNull() }
     private val setStartDelay by lazy { runCatching { cls!!.getMethod("setStartDelay", Long::class.javaPrimitiveType) }.getOrNull() }
+    private val setStartValue by lazy { runCatching { cls!!.getMethod("setStartValue", Float::class.javaPrimitiveType) }.getOrNull() }
     private val start by lazy { runCatching { cls!!.getMethod("start") }.getOrNull() }
     private val cancel by lazy { runCatching { cls!!.getMethod("cancel") }.getOrNull() }
 
@@ -34,7 +35,7 @@ object RtAnim {
 
     @Volatile var status = "unused"; private set
 
-    fun animate(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator, delay: Long = 0): Boolean {
+    fun animate(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator, delay: Long = 0, from: Float? = null): Boolean {
         val c = ctor
         if (c == null || setTarget == null || !v.isAttachedToWindow || !v.isHardwareAccelerated) {
             status = "fallback (no RenderNodeAnimator)"
@@ -47,6 +48,7 @@ object RtAnim {
             setDuration!!.invoke(a, ms)
             setInterpolator!!.invoke(a, interp)
             if (delay > 0) setStartDelay?.invoke(a, delay)
+            if (from != null) setStartValue?.invoke(a, from)
             setTarget!!.invoke(a, v)
             start!!.invoke(a)
             running.getOrPut(v) { HashMap() }[property] = a

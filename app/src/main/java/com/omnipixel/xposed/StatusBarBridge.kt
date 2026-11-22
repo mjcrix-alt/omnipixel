@@ -250,9 +250,41 @@ object StatusBarBridge {
         var v = root
         while (v is ViewGroup) {
             val kids = (0 until v.childCount).map { v.getChildAt(it) as View }.filter { it.visibility == View.VISIBLE && it.width > 0 }
-            if (kids.size == 1 && kids[0] is ViewGroup) v = kids[0] else return kids
+            if (kids.size == 1 && kids[0] is ViewGroup) v = kids[0]
+            else return if (kids.isEmpty() && v !== root) listOf(v) else kids
         }
         return listOf(v)
+    }
+
+    // ------------------------------------------------------------ nudge (OPPO)
+
+    /** 0 → 1 quickly, then eases back to 0: the property returns to where it was. */
+    private val bump = android.animation.TimeInterpolator { t ->
+        val peak = 0.36f
+        if (t < peak) { val x = t / peak; 1f - (1f - x) * (1f - x) }
+        else { val x = (t - peak) / (1f - peak); 1f - x * x * (3f - 2f * x) }
+    }
+
+    /**
+     * ColorOS nudges the status bar with the pill: when it overshoots wider, both sides lean out
+     * by ~1 dp and settle back; when it breathes in, they lean in (measured in the owner's
+     * owner-island-switching.mp4: ±2 px at 720 px, ≈350 ms). [px] > 0 = outwards. Runs on the
+     * RenderThread on each side's inner groups (not the containers, which carry the room slide).
+     */
+    fun nudge(px: Float, ms: Long) {
+        if (!translateMode || hideStart || hideBattery || kotlin.math.abs(px) < 0.5f) return
+        views.forEach { ref ->
+            val sb = ref.get() ?: return@forEach
+            runCatching {
+                val (start, end) = sides(sb) ?: return@runCatching
+                items(start).filter { !pushed.containsKey(it) }.forEach { v ->
+                    RtAnim.animate(v, RtAnim.TRANSLATION_X, -px, ms, bump, from = 0f)
+                }
+                items(end).filter { !pushed.containsKey(it) }.forEach { v ->
+                    RtAnim.animate(v, RtAnim.TRANSLATION_X, px, ms, bump, from = 0f)
+                }
+            }
+        }
     }
 
     /**

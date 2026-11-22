@@ -113,6 +113,8 @@ data class LiveActivity(
     val pkg: String? = null,
     /** Flashlight strength control: current level, max level, setter. */
     val strength: Triple<Int, Int, (Int) -> Unit>? = null,
+    /** When it last became active (uptime ms), to order otherwise equal activities (newest first). */
+    val activeAt: Long = 0L,
 )
 
 /** A brief pop-up that shows, then shrinks back. */

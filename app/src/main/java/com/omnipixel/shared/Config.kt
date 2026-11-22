@@ -114,6 +114,8 @@ data class Config(
     val hideForegroundApp: Boolean = true,
     /** Hide the island while an app is full screen (status bar hidden), like Hyper Island. */
     val hideInFullscreen: Boolean = true,
+    /** Show media playing on other devices (Cast sessions from Google Play services). */
+    val showRemoteMedia: Boolean = false,
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
     // Calibration around the punch-hole (dp).
@@ -146,6 +148,7 @@ data class Config(
         put("hideForegroundApp", hideForegroundApp)
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
+        put("showRemoteMedia", showRemoteMedia)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -188,6 +191,7 @@ data class Config(
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
+                    showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

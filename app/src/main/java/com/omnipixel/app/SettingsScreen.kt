@@ -153,6 +153,8 @@ fun SettingsScreen(
                         cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
                     SwitchRow("Hide in full-screen apps", "Hide the island while an app hides the status bar (videos, games). Pop-ups still show",
                         cfg.hideInFullscreen) { update(cfg.copy(hideInFullscreen = it)) }
+                    SwitchRow("Show media playing on other devices", "E.g. a Nest speaker someone else is casting to (shown by Google Play services). Your own casting from an app still shows",
+                        cfg.showRemoteMedia) { update(cfg.copy(showRemoteMedia = it)) }
                     SwitchRow("Hide an app's activity while it's open", "E.g. no music pill inside the music app, no call pill in the phone app",
                         cfg.hideForegroundApp) { update(cfg.copy(hideForegroundApp = it)) }
                     SwitchRow("Swipe home into the island", "Apps with an activity shrink into the camera when you swipe home (Pixel Launcher must be ticked in this module's LSPosed scope)",

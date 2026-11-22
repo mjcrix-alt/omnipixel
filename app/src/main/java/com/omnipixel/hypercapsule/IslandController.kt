@@ -172,6 +172,9 @@ class IslandController(val ctx: Context) {
                 { if (it.id == pinnedId) 0 else 1 },
                 { if (it.incoming) 0 else 1 },
                 { prio.indexOf(it.kind).let { i -> if (i < 0) 99 else i } },
+                // Two of a kind (e.g. two media apps): the playing one, then the most recent.
+                { if (it.media?.playing == false) 1 else 0 },
+                { -it.activeAt },
             ))
     }
 
@@ -392,9 +395,19 @@ class IslandController(val ctx: Context) {
         activities[a.id] = a
         trackDismissed(a)
         trackQuiet(a, prev)
-        // OPPO: the newest activity takes the pill (the others wait behind the brackets).
-        if (config.oppo && prev == null && a.kind in config.activities && activities.size > 1 &&
+        // OPPO: the newest activity takes the pill (the others wait behind the brackets), except
+        // paused media, which never steals it.
+        if (config.oppo && prev == null && a.kind in config.activities && activities.size > 1 && a.media?.playing != false &&
             activities.values.none { it.incoming && it.id != a.id }) pinnedId = a.id
+        // Media: the one playing wins over a paused one, whichever is pinned.
+        if (a.media != null) {
+            val pinned = pinnedId?.let { activities[it] }
+            if (a.media.playing && pinned != null && pinned.id != a.id && pinned.media?.playing == false) pinnedId = a.id
+            if (!a.media.playing && pinnedId == a.id) {
+                activities.values.filter { it.id != a.id && it.media?.playing == true }.maxByOrNull { it.activeAt }
+                    ?.let { pinnedId = it.id }
+            }
+        }
         if (notificationKey != null) {
             if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey
         }

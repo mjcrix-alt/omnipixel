@@ -33,9 +33,7 @@ import com.omnipixel.shared.ActivityKind
 class MediaSource(private val c: IslandController) {
     private val msm = c.ctx.getSystemService(MediaSessionManager::class.java)
     private val callbacks = mutableMapOf<MediaController, MediaController.Callback>()
-    private var shownToken: Any? = null
     private val artCache = mutableMapOf<String, Bitmap?>()
-    private val removeAfterPause = Runnable { safe { hide() } }
     /** Sessions found through media notifications (notification key -> token). */
     private val fromNotifications = mutableMapOf<String, MediaSession.Token>()
     private var listenerError: String? = null
@@ -110,22 +108,72 @@ class MediaSource(private val c: IslandController) {
         try { refreshInner() } finally { report() }
     }
 
-    private fun refreshInner() {
-        val ctrls = callbacks.keys
-        val playing = ctrls.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-        val current = playing ?: ctrls.firstOrNull { it.sessionToken == shownToken }
-        if (current == null) { outcome = "nothing playing"; hide(); return }
-        if (current.metadata == null) { outcome = "no metadata from ${current.packageName}"; hide(); return }
+    /** Packages currently shown (activity id = "media:<pkg>") and when each last started playing. */
+    private val shownPkgs = mutableSetOf<String>()
+    private val activeAt = mutableMapOf<String, Long>()
+    private val pausedSince = mutableMapOf<String, Long>()
+    private val wasPlaying = mutableMapOf<String, Boolean>()
+    private val expire = Runnable { safe { refresh() } }
 
-        shownToken = current.sessionToken
-        val state = current.playbackState
+    private fun isPlaying(ctrl: MediaController): Boolean {
+        val st = ctrl.playbackState?.state
         // Buffering after play / next counts as playing for the UI (no ▶ flicker mid-track-change).
-        val isPlaying = state?.state == PlaybackState.STATE_PLAYING || state?.state == PlaybackState.STATE_BUFFERING ||
-            state?.state == PlaybackState.STATE_CONNECTING
-        c.main.removeCallbacks(removeAfterPause)
-        if (!isPlaying) c.main.postDelayed(removeAfterPause, PAUSE_GRACE_MS)
+        return st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING || st == PlaybackState.STATE_CONNECTING
+    }
 
-        val md = current.metadata!!
+    /**
+     * Remote sessions owned by Google Play services are other devices' Cast sessions (e.g. a Nest
+     * someone else is playing to); they're left out unless the user wants them. An app casting
+     * from this phone keeps its own (local-app) session and still shows.
+     */
+    private fun allowed(ctrl: MediaController): Boolean {
+        if (c.config.showRemoteMedia) return true
+        val remote = runCatching { ctrl.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE }.getOrDefault(false)
+        return !(remote && ctrl.packageName in REMOTE_OWNERS)
+    }
+
+    /**
+     * One island activity per app with media. Playing ones show; a paused one stays for a while
+     * (the island hides it after 5 s and removes it after [PAUSE_GRACE_MS]) but a session that is
+     * paused when we first see it never shows, so it can't steal the pill.
+     */
+    private fun refreshInner() {
+        val now = SystemClock.uptimeMillis()
+        val byPkg = callbacks.keys.filter { it.metadata != null && allowed(it) }
+            .groupBy { it.packageName }
+            .mapValues { (_, l) -> l.firstOrNull(::isPlaying) ?: l.first() }
+        val keep = mutableSetOf<String>()
+        var nextExpiry = Long.MAX_VALUE
+        for ((pkg, ctrl) in byPkg) {
+            val playing = isPlaying(ctrl)
+            if (playing) {
+                pausedSince.remove(pkg)
+                if (wasPlaying[pkg] != true) activeAt[pkg] = now
+            } else {
+                if (pkg !in shownPkgs) continue // paused and not showing: doesn't come up
+                val since = pausedSince.getOrPut(pkg) { now }
+                if (now - since >= PAUSE_GRACE_MS) continue
+                nextExpiry = minOf(nextExpiry, since + PAUSE_GRACE_MS)
+            }
+            wasPlaying[pkg] = playing
+            show(pkg, ctrl, playing)
+            keep += pkg
+        }
+        (shownPkgs - keep).forEach { pkg ->
+            c.remove(idFor(pkg))
+            pausedSince.remove(pkg); wasPlaying.remove(pkg)
+        }
+        shownPkgs.clear(); shownPkgs += keep
+        c.main.removeCallbacks(expire)
+        if (nextExpiry != Long.MAX_VALUE) c.main.postAtTime(expire, nextExpiry + 50)
+        outcome = if (keep.isEmpty()) "nothing playing" else "shown: ${keep.joinToString()}"
+    }
+
+    private fun idFor(pkg: String) = "$ID:$pkg"
+
+    private fun show(pkg: String, current: MediaController, isPlaying: Boolean) {
+        val state = current.playbackState
+        val md = current.metadata ?: return
         val title = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
         val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
         val artKey = current.packageName + title
@@ -141,13 +189,14 @@ class MediaSource(private val c: IslandController) {
 
         c.upsert(
             LiveActivity(
-                id = ID,
+                id = idFor(pkg),
                 kind = ActivityKind.MEDIA,
                 leading = art?.let { Glyph.Picture(it, circle = false) } ?: Glyph.Vector(Icons.Rounded.MusicNote),
                 trailing = Trailing.Equalizer(isPlaying),
                 title = title,
                 subtitle = artist,
                 pkg = current.packageName,
+                activeAt = activeAt[pkg] ?: 0L,
                 open = {
                     current.sessionActivity?.sendFromIsland() ?: run {
                         c.ctx.packageManager.getLaunchIntentForPackage(current.packageName)
@@ -172,13 +221,12 @@ class MediaSource(private val c: IslandController) {
                 ),
             )
         )
-        outcome = "shown: ${current.packageName}"
     }
 
     private fun hide() {
-        c.main.removeCallbacks(removeAfterPause)
-        shownToken = null
-        c.remove(ID)
+        c.main.removeCallbacks(expire)
+        shownPkgs.forEach { c.remove(idFor(it)) }
+        shownPkgs.clear()
     }
 
     // ---------------------------------------------------------------- colours, icons, output
@@ -258,6 +306,8 @@ class MediaSource(private val c: IslandController) {
 
     companion object {
         const val ID = "media"
+        /** Owners of remote (Cast) sessions that belong to other devices, not an app on this phone. */
+        private val REMOTE_OWNERS = setOf("com.google.android.gms")
         private const val PAUSE_GRACE_MS = 60_000L
     }
 }
