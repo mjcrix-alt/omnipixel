@@ -1,0 +1,69 @@
+package com.omnipixel.hypercapsule
+
+import android.graphics.drawable.Drawable
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import java.lang.reflect.Method
+import java.util.WeakHashMap
+import kotlin.math.roundToInt
+
+/**
+ * A soft blur of whatever is behind each expanded card (wallpaper, icons, the app), like the
+ * ColorOS media card: one SystemUI BackgroundBlurDrawable per card (a window blur region with the
+ * card's own rect and corner radius, the same mechanism the shade uses). The region follows the
+ * card because the drawable is drawn in the card's place every frame the card moves.
+ *
+ * Hidden API, looked up by reflection (SystemUI may use it); any failure disables it and the cards
+ * fall back to an opaque wash. Off whenever the system has cross-window blur off (setting, battery
+ * saver, low-end), which [onEnabled] reports live.
+ */
+internal class CardBlur(private val view: View, private val onEnabled: (Boolean) -> Unit) {
+    private val drawables = WeakHashMap<Any, Drawable>()
+    private var broken = false
+    private var setRadius: Method? = null
+    private var setCorner: Method? = null
+    private val wm = view.context.getSystemService(WindowManager::class.java)
+    private val listener = java.util.function.Consumer<Boolean> { onEnabled(it) }
+
+    init {
+        runCatching {
+            onEnabled(wm.isCrossWindowBlurEnabled)
+            wm.addCrossWindowBlurEnabledListener(view.context.mainExecutor, listener)
+        }.onFailure { onEnabled(false) }
+    }
+
+    fun release() {
+        runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+        drawables.clear()
+    }
+
+    private fun drawable(key: Any): Drawable? {
+        if (broken) return null
+        drawables[key]?.let { return it }
+        return runCatching {
+            val root = View::class.java.getMethod("getViewRootImpl").invoke(view) ?: return null
+            val d = root.javaClass.getMethod("createBackgroundBlurDrawable").invoke(root) as Drawable
+            if (setRadius == null) {
+                setRadius = d.javaClass.getMethod("setBlurRadius", Int::class.javaPrimitiveType)
+                setCorner = d.javaClass.getMethod("setCornerRadius", Float::class.javaPrimitiveType)
+            }
+            drawables[key] = d
+            d
+        }.onFailure { broken = true; onEnabled(false); android.util.Log.w("OmniPixel", "card blur: $it") }.getOrNull()
+    }
+
+    fun draw(scope: DrawScope, key: Any, l: Float, t: Float, r: Float, b: Float, corner: Float, radius: Int, alpha: Float) {
+        if (radius <= 0 || alpha <= 0.01f) return
+        val d = drawable(key) ?: return
+        runCatching {
+            setRadius?.invoke(d, radius)
+            setCorner?.invoke(d, corner)
+            d.alpha = (alpha.coerceIn(0f, 1f) * 255).roundToInt()
+            d.setBounds(l.roundToInt(), t.roundToInt(), r.roundToInt(), b.roundToInt())
+            scope.drawIntoCanvas { d.draw(it.nativeCanvas) }
+        }.onFailure { broken = true; onEnabled(false); android.util.Log.w("OmniPixel", "card blur draw: $it") }
+    }
+}

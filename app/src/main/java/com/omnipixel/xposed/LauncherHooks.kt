@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.RectF
 import android.view.Surface
+import android.view.SurfaceControl
+import kotlin.math.ln
 import android.view.WindowManager
 import com.omnipixel.shared.IslandGeometry
 import com.omnipixel.shared.Ipc
@@ -89,6 +91,8 @@ object LauncherHooks {
                         try {
                             if (building) p.result?.let {
                                 redirected += it
+                                (p.args[4])?.let { t -> runCatching { XposedHelpers.getObjectField(t, "leash") as? SurfaceControl }.getOrNull() }
+                                    ?.let { leash -> factoryLeash[it] = leash }
                                 buildingPkg?.let { pkg -> pendingEmerge[it] = pkg; factoryPkg[it] = pkg }
                                 log("factory ${it.javaClass.name}")
                             }
@@ -112,7 +116,15 @@ object LauncherHooks {
                     val pill = pillRect(pkg) ?: return@before
                     val ratio = maxOf(cur.width() / pill.width(), cur.height() / pill.height())
                     lastRatio[factoryObj] = ratio
-                    if (ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur) }
+                    // The app turns into island black as it flies (a miniature of its UI shrinking
+                    // into the camera looks silly): flight fraction by geometry, black from 30 % to
+                    // 75 %, pure black capsule from there; the island takes over only then.
+                    val r0 = startRatio.getOrPut(factoryObj) { ratio.coerceAtLeast(1.5f) }
+                    val f = (1f - ln(ratio.coerceAtLeast(1f)) / ln(r0)).coerceIn(0f, 1f)
+                    val b = ((f - BLACK_FROM) / (BLACK_TO - BLACK_FROM)).coerceIn(0f, 1f)
+                    val black = b * b * (3f - 2f * b)
+                    blackLayer(factoryObj, black)
+                    if (black >= 0.99f && ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur) }
                 })
 
             // Island-bound flights get their own springs (see islandSprings).
@@ -203,6 +215,44 @@ object LauncherHooks {
     /** …and the window is fully opaque until it's within this factor. */
     private const val FADE_RATIO = 1.2f
     private val lastRatio = WeakHashMap<Any, Float>()
+    private val startRatio = WeakHashMap<Any, Float>()
+    private val factoryLeash = WeakHashMap<Any, SurfaceControl>()
+    private val blackLayers = WeakHashMap<Any, SurfaceControl>()
+    private const val BLACK_FROM = 0.3f
+    private const val BLACK_TO = 0.75f
+
+    /**
+     * A black layer over the flying window (a child of its leash, so it shares its crop, corner
+     * radius and position). Public SurfaceControl API only: a buffer layer filled black once.
+     * Removed shortly after the flight; any failure just leaves the plain window.
+     */
+    private fun blackLayer(anim: Any, alpha: Float) {
+        runCatching {
+            var sc = blackLayers[anim]
+            if (sc == null) {
+                if (alpha <= 0f) return
+                val leash = factoryLeash[anim]?.takeIf { it.isValid } ?: return
+                val dm = app?.resources?.displayMetrics
+                val w = maxOf(dm?.widthPixels ?: 1080, dm?.heightPixels ?: 2400)
+                sc = SurfaceControl.Builder().setName("OmniPixel island black").setParent(leash)
+                    .setBufferSize(16, 16).setFormat(android.graphics.PixelFormat.OPAQUE).build()
+                val surface = Surface(sc)
+                try {
+                    val c = surface.lockHardwareCanvas()
+                    c.drawColor(android.graphics.Color.BLACK)
+                    surface.unlockCanvasAndPost(c)
+                } finally { surface.release() }
+                SurfaceControl.Transaction().setLayer(sc, Int.MAX_VALUE).setScale(sc, w / 16f, w / 16f).setAlpha(sc, alpha).setVisibility(sc, true).apply()
+                blackLayers[anim] = sc
+                val layer = sc
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    runCatching { blackLayers.remove(anim); SurfaceControl.Transaction().remove(layer).apply() }
+                }, 2500)
+                return
+            }
+            if (sc.isValid) SurfaceControl.Transaction().setAlpha(sc, alpha).apply()
+        }.onFailure { log("black: $it"); factoryLeash.remove(anim) }
+    }
     private val factoryPkg = WeakHashMap<Any, String>()
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the

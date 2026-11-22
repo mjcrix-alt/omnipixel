@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -258,8 +259,9 @@ fun Modifier.reveal(index: Int): Modifier {
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, oppo: Boolean = false) {
     Column(
-        Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        if (oppo) Modifier.width(width).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp)
+        else Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(if (oppo) 8.dp else 14.dp),
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
             if (oppo) OppoMediaCard(a, a.media, c) else MediaCard(a, a.media, c)
@@ -559,11 +561,13 @@ private fun MediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
 // ------------------------------------------------------------------ OPPO activity card
 
 /**
- * OPPO-style card for everything but media (island.md §8 stopwatch card): an animated glyph on the
- * left (a ticking seconds ring for timers, pulse rings for calls and recording, a breathing glow
- * for the torch, a live progress ring), the value big (rolling digits) with a muted label under
- * it, and round buttons on the right (primary in the accent colour, the other grey). Progress /
- * torch strength go underneath. Elements reveal in order; idle motion only runs while visible.
+ * OPPO-style card for everything but media, in the ColorOS media card's layout: a rounded tile
+ * top-left (where the art would be) with the activity's animated glyph (ticking seconds ring for
+ * timers, pulse rings for calls and recording, a breathing glow for the torch, a live progress
+ * ring), the value / title in white with the label at 55 % beside it and the app icon top-right, a
+ * thin bar for progress (timer countdown, charging, downloads) or the torch slider, then the
+ * actions as plain white glyphs placed like the media controls. Its identity colour is the card's
+ * wash (drawn by OppoIsland). Elements reveal in order; idle motion only runs while visible.
  */
 @Composable
 fun OppoActivityCard(a: LiveActivity, c: IslandController) {
@@ -576,31 +580,73 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
         else -> Tone.Primary.color()
     }
     val accent = LocalCardAccent.current ?: fallback
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.reveal(0)) { AliveGlyph(a, accent, visible) }
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f).reveal(1)) {
-            val big = Expressive.text(34.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White, tabular = true)
-            when (val t = a.trailing) {
-                is Trailing.Chrono -> RollingText(chronoText(t.base, t.countDown), big)
-                is Trailing.Level -> RollingText("${t.percent}%", big)
-                is Trailing.Text -> if (t.text.length <= 8) RollingText(t.text, big)
-                    else BasicText(a.title, style = Expressive.text(20.sp, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                else -> BasicText(a.title, style = Expressive.text(20.sp, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val icon = remember(a.pkg) { a.pkg?.let { runCatching { c.appIcon(it) }.getOrNull() } }
+    val t = a.trailing
+    val value = when (t) {
+        is Trailing.Chrono -> chronoText(t.base, t.countDown)
+        is Trailing.Level -> "${t.percent}%"
+        is Trailing.Text -> t.text.takeIf { it.length <= 8 }
+        else -> null
+    }
+    val level = (t as? Trailing.Level)?.percent?.let { it / 100f }
+    val bar = a.progress ?: level
+    Row(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.reveal(0).size(ART).clip(RoundedCornerShape(ART * 0.11f)).background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) { AliveGlyph(a, accent, visible) }
+        Spacer(Modifier.width(ART_GAP))
+        Column(Modifier.weight(1f).heightIn(min = ART + 12.dp)) {
+            if (value != null) TitleBlock(value, a.title, icon, visible, Modifier.reveal(1), big = true, rolling = true)
+            else TitleBlock(a.title, a.subtitle, icon, visible, Modifier.reveal(1))
+            Spacer(Modifier.weight(1f))
+            when {
+                a.strength != null -> Box(Modifier.reveal(2)) { StrengthRow(a.strength, c) }
+                bar != null -> Box(Modifier.reveal(2).padding(top = 8.dp, bottom = 6.dp)) { ThinBar(bar) }
+                value != null && !a.subtitle.isNullOrBlank() ->
+                    BasicText(a.subtitle, style = Expressive.text(13.sp, FontWeightNormal, Secondary), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.reveal(2).padding(bottom = 4.dp))
             }
-            val label = if (a.trailing is Trailing.Chrono || a.trailing is Trailing.Level ||
-                (a.trailing is Trailing.Text && (a.trailing as Trailing.Text).text.length <= 8)) a.title else a.subtitle
-            label?.takeIf { it.isNotBlank() }?.let {
-                BasicText(it, style = Expressive.text(14.sp, FontWeightNormal, Color.White.copy(alpha = 0.66f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        val acts = a.actions.take(2)
-        if (acts.isNotEmpty()) Row(Modifier.reveal(2), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            acts.forEachIndexed { i, act -> RoundAction(act, if (i == 0) accent else Color.White.copy(alpha = 0.16f), i == 0) { c.runAction(act) } }
         }
     }
-    a.progress?.let { Box(Modifier.reveal(3)) { LinearBar(it) } }
-    a.strength?.let { Box(Modifier.reveal(3)) { StrengthRow(it, c) } }
+    val acts = a.actions.take(3)
+    if (acts.isNotEmpty()) GlyphRow(Modifier.reveal(3)) {
+        acts.forEach { act ->
+            val ic = act.icon ?: actionIcon(act.label)
+            if (ic != null) GlyphButton(ic, 32.dp) { c.runAction(act) }
+            else TextGlyph(act.label) { c.runAction(act) }
+        }
+    }
+}
+
+/** An action without an icon: its label in plain white, like a glyph. */
+@Composable
+private fun TextGlyph(label: String, onClick: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    Box(
+        Modifier.height(48.dp).widthIn(min = 48.dp).clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() }
+            .graphicsLayer { alpha = if (pressed) 0.6f else 1f },
+        contentAlignment = Alignment.Center,
+    ) { BasicText(label.take(12), style = Expressive.text(15.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White), maxLines = 1) }
+}
+
+/** ColorOS thin bar: fully rounded, white on white 20 %; indeterminate slides a segment. */
+@Composable
+internal fun ThinBar(fraction: Float) {
+    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), Expressive.spatialSlow(), label = "bar")
+    val indeterminate = fraction < 0f
+    val shimmer = if (indeterminate) {
+        rememberInfiniteTransition(label = "ind").animateFloat(-0.3f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "s").value
+    } else 0f
+    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+        val r = CornerRadius(size.height / 2, size.height / 2)
+        drawRoundRect(Color.White.copy(alpha = 0.2f), cornerRadius = r)
+        if (indeterminate) drawRoundRect(Color.White, topLeft = Offset(size.width * shimmer.coerceAtLeast(0f), 0f),
+            size = Size(size.width * 0.3f, size.height), cornerRadius = r)
+        else if (animated > 0f) drawRoundRect(Color.White, size = Size(maxOf(size.width * animated, size.height), size.height), cornerRadius = r)
+    }
 }
 
 /** Icon for a notification action without one, from its label. */

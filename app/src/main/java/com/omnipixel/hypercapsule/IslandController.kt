@@ -651,7 +651,7 @@ class IslandController(val ctx: Context) {
         appIcon(pkg)?.let { runCatching { com.omnipixel.hypercapsule.sources.extractPalette(it) }.getOrNull() }
     }
 
-    private fun appIcon(pkg: String): android.graphics.Bitmap? = appIcons.getOrPut(pkg) {
+    fun appIcon(pkg: String): android.graphics.Bitmap? = appIcons.getOrPut(pkg) {
         runCatching {
             val d = ctx.packageManager.getApplicationIcon(pkg)
             val b = android.graphics.Bitmap.createBitmap(144, 144, android.graphics.Bitmap.Config.ARGB_8888)
@@ -693,6 +693,16 @@ class IslandController(val ctx: Context) {
     /** Any touch inside the expanded card keeps it open a little longer. */
     fun onInteraction() {
         if (expanded && !config.oppo) scheduleAutoCollapse()
+    }
+
+    /** The system's media output switcher (speakers, headphones, Cast) for this media's app. */
+    fun runOutputSwitcher(a: LiveActivity) {
+        val pkg = a.pkg ?: return
+        runCatching {
+            ctx.sendBroadcast(android.content.Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                .setPackage(ctx.packageName).putExtra("package_name", pkg))
+            collapse(feedback = false)
+        }.onFailure { log("output switcher: $it") }
     }
 
     fun runAction(action: IslandAction) {

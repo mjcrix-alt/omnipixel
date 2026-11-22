@@ -37,7 +37,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SpeakerGroup
-import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.SettingsInputAntenna
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,82 +75,108 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sin
+import kotlin.math.max
 
 /*
- * The OPPO-style island's expanded media card: big rounded art (3D flip on track change), title
- * with a marquee, artist, app icon and output chip; a thick wavy seek bar (the wave flattens on
- * pause; the thumb grows while dragging); prev / play-pause morph / next plus the session's custom
- * actions. The card colour comes from the art (see OppoIsland's card drawing). Elements reveal in
- * order through Modifier.reveal(). Nothing here decodes bitmaps or extracts colours per frame.
+ * The OPPO-style island's expanded media card, laid out like the ColorOS 16 card (see
+ * reference/coloros/notes/media-card-target.md): rounded art top-left (3D flip on track change),
+ * title / artist beside it with the app icon top-right, a thin white progress bar with elapsed and
+ * total times, then plain white previous / play-pause / next glyphs and the output glyph at the far
+ * right. Calm and flat: no chips, no discs. The card's wash and blur are drawn by OppoIsland.
+ * Elements reveal in order through Modifier.reveal(); nothing here decodes bitmaps per frame.
  */
 
 /** How far the card is being dragged (px, ≤ 0): the art lags behind it a little (parallax). */
 val LocalCardDrag = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
 
 private val White = Color.White
-private val Muted = Color.White.copy(alpha = 0.68f)
+/** ColorOS secondary text: white at 55 %. */
+internal val Secondary = Color.White.copy(alpha = 0.55f)
+
+/** ColorOS card metrics (1080 px screen): art 216 px, gap 24 px, glyphs ≈ 56 px. */
+internal val ART = 82.dp
+internal val ART_GAP = 10.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
     val scheme = LocalScheme.current
-    // Composed ahead of time but invisible: keep every clock (marquee, seek wave) idle until shown.
+    // Composed ahead of time but invisible: keep every clock (marquee, progress) idle until shown.
     val reveal = LocalReveal.current
     val visible by remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
     val accent by animateColorAsState(m.palette?.let { Color(it.accent) } ?: scheme.primary, tween(420), label = "accent")
-    val onAccent by animateColorAsState(m.palette?.let { Color(it.onAccent) } ?: scheme.onPrimary, tween(420), label = "onAccent")
 
-    // Header: art, title / artist, app icon.
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.reveal(0)) { FlipArt((a.leading as? Glyph.Picture)?.bitmap, a.title, 88.dp, accent) }
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f).reveal(1)) {
-            CrossText(a.title, Expressive.text(19.sp, FontWeight.SemiBold, White),
-                if (visible) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, velocity = 40.dp) else Modifier)
-            Spacer(Modifier.height(2.dp))
-            CrossText(a.subtitle ?: "", Expressive.text(15.sp, FontWeight.Normal, Muted), Modifier)
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutputChip(m.output, accent)
-                // A small live waveform: the card keeps moving with the music.
-                if (visible) {
-                    Spacer(Modifier.width(10.dp))
-                    val d = androidx.compose.ui.platform.LocalDensity.current
-                    Waveform(m.playing, with(d) { 26.dp.toPx() })
-                }
-            }
-        }
-        Spacer(Modifier.width(10.dp))
-        m.appIcon?.let { icon ->
-            val img = remember(icon) { icon.asImageBitmap() }
-            Image(img, null, modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).reveal(1).align(Alignment.Top))
+    Row(Modifier.fillMaxWidth()) {
+        Box(Modifier.reveal(0)) { FlipArt((a.leading as? Glyph.Picture)?.bitmap, a.title, ART, accent) }
+        Spacer(Modifier.width(ART_GAP))
+        Column(Modifier.weight(1f).height(ART + 12.dp)) {
+            TitleBlock(a.title, a.subtitle, m.appIcon, visible, Modifier.reveal(1))
+            Spacer(Modifier.weight(1f))
+            // Always there (a track change can briefly report no duration; the card mustn't jump).
+            Box(Modifier.reveal(2)) { FlatSeek(m, c, visible) }
         }
     }
-
-    // Seek bar with times.
-    // Always there (a track change can briefly report no duration; the card mustn't jump).
-    Box(Modifier.reveal(2)) { WaveSeek(m, accent, c, visible) }
-
-    // Controls: custom action, previous, play/pause, next, custom action.
-    Row(
-        Modifier.fillMaxWidth().reveal(3),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val custom = m.custom
-        CustomSlot(custom.getOrNull(0), c)
-        PressIcon(Icons.Rounded.SkipPrevious, 54.dp, enabled = m.previous != null) { c.onInteraction(); m.previous?.invoke() }
-        PlayPause(m.playing, accent, onAccent) { c.onInteraction(); m.playPause() }
-        PressIcon(Icons.Rounded.SkipNext, 54.dp, enabled = m.next != null) { c.onInteraction(); m.next?.invoke() }
-        CustomSlot(custom.getOrNull(1), c)
+    GlyphRow(Modifier.reveal(3), trailing = {
+        GlyphButton(outputIcon(m.output), 30.dp) { c.onInteraction(); c.runOutputSwitcher(a) }
+    }) {
+        GlyphButton(Icons.Rounded.SkipPrevious, 38.dp, enabled = m.previous != null) { c.onInteraction(); m.previous?.invoke() }
+        PlayPause(m.playing) { c.onInteraction(); m.playPause() }
+        GlyphButton(Icons.Rounded.SkipNext, 38.dp, enabled = m.next != null) { c.onInteraction(); m.next?.invoke() }
     }
 }
 
+/** Title (white, semibold) and secondary line (white 55 %), app icon top-right. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CustomSlot(action: IslandAction?, c: IslandController) {
-    if (action?.icon == null) { Spacer(Modifier.size(46.dp)); return }
-    PressIcon(action.icon, 46.dp, tint = Muted) { c.runAction(action) }
+internal fun TitleBlock(title: String, subtitle: String?, icon: Bitmap?, visible: Boolean, modifier: Modifier = Modifier,
+                        big: Boolean = false, rolling: Boolean = false) {
+    Row(modifier.fillMaxWidth().padding(top = 2.dp)) {
+        Column(Modifier.weight(1f)) {
+            val style = Expressive.text(if (big) 26.sp else 17.5.sp, FontWeight.SemiBold, White, tabular = big)
+            if (rolling) RollingText(title, style)
+            else CrossText(title, style,
+                if (visible) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, velocity = 40.dp) else Modifier)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                CrossText(subtitle, Expressive.text(15.sp, FontWeight.Normal, Secondary), Modifier)
+            }
+        }
+        if (icon != null) {
+            Spacer(Modifier.width(10.dp))
+            val img = remember(icon) { icon.asImageBitmap() }
+            Image(img, null, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
+        }
+    }
+}
+
+/**
+ * The controls row, placed like ColorOS's: the glyphs start under the text column, evenly spaced
+ * across it, with one more (output) at the far right.
+ */
+@Composable
+internal fun GlyphRow(modifier: Modifier, trailing: (@Composable () -> Unit)? = null, glyphs: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(
+        content = { glyphs(); trailing?.invoke() },
+        modifier = modifier.fillMaxWidth().height(48.dp),
+    ) { ms, cons ->
+        val n = ms.size - (if (trailing != null) 1 else 0)
+        val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints()) }
+        val w = cons.maxWidth
+        val start = (ART + ART_GAP).roundToPx() + 4.dp.roundToPx()
+        val step = ((w - start) * 0.3f).toInt()
+        layout(w, 48.dp.roundToPx()) {
+            ps.forEachIndexed { i, p ->
+                val cx = if (i < n) start + step * i else w - p.width / 2
+                p.place(cx - p.width / 2, (48.dp.roundToPx() - p.height) / 2)
+            }
+        }
+    }
+}
+
+private fun outputIcon(output: String?): ImageVector = when {
+    output == null -> Icons.Rounded.SettingsInputAntenna
+    output == "Cast" -> Icons.Rounded.SpeakerGroup
+    else -> Icons.Rounded.Headphones
 }
 
 /**
@@ -178,24 +204,6 @@ private fun CrossText(text: String, style: androidx.compose.ui.text.TextStyle, m
             if (old == null) return@graphicsLayer
             alpha = p.value; translationY = (1f - p.value) * 6.dp.toPx()
         })
-    }
-}
-
-/** "Speaker" / headset chip. */
-@Composable
-private fun OutputChip(output: String?, accent: Color) {
-    val icon = when {
-        output == null -> Icons.Rounded.Smartphone
-        output == "Cast" -> Icons.Rounded.SpeakerGroup
-        else -> Icons.Rounded.Headphones
-    }
-    Row(
-        Modifier.clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.22f)).padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(6.dp))
-        BasicText(output ?: "This phone", style = Expressive.text(12.sp, FontWeight.Medium, White), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -233,7 +241,7 @@ private fun FlipArt(bmp: Bitmap?, title: String, size: Dp, accent: Color) {
             cameraDistance = 10f * density
             // Parallax: the art trails the card when it's pulled.
             translationY = -drag() * 0.3f
-        }.clip(RoundedCornerShape(size * 0.24f)).background(accent.copy(alpha = 0.22f)),
+        }.clip(RoundedCornerShape(size * 0.11f)).background(accent.copy(alpha = 0.22f)),
         contentAlignment = Alignment.Center,
     ) {
         val cur = shown
@@ -244,14 +252,14 @@ private fun FlipArt(bmp: Bitmap?, title: String, size: Dp, accent: Color) {
     }
 }
 
-/** Icon button that shrinks with a soft disc behind it while pressed. */
+/** Plain white glyph (no disc), shrinking and dimming a little while pressed. */
 @Composable
-private fun PressIcon(icon: ImageVector, size: Dp, enabled: Boolean = true, tint: Color = White, onClick: () -> Unit) {
+internal fun GlyphButton(icon: ImageVector, size: Dp, enabled: Boolean = true, tint: Color = White, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
     var pressed by remember { mutableStateOf(false) }
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else spring(dampingRatio = 0.5f, stiffness = 600f), label = "press")
     Box(
-        Modifier.size(size).pointerInput(enabled) {
+        Modifier.size(48.dp).pointerInput(enabled) {
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -270,23 +278,20 @@ private fun PressIcon(icon: ImageVector, size: Dp, enabled: Boolean = true, tint
         },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(size)) { drawCircle(Color.Black.copy(alpha = 0.18f * p), radius = this.size.minDimension / 2 * (0.7f + 0.3f * p)) }
         Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(if (enabled) tint else tint.copy(alpha = 0.35f)),
-            modifier = Modifier.size(size * 0.56f).graphicsLayer { val s = 1f - 0.15f * p; scaleX = s; scaleY = s; alpha = 1f - 0.35f * p })
+            modifier = Modifier.size(size).graphicsLayer { val s = 1f - 0.15f * p; scaleX = s; scaleY = s; alpha = 1f - 0.4f * p })
     }
 }
 
-/** Big accent play/pause: squircle while playing, circle while paused, glyphs cross-fade with a turn. */
+/** Plain white play / pause: the glyphs cross-fade with a quarter turn. */
 @Composable
-private fun PlayPause(playing: Boolean, accent: Color, onAccent: Color, onClick: () -> Unit) {
+private fun PlayPause(playing: Boolean, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
     var pressed by remember { mutableStateOf(false) }
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else spring(dampingRatio = 0.5f, stiffness = 600f), label = "pp")
     val morph by animateFloatAsState(if (playing) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 500f), label = "morph")
-    val size = 68.dp
     Box(
-        Modifier.size(size).graphicsLayer { val s = 1f - 0.08f * p; scaleX = s; scaleY = s }
-            .clip(RoundedCornerShape(lerpDp(size / 2, size * 0.3f, morph))).background(accent)
+        Modifier.size(48.dp).graphicsLayer { val s = 1f - 0.12f * p; scaleX = s; scaleY = s; alpha = 1f - 0.4f * p }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(); down.consume(); pressed = true
@@ -302,29 +307,25 @@ private fun PlayPause(playing: Boolean, accent: Color, onAccent: Color, onClick:
             },
         contentAlignment = Alignment.Center,
     ) {
-        Image(rememberVectorPainter(Icons.Rounded.Pause), null, colorFilter = ColorFilter.tint(onAccent), modifier = Modifier.size(34.dp).graphicsLayer {
+        Image(rememberVectorPainter(Icons.Rounded.Pause), null, colorFilter = ColorFilter.tint(White), modifier = Modifier.size(40.dp).graphicsLayer {
             alpha = morph; rotationZ = (1f - morph) * -90f; val s = 0.6f + 0.4f * morph; scaleX = s; scaleY = s
         })
-        Image(rememberVectorPainter(Icons.Rounded.PlayArrow), null, colorFilter = ColorFilter.tint(onAccent), modifier = Modifier.size(36.dp).graphicsLayer {
+        Image(rememberVectorPainter(Icons.Rounded.PlayArrow), null, colorFilter = ColorFilter.tint(White), modifier = Modifier.size(42.dp).graphicsLayer {
             alpha = 1f - morph; rotationZ = morph * 90f; val s = 1f - 0.4f * morph; scaleX = s; scaleY = s
         })
     }
 }
 
-private fun lerpDp(a: Dp, b: Dp, t: Float) = a + (b - a) * t
-
 /**
- * Thick rounded seek bar like the Pixel's: the played part is a wave that travels while playing
- * and flattens out on pause; a vertical thumb grows while dragging; the position follows the
- * finger and is sent on release. Elapsed / remaining under it. Drawn from one frame clock (only
- * while playing or animating), so playback doesn't recompose the card.
+ * Thin, fully rounded progress bar (white on white 20 %), elapsed under its start and total under
+ * its end. No thumb at rest; while dragging the bar thickens and a thumb grows, the position follows
+ * the finger and is sent on release. The bar reads the clock at draw time (10 Hz while playing), so
+ * playback doesn't recompose the card; the labels change once a second.
  */
 @Composable
-private fun WaveSeek(m: MediaState, accent: Color, c: IslandController, visible: Boolean) {
+private fun FlatSeek(m: MediaState, c: IslandController, visible: Boolean) {
     var dragFrac by remember { mutableStateOf<Float?>(null) }
-    var phase by remember { mutableFloatStateOf(0f) }
     var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val amp = remember { Animatable(if (m.playing) 1f else 0f) }
     val thumb by animateFloatAsState(if (dragFrac != null) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 600f), label = "thumb")
     val scope = rememberCoroutineScope()
     // A track change sends the bar back to 0 smoothly instead of jumping.
@@ -336,32 +337,23 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController, visible:
             back.snapTo(1f); back.animateTo(0f, tween(300, easing = FastOutSlowInEasing))
         }
     }
-    LaunchedEffect(m.playing) { amp.animateTo(if (m.playing) 1f else 0f, tween(if (m.playing) 360 else 260)) }
-    // Phase and time tick only while playing (and while the wave is settling flat).
     LaunchedEffect(m.playing, m.updatedAtElapsed, visible) {
+        nowMs = SystemClock.elapsedRealtime()
         if (!visible) return@LaunchedEffect
-        var last = 0L
-        while (m.playing || amp.value > 0.001f) {
-            val n = withFrameNanos { it }
-            if (last != 0L) phase += (n - last) / 1e9f * (if (m.playing) 1f else amp.value)
-            last = n
-            nowMs = SystemClock.elapsedRealtime()
-            delay(9)
-        }
+        while (m.playing) { delay(100); nowMs = SystemClock.elapsedRealtime() }
     }
     fun position(): Long {
         if (m.durationMs <= 0) return 0
         val pos = if (m.playing) m.positionMs + ((nowMs - m.updatedAtElapsed) * m.speed).toLong() else m.positionMs
         return pos.coerceIn(0, m.durationMs)
     }
-    // The bar reads the clock at draw time; the labels only recompose when the second changes.
     val shownSec by remember(m) { androidx.compose.runtime.derivedStateOf {
         ((dragFrac?.let { it * m.durationMs }?.toLong() ?: position()) / 1000)
     } }
     val shownMs = shownSec * 1000
     Column {
         Canvas(
-            Modifier.fillMaxWidth().height(30.dp).pointerInput(m.seekTo != null && m.durationMs > 0) {
+            Modifier.fillMaxWidth().height(20.dp).pointerInput(m.seekTo != null && m.durationMs > 0) {
                 if (m.seekTo == null || m.durationMs <= 0) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
@@ -380,44 +372,19 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController, visible:
                 }
             },
         ) {
-            val stroke = 5.dp.toPx()
+            val h = (4.dp + 3.dp * thumb).toPx()
             val y = size.height / 2
             val frac = dragFrac ?: if (m.durationMs > 0) position() / m.durationMs.toFloat() else 0f
-            val f = (frac * (1f - back.value)).coerceIn(0f, 1f)
-            val x = size.width * f
-            // Track.
-            drawLine(Color.White.copy(alpha = 0.22f), Offset(x, y), Offset(size.width, y), strokeWidth = stroke, cap = StrokeCap.Round)
-            // Played part: a travelling wave (flat when paused or dragging).
-            val a = 3.dp.toPx() * amp.value * (1f - thumb)
-            if (a > 0.2f && x > stroke) {
-                val path = wavePath
-                path.reset()
-                val wl = 22.dp.toPx()
-                val ph = phase * 2f * PI.toFloat() * 0.9f
-                var px = 0f
-                path.moveTo(0f, y + a * sin(-ph))
-                while (px < x) {
-                    px = (px + 3f).coerceAtMost(x)
-                    path.lineTo(px, y + a * sin(px / wl * 2f * PI.toFloat() - ph))
-                }
-                drawPath(path, accent, style = Stroke(width = stroke, cap = StrokeCap.Round))
-            } else {
-                drawLine(accent, Offset(0f, y), Offset(x, y), strokeWidth = stroke, cap = StrokeCap.Round)
-            }
-            // Thumb: a vertical pill that grows while dragging.
-            val tw = (4.dp + 2.dp * thumb).toPx()
-            val th = (16.dp + 8.dp * thumb).toPx()
-            drawRoundRect(accent, Offset(x - tw / 2, y - th / 2), Size(tw, th), CornerRadius(tw / 2))
+            val x = size.width * (frac * (1f - back.value)).coerceIn(0f, 1f)
+            val cr = CornerRadius(h / 2)
+            drawRoundRect(White.copy(alpha = 0.2f), Offset(0f, y - h / 2), Size(size.width, h), cr)
+            if (x > 0.5f) drawRoundRect(White, Offset(0f, y - h / 2), Size(max(x, h), h), cr)
+            if (thumb > 0.01f) drawCircle(White, 8.dp.toPx() * thumb, Offset(x, y))
         }
         Row(Modifier.fillMaxWidth()) {
-            BasicText(formatDuration(shownMs), style = Expressive.text(12.sp, color = Muted, tabular = true))
+            BasicText(formatDuration(shownMs), style = Expressive.text(11.sp, FontWeight.Normal, color = Secondary, tabular = true))
             Spacer(Modifier.weight(1f))
-            BasicText("-" + formatDuration((m.durationMs - shownMs).coerceAtLeast(0)), style = Expressive.text(12.sp, color = Muted, tabular = true))
+            BasicText(formatDuration(m.durationMs.coerceAtLeast(0)), style = Expressive.text(11.sp, FontWeight.Normal, color = Secondary, tabular = true))
         }
     }
 }
-
-private val wavePath = Path()
-
-@Suppress("unused")
-private fun keep() = abs(0f)
