@@ -12,7 +12,9 @@ android {
         applicationId = "com.omnipixel"
         minSdk = 34
         targetSdk = 36
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        // Local builds (tools/build-local.sh) pass VERSION_CODE = the installed code so they
+        // install over the last release without a downgrade.
+        versionCode = (System.getenv("VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         // CI sets VERSION_NAME (1.0, 1.1, ...); see .github/workflows/build.yml.
         versionName = System.getenv("VERSION_NAME") ?: "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
     }
