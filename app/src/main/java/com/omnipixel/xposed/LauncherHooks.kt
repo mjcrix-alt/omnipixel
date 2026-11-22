@@ -100,9 +100,8 @@ object LauncherHooks {
             // The factory is built while the finger is still dragging; the flight itself starts on
             // release (playAtomicAnimation). Only then does the island come out of the camera, so
             // it catches the window instead of sitting there while you still hold the app.
-            XposedHelpers.findAndHookMethod(factory, "playAtomicAnimation", java.lang.Float.TYPE, after { p ->
-                if (p.thisObject in redirected) pendingEmerge.remove(p.thisObject)?.let(::emerge)
-            })
+            // (Emerging is driven by the flight's progress in getWindowAlpha: the island takes over
+            // when the window is most of the way there, so they cross-fade in the same place.)
 
             // Island-bound flights get their own springs (see islandSprings).
             XposedHelpers.findAndHookConstructor(XposedHelpers.findClass(SPRING_ANIM, cl),
@@ -128,7 +127,7 @@ object LauncherHooks {
                 // the pill the island, drawn above it, has taken over.
                 val f = ((progress - FADE_FROM) / (FADE_TO - FADE_FROM)).coerceIn(0f, 1f)
                 p.result = 1f - f * f * (3f - 2f * f)
-                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge) // (fallback)
+                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -184,13 +183,13 @@ object LauncherHooks {
     }
 
     /** The window fades between these points of the flight (solid until it's close to the pill)… */
-    private const val FADE_FROM = 0.6f
+    private const val FADE_FROM = 0.55f
     private const val FADE_TO = 0.97f
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
      * window starts moving), so the growing pill catches the window instead of appearing after.
      */
-    private const val EMERGE_AT = 0.08f
+    private const val EMERGE_AT = 0.45f
 
     /** True if this spring config flies a window into the island (its target is our pill rect). */
     fun isIslandTarget(config: Any): Boolean = runCatching {

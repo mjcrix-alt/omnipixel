@@ -177,6 +177,8 @@ private class OState {
     /** 0 = content gone (blurred), 1 = sharp. */
     val content = Animatable(0f)
     /** Press squash (1 = rest). */
+    /** Pill opacity while it takes over from an app's window flying into it (1 otherwise). */
+    val landAlpha = Animatable(1f)
     val pressX = Animatable(1f)
     val pressY = Animatable(1f)
     /** Finger following: sideways rubber band and the pull-down stretch (px). */
@@ -391,7 +393,7 @@ private fun IslandController.footprint(geo: OGeo, w: Float) {
  * Stretch from the current width to ~1.16x [w], then relax to [w]; height to the pill height.
  * Each phase re-reads the latest measured width (content can re-measure after the first frame).
  */
-private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landing: Boolean, firstMs: Int = 280) = coroutineScope {
+private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landing: Boolean, firstMs: Int = 280, overshoot: Float = OVERSHOOT) = coroutineScope {
     val key = pill?.key
     fun w() = key?.let { measured[it]?.toFloat() } ?: w0
     launch {
@@ -404,8 +406,8 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landi
     }
     launch { delay((firstMs * 0.3f).toLong()); contentIn() }
     // The status bar leans out with the overshoot and settles back with it.
-    StatusBarBridge.nudge((OVERSHOOT - 1f) * w() / 2f * NUDGE, (firstMs + 500).toLong())
-    pillW.animateTo(w() * OVERSHOOT, tween(firstMs, easing = Decelerate))
+    StatusBarBridge.nudge((overshoot - 1f) * w() / 2f * NUDGE, (firstMs + 500).toLong())
+    pillW.animateTo(w() * overshoot, tween(firstMs, easing = Decelerate))
     delay(50)
     pillW.animateTo(w(), tween(450, easing = Standard))
     if (abs(pillW.value - w()) > 1f) pillW.animateTo(w(), spring(dampingRatio = 0.9f, stiffness = 500f))
@@ -420,6 +422,18 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     c.footprint(geo, w)
     val landing = c.emergeSeq != handledEmerge
     handledEmerge = c.emergeSeq
+    if (landing) {
+        // An app's window is flying into the island at the pill's size: no dot. The black pill
+        // fades in at that size while the window fades out under it (the window becomes the
+        // pill), then lands with a squash and a small widen.
+        landAlpha.snapTo(0f)
+        pillW.snapTo(w * 0.94f); pillH.snapTo(geo.h * 0.92f)
+        launch { landAlpha.animateTo(1f, tween(LAND_FADE_MS, easing = FastOutLinearInEasing)) }
+        delay(LAND_FADE_MS - 40L)
+        grow(c, geo, w, landing = true, firstMs = 240, overshoot = 1.07f)
+        return@coroutineScope
+    }
+    landAlpha.snapTo(1f)
     val dot = geo.dot
     // Invisible until now, so starting from a small dot is not a jump.
     pillW.snapTo(geo.hole * 0.35f); pillH.snapTo(geo.hole * 0.35f)
@@ -505,7 +519,7 @@ private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
 
 /** Nothing on screen: make the state say so too. */
 private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
-    pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f)
+    pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f); landAlpha.snapTo(1f)
     dragX.snapTo(0f); dragY.snapTo(0f)
     cards.clear()
     pill = null
@@ -629,6 +643,8 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 }
 
 private const val OVERSHOOT = 1.16f
+/** Pill fading in over an app's window landing in the island. */
+private const val LAND_FADE_MS = 190
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
 private const val NUDGE = 0.12f
 private const val HIDE_DEBOUNCE_MS = 120L
@@ -755,7 +771,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
         val top = geo.cy - ph / 2
-        drawRoundRect(black, Offset(pcx - pw / 2, top), Size(pw, ph + pull * 0.5f), CornerRadius(ph / 2))
+        drawRoundRect(black, Offset(pcx - pw / 2, top), Size(pw, ph + pull * 0.5f), CornerRadius(ph / 2), alpha = st.landAlpha.value.coerceIn(0f, 1f))
         // "( )" brackets hugging the pill when more activities wait behind it: they spring out of
         // the pill's ends and track its width.
         val ba = st.brackets.value * st.content.value.coerceIn(0f, 1f)
