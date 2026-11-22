@@ -236,6 +236,14 @@ class IslandController(val ctx: Context) {
     fun onForegroundApp(pkg: String?) {
         val prev = foregroundPkg
         if (pkg == prev) return
+        // Just launched an app from the island: the task stack still reports the old top for a
+        // moment; don't let that bring the pill back mid-launch.
+        val sinceLaunch = SystemClock.uptimeMillis() - launchedAt
+        if (launchedPkg != null && pkg != launchedPkg && sinceLaunch < LAUNCH_GRACE_MS) {
+            main.removeCallbacks(recheckForeground)
+            main.postDelayed(recheckForeground, LAUNCH_GRACE_MS - sinceLaunch + 50)
+            return
+        }
         // Just swiped into the island: the task stack may still briefly report that app on top.
         // Ignore that, but look again once the grace period is over: you may really have
         // reopened the app in the meantime, and nothing else would tell us.
@@ -448,6 +456,10 @@ class IslandController(val ctx: Context) {
         // Only take over from the stock animation when the island can actually show it
         // (not on the lock screen / AOD / with the shade open).
         if (!systemAllows) return false
+        // A loose cable can report plug-ins every few seconds: one capsule is enough.
+        val now = SystemClock.uptimeMillis()
+        if (c.oppo && now - lastChargingAt < CHARGING_COOLDOWN_MS) return c.replaceChargingAnimation
+        lastChargingAt = now
         main.post {
             postEvent(if (c.oppo) SystemEventsSource.chargingCapsule(level, SystemEventsSource.isFastCharging(ctx))
                 else SystemEventsSource.charging(level))
@@ -531,6 +543,8 @@ class IslandController(val ctx: Context) {
         // while the app is open; don't wait for the task stack to say so).
         if (config.oppo && config.hideForegroundApp && a?.pkg != null) {
             leftPkg = null
+            launchedPkg = a.pkg
+            launchedAt = SystemClock.uptimeMillis()
             if (foregroundPkg != a.pkg) { foregroundPkg = a.pkg; tuckSeq++ }
         }
         if (config.oppo && from != null) runCatching {
@@ -540,6 +554,10 @@ class IslandController(val ctx: Context) {
         }.onFailure { log("launch overlay: $it") }
         open()
     }
+
+    private var launchedPkg: String? = null
+    private var launchedAt = 0L
+    private var lastChargingAt = 0L
 
     private val appIcons = mutableMapOf<String, android.graphics.Bitmap?>()
 
@@ -852,6 +870,8 @@ class IslandController(val ctx: Context) {
         private const val PENDING_EMERGE_MS = 2500L
         private const val SLIDER_TICK_MIN_MS = 18L
         private const val HEALTH_MS = 5000L
+        private const val LAUNCH_GRACE_MS = 1000L
+        private const val CHARGING_COOLDOWN_MS = 30_000L
         /** OPPO: paused media leaves the pill after this long. */
         const val QUIET_AFTER_MS = 5000L
         /** OPPO: an answered call's cards fold back after this long. */
