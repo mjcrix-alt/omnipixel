@@ -273,6 +273,14 @@ internal fun OppoSurface(c: IslandController) {
         if (st.cards.none { it.shown }) st.warmCards(c)
     }
 
+    val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
+    LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
+
+    // Touchable region: the pill at its resting size, or the stack of cards.
+    val pillKey = st.pill?.key
+    val restW = pillKey?.let { st.measured[it] } ?: 0
+    val stackBottom = st.cards.filter { it.shown }.maxOfOrNull { it.finalTop + it.finalH } ?: 0f
+    val stacked = st.cards.any { it.shown } && c.display is Display.Stack
     // Idle drift for the cards (gradient direction), ~25 fps, only while they show.
     LaunchedEffect(stacked) {
         if (!stacked) return@LaunchedEffect
@@ -285,14 +293,6 @@ internal fun OppoSurface(c: IslandController) {
         }
     }
 
-    val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
-    LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
-
-    // Touchable region: the pill at its resting size, or the stack of cards.
-    val pillKey = st.pill?.key
-    val restW = pillKey?.let { st.measured[it] } ?: 0
-    val stackBottom = st.cards.filter { it.shown }.maxOfOrNull { it.finalTop + it.finalH } ?: 0f
-    val stacked = st.cards.any { it.shown } && c.display is Display.Stack
     LaunchedEffect(stacked, restW, stackBottom, windowShown) {
         val r = when {
             !windowShown -> null

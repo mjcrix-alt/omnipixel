@@ -97,7 +97,57 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
 
         owner.resume()
         wm.addView(v, lp)
+        params = lp
+        v.viewTreeObserver.addOnDrawListener { lastDraw = android.os.SystemClock.uptimeMillis() }
         screenWidthFromWm()
+    }
+
+    // ------------------------------------------------------------ health
+
+    private var params: WindowManager.LayoutParams? = null
+    @Volatile private var lastDraw = 0L
+    private var heals = 0
+    private var lastHeal = ""
+
+    /** Whether the window's surface is usable (ViewRootImpl's Surface and SurfaceControl). */
+    private fun surfaceState(v: View): Pair<Boolean?, Boolean?> = runCatching {
+        val vri = View::class.java.getMethod("getViewRootImpl").invoke(v) ?: return@runCatching null to null
+        val surface = runCatching {
+            val f = vri.javaClass.getDeclaredField("mSurface").apply { isAccessible = true }
+            (f.get(vri) as android.view.Surface).isValid
+        }.getOrNull()
+        val sc = runCatching {
+            (vri.javaClass.getMethod("getSurfaceControl").invoke(vri) as android.view.SurfaceControl).isValid
+        }.getOrNull()
+        surface to sc
+    }.getOrDefault(null to null)
+
+    /** One line for the status report. */
+    fun health(): String {
+        val v = view ?: return "no view"
+        val (surface, sc) = surfaceState(v)
+        val since = if (lastDraw == 0L) "never" else "${android.os.SystemClock.uptimeMillis() - lastDraw} ms ago"
+        return "attached=${v.isAttachedToWindow} visibility=${v.windowVisibility} surface=$surface sc=$sc " +
+            "lastFrame=$since heals=$heals${if (lastHeal.isNotEmpty()) " ($lastHeal)" else ""}"
+    }
+
+    /**
+     * Self-heal: if the island should be drawing but its window isn't attached or its surface
+     * isn't valid, re-add the window (a fresh ViewRootImpl and surface).
+     */
+    fun checkAndHeal(reason: String) {
+        val v = view ?: return
+        val (surface, sc) = surfaceState(v)
+        val bad = !v.isAttachedToWindow || surface == false || sc == false
+        if (!bad) return
+        heals++
+        lastHeal = "$reason: attached=${v.isAttachedToWindow} surface=$surface sc=$sc"
+        controller.log("island window unhealthy, re-adding ($lastHeal)")
+        runCatching {
+            val lp = params ?: (v.layoutParams as? WindowManager.LayoutParams) ?: return
+            runCatching { wm.removeViewImmediate(v) }
+            wm.addView(v, lp)
+        }.onFailure { controller.log("re-add failed: $it") }
     }
 
     private fun onInsets(insets: WindowInsets) {
@@ -170,6 +220,15 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     fun setShown(shown: Boolean) {
         runCatching {
             val v = view ?: return
+            if (controller.config.oppo) {
+                // OPPO style: the window stays VISIBLE and simply draws nothing when empty.
+                // Toggling the root view's visibility made the ViewRootImpl relayout and swap its
+                // surface every time the island hid; once in a while its layer ended up detached
+                // (offscreen) and the island drew nowhere until SystemUI restarted.
+                if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
+                if (shown) checkAndHeal("show")
+                return
+            }
             val vis = if (shown) View.VISIBLE else View.INVISIBLE
             if (v.visibility != vis) v.visibility = vis
         }.onFailure { controller.log("setShown: $it") }

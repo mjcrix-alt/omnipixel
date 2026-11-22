@@ -141,6 +141,15 @@ class IslandController(val ctx: Context) {
         startSafely("hotspot") { hotspot.start() }
         startSafely("foreground") { foreground.start(); Hooks.status["foreground"] = "ok" }
         Hooks.status["island"] = "running"
+        main.postDelayed(healthCheck, HEALTH_MS)
+    }
+
+    /** Every few seconds while something should be on screen: is the window still drawable? */
+    private val healthCheck: Runnable = object : Runnable {
+        override fun run() {
+            runCatching { if (systemAllows && display !is Display.Hidden) windowRef.checkAndHeal("periodic") }
+            main.postDelayed(this, HEALTH_MS)
+        }
     }
 
     // ---------------------------------------------------------------- state
@@ -201,6 +210,7 @@ class IslandController(val ctx: Context) {
     /** One-line snapshot of why the island shows what it shows (for the status card). */
     fun debugState(): String = buildString {
         probe?.let { append("drawn={").append(runCatching { it() }.getOrElse { "?" }).append("}, ") }
+        append("window={").append(runCatching { windowRef.health() }.getOrElse { "?" }).append("}, ")
         append("style=").append(config.style)
         append(", display=").append(display.key)
         append(", expanded=").append(expanded)
@@ -835,6 +845,7 @@ class IslandController(val ctx: Context) {
         private const val SUSPEND_GRACE_MS = 4000L
         private const val PENDING_EMERGE_MS = 2500L
         private const val SLIDER_TICK_MIN_MS = 18L
+        private const val HEALTH_MS = 5000L
         /** OPPO: paused media leaves the pill after this long. */
         const val QUIET_AFTER_MS = 5000L
         /** OPPO: an answered call's cards fold back after this long. */
