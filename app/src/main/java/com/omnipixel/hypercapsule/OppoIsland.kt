@@ -754,12 +754,15 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
                         dstOffset = androidx.compose.ui.unit.IntOffset((cxr - side / 2).roundToInt(), (cyr - side / 2 + dy).roundToInt()),
                         dstSize = androidx.compose.ui.unit.IntSize(side.roundToInt(), side.roundToInt()),
                         alpha = a * 0.85f, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
-                    drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.28f), 1f to Color.Black.copy(alpha = 0.5f),
+                    // Colour wash from the art's palette over it (never a grey card), then a scrim.
+                    drawRect(Brush.linearGradient(listOf(cd.color, cd.color2), start = Offset(cxr - hx, cyr - hy), end = Offset(cxr + hx, cyr + hy)),
+                        Offset(r.l, r.t), Size(r.w, r.h), alpha = a * 0.5f)
+                    drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.12f), 1f to Color.Black.copy(alpha = 0.42f),
                         startY = r.t, endY = r.b), Offset(r.l, r.t), Size(r.w, r.h), alpha = a)
                 }
                 // Soft glow behind the icon, and a fainter one in the far corner.
                 val gx = r.l + 64 * geo.density; val gy = r.t + 64 * geo.density
-                drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.55f), 1f to Color.Transparent,
+                drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.7f), 0.45f to cd.glow.copy(alpha = 0.25f), 1f to Color.Transparent,
                     center = Offset(gx, gy), radius = 140 * geo.density), 140 * geo.density, Offset(gx, gy), alpha = a)
                 drawCircle(Brush.radialGradient(0f to cd.color2.copy(alpha = 0.6f), 1f to Color.Transparent,
                     center = Offset(r.r, r.b), radius = r.w * 0.6f), r.w * 0.6f, Offset(r.r, r.b), alpha = a)
@@ -1071,9 +1074,9 @@ private fun hsv(h: Float, s: Float, v: Float) =
 private fun lookFrom(c: Color, backdrop: Bitmap? = null): CardLook {
     val hsvA = FloatArray(3)
     android.graphics.Color.colorToHSV(c.toArgb(), hsvA)
-    val s = hsvA[1].coerceIn(0.4f, 0.75f)
-    return CardLook(hsv(hsvA[0], s * 0.85f, 0.24f), hsv(hsvA[0] + 22f, s * 0.8f, 0.34f), hsv(hsvA[0], s * 0.75f, 0.95f),
-        hsv(hsvA[0], s, 0.9f), backdrop)
+    val s = hsvA[1].coerceIn(0.5f, 0.85f)
+    return CardLook(hsv(hsvA[0], s * 0.9f, 0.28f), hsv(hsvA[0] + 28f, s * 0.85f, 0.42f), hsv(hsvA[0], s * 0.7f, 0.97f),
+        hsv(hsvA[0], s, 0.95f), backdrop)
 }
 
 /**
