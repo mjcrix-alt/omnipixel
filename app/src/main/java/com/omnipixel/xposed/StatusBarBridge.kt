@@ -272,17 +272,17 @@ object StatusBarBridge {
      * RenderThread on each side's inner groups (not the containers, which carry the room slide).
      */
     fun nudge(px: Float, ms: Long) {
-        if (!translateMode || hideStart || hideBattery || kotlin.math.abs(px) < 0.5f) return
+        if (!translateMode || hideStart || hideBattery || pushed.isNotEmpty() || kotlin.math.abs(px) < 0.5f) return
         views.forEach { ref ->
             val sb = ref.get() ?: return@forEach
             runCatching {
                 val (start, end) = sides(sb) ?: return@runCatching
-                items(start).filter { !pushed.containsKey(it) }.forEach { v ->
-                    RtAnim.animate(v, RtAnim.TRANSLATION_X, -px, ms, bump, from = 0f)
-                }
-                items(end).filter { !pushed.containsKey(it) }.forEach { v ->
-                    RtAnim.animate(v, RtAnim.TRANSLATION_X, px, ms, bump, from = 0f)
-                }
+                // The side containers themselves (what's drawn on every build), from where the
+                // room-making left them, out and back to exactly there.
+                val sBase = lastShift[start] ?: 0f
+                val eBase = lastShift[end] ?: 0f
+                RtAnim.animate(start, RtAnim.TRANSLATION_X, sBase - px, ms, bump, from = sBase)
+                RtAnim.animate(end, RtAnim.TRANSLATION_X, eBase + px, ms, bump, from = eBase)
             }
         }
     }

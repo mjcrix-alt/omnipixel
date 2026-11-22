@@ -800,7 +800,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
             val bh = geo.h * 0.62f * (0.6f + 0.4f * ba)
             val bw = geo.h * 0.2f
             val gap = geo.h * 0.07f * ba - geo.h * 0.12f * (1f - ba)
-            val stroke = Stroke(width = max(2f, geo.h * 0.035f))
+            val stroke = Stroke(width = max(3f, geo.h * 0.05f), cap = androidx.compose.ui.graphics.StrokeCap.Round)
             val col = BRACKET.copy(alpha = (BRACKET.alpha * ba).coerceIn(0f, 1f))
             drawArc(col, 125f, 110f, false, Offset(pcx - pw / 2 - gap - bw / 2, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
             drawArc(col, -55f, 110f, false, Offset(pcx + pw / 2 + gap - bw * 1.5f, geo.cy - bh / 2), Size(bw * 2, bh), style = stroke)
@@ -808,7 +808,8 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     }
 }
 
-private val BRACKET = Color(0xB3A6A6A6)
+/** The "( )" brackets are island black (ColorOS: dark slivers hugging the pill). */
+private val BRACKET = Color(0xF2000000)
 
 /**
  * Goo neck between the pill and a card that's (nearly) touching it: two concave sides that pinch
