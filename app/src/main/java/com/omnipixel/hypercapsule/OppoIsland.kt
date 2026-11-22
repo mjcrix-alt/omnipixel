@@ -179,6 +179,8 @@ private class OState {
     /** Press squash (1 = rest). */
     /** Pill opacity while it takes over from an app's window flying into it (1 otherwise). */
     val landAlpha = Animatable(1f)
+    /** Vertical offset of the pill from its place (px): where a landing window was. */
+    val pillDy = Animatable(0f)
     val pressX = Animatable(1f)
     val pressY = Animatable(1f)
     /** Finger following: sideways rubber band and the pull-down stretch (px). */
@@ -423,14 +425,26 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     val landing = c.emergeSeq != handledEmerge
     handledEmerge = c.emergeSeq
     if (landing) {
-        // An app's window is flying into the island at the pill's size: no dot. The black pill
-        // fades in at that size while the window fades out under it (the window becomes the
-        // pill), then lands with a squash and a small widen.
+        // An app's window is flying into the island: no dot. The island takes over in solid
+        // black at the window's own rect (sent by the launcher when the window got close), so
+        // the window becomes the pill; it then finishes the shrink to the pill and lands with a
+        // squash and a small widen.
+        val lr = c.takeLandingRect()
         landAlpha.snapTo(0f)
-        pillW.snapTo(w * 0.94f); pillH.snapTo(geo.h * 0.92f)
-        launch { landAlpha.animateTo(1f, tween(LAND_FADE_MS, easing = FastOutLinearInEasing)) }
-        delay(LAND_FADE_MS - 40L)
-        grow(c, geo, w, landing = true, firstMs = 240, overshoot = 1.07f)
+        if (lr != null) {
+            val rw = lr[2] - lr[0]; val rh = lr[3] - lr[1]
+            pillW.snapTo(rw); pillH.snapTo(min(rh, rw))
+            pillDy.snapTo((lr[1] + lr[3]) / 2f - geo.cy)
+        } else {
+            pillW.snapTo(w * 1.2f); pillH.snapTo(geo.h * 1.3f)
+        }
+        launch { landAlpha.animateTo(1f, tween(LAND_FADE_MS, easing = LinearEasing)) }
+        launch { pillDy.animateTo(0f, spring(dampingRatio = 1f, stiffness = 700f)) }
+        coroutineScope {
+            launch { pillH.animateTo(geo.h * 0.96f, tween(130, easing = Decelerate)) }
+            pillW.animateTo(w * 0.97f, tween(130, easing = Decelerate))
+        }
+        grow(c, geo, w, landing = true, firstMs = 200, overshoot = 1.06f)
         return@coroutineScope
     }
     landAlpha.snapTo(1f)
@@ -471,6 +485,10 @@ private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pi
         }
     }
     c.log("oppo: settled pill ${t.key} w=${pillW.value.roundToInt()}")
+    // Tell the launcher this app's pill, so a window flying into it aims at exactly this rect.
+    (pill?.snapshot as? Display.Compact)?.activity?.pkg?.let { pkg ->
+        c.notePill(pkg, measured[t.key]?.toFloat() ?: pillW.value, geo.h, geo.cx, geo.cy)
+    }
     // Follow later width changes (timer digits, "Fast charging"…).
     snapshotFlow { measured[t.key] ?: 0 }.collect { w ->
         if (w > 0 && abs(pillW.targetValue - w) > 1f) {
@@ -519,7 +537,7 @@ private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
 
 /** Nothing on screen: make the state say so too. */
 private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
-    pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f); landAlpha.snapTo(1f)
+    pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f); landAlpha.snapTo(1f); pillDy.snapTo(0f)
     dragX.snapTo(0f); dragY.snapTo(0f)
     cards.clear()
     pill = null
@@ -644,7 +662,7 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 
 private const val OVERSHOOT = 1.16f
 /** Pill fading in over an app's window landing in the island. */
-private const val LAND_FADE_MS = 190
+private const val LAND_FADE_MS = 70
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
 private const val NUDGE = 0.12f
 private const val HIDE_DEBOUNCE_MS = 120L
@@ -773,7 +791,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     }
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
-        val top = geo.cy - ph / 2
+        val top = geo.cy + st.pillDy.value - ph / 2
         drawRoundRect(black, Offset(pcx - pw / 2, top), Size(pw, ph + pull * 0.5f), CornerRadius(ph / 2), alpha = st.landAlpha.value.coerceIn(0f, 1f))
         // "( )" brackets hugging the pill when more activities wait behind it: they spring out of
         // the pill's ends and track its width.

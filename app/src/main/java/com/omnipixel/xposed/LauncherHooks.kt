@@ -89,7 +89,7 @@ object LauncherHooks {
                         try {
                             if (building) p.result?.let {
                                 redirected += it
-                                buildingPkg?.let { pkg -> pendingEmerge[it] = pkg }
+                                buildingPkg?.let { pkg -> pendingEmerge[it] = pkg; factoryPkg[it] = pkg }
                                 log("factory ${it.javaClass.name}")
                             }
                         } catch (t: Throwable) { log("after: $t") }
@@ -100,8 +100,20 @@ object LauncherHooks {
             // The factory is built while the finger is still dragging; the flight itself starts on
             // release (playAtomicAnimation). Only then does the island come out of the camera, so
             // it catches the window instead of sitting there while you still hold the app.
-            // (Emerging is driven by the flight's progress in getWindowAlpha: the island takes over
-            // when the window is most of the way there, so they cross-fade in the same place.)
+            // Every frame of the flight: where the window really is. The window fades, and the island
+            // takes over, by geometry (how close the window is to the pill), not by progress, which
+            // ran ahead of the rect and faded the window while it was still a big card.
+            XposedHelpers.findAndHookMethod(XposedHelpers.findClass(SPRING_RUNNER, cl), "onUpdate",
+                RectF::class.java, java.lang.Float.TYPE, before { p ->
+                    val factoryObj = XposedHelpers.getObjectField(p.thisObject, "mAnimationFactory") ?: return@before
+                    if (factoryObj !in redirected) return@before
+                    val cur = p.args[0] as? RectF ?: return@before
+                    val pkg = factoryPkg[factoryObj]
+                    val pill = pillRect(pkg) ?: return@before
+                    val ratio = maxOf(cur.width() / pill.width(), cur.height() / pill.height())
+                    lastRatio[factoryObj] = ratio
+                    if (ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur) }
+                })
 
             // Island-bound flights get their own springs (see islandSprings).
             XposedHelpers.findAndHookConstructor(XposedHelpers.findClass(SPRING_ANIM, cl),
@@ -114,7 +126,7 @@ object LauncherHooks {
             // Aim at the pill (a capsule around the camera), not the bare hole: the window lands as
             // the island rather than vanishing into a dot.
             XposedHelpers.findAndHookMethod(factory, "getWindowTargetRect", after { p ->
-                if (p.thisObject in redirected) pillRect()?.let { p.result = it }
+                if (p.thisObject in redirected) pillRect(factoryPkg[p.thisObject])?.let { p.result = it }
             })
             // Called every frame with the animation's progress. The launcher fades the window out
             // over most of the flight; keep it solid until it's nearly in the camera, so you see
@@ -122,12 +134,11 @@ object LauncherHooks {
             XposedHelpers.findAndHookMethod(factory, "getWindowAlpha", java.lang.Float.TYPE, after { p ->
                 val anim = p.thisObject
                 if (anim !in redirected) return@after
-                val progress = p.args[0] as Float
-                // Smooth fade over the second half (no pop at the end): by the time it reaches
-                // the pill the island, drawn above it, has taken over.
-                val f = ((progress - FADE_FROM) / (FADE_TO - FADE_FROM)).coerceIn(0f, 1f)
-                p.result = 1f - f * f * (3f - 2f * f)
-                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge)
+                // Solid until the window is nearly the pill's size, gone exactly as it gets there
+                // (the island, drawn above it in solid black, has taken over by then).
+                val ratio = lastRatio[anim] ?: return@after
+                val f = ((ratio - 1.02f) / (FADE_RATIO - 1.02f)).coerceIn(0f, 1f)
+                p.result = f * f * (3f - 2f * f)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -146,8 +157,11 @@ object LauncherHooks {
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, i: Intent) {
                 runCatching {
-                    islandApps = i.getStringArrayListExtra(Ipc.EXTRA_PACKAGES)?.toSet().orEmpty()
-                    log("islandApps=$islandApps")
+                    val pkgs = i.getStringArrayListExtra(Ipc.EXTRA_PACKAGES).orEmpty()
+                    islandApps = pkgs.toSet()
+                    i.getFloatArrayExtra("widths")?.let { w -> pillWidths = pkgs.zip(w.toList()).filter { it.second > 0f }.toMap() }
+                    pillH = i.getFloatExtra("pillH", 0f); pillCx = i.getFloatExtra("pillCx", 0f); pillCy = i.getFloatExtra("pillCy", 0f)
+                    log("islandApps=$islandApps widths=$pillWidths h=$pillH")
                 }
             }
         }, IntentFilter(Ipc.ACTION_ISLAND_APPS), Context.RECEIVER_EXPORTED)
@@ -171,32 +185,37 @@ object LauncherHooks {
         }.start()
     }
 
-    private fun emerge(pkg: String) {
+    private fun emerge(pkg: String, rect: RectF? = null) {
         val ctx = app ?: return
         runCatching {
             // Foreground: background-queue delivery took ~130 ms, so the island came out of the
             // camera after the window had already gone in.
             ctx.sendBroadcast(Intent(Ipc.ACTION_ISLAND_EMERGE).setPackage(Ipc.SYSTEMUI_PKG)
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-                .putExtra(Ipc.EXTRA_PACKAGE, pkg))
+                .putExtra(Ipc.EXTRA_PACKAGE, pkg)
+                .apply { rect?.let { putExtra("rect", floatArrayOf(it.left, it.top, it.right, it.bottom)) } })
         }.onFailure { log("emerge: $it") }
     }
 
-    /** The window fades between these points of the flight (solid until it's close to the pill)… */
-    private const val FADE_FROM = 0.55f
-    private const val FADE_TO = 0.97f
+    private const val SPRING_RUNNER = "com.android.quickstep.SwipeUpAnimationLogic\$SpringAnimationRunner"
+    /** The island takes over when the window is within this factor of the pill's size… */
+    private const val EMERGE_RATIO = 1.8f
+    /** …and the window is fully opaque until it's within this factor. */
+    private const val FADE_RATIO = 1.6f
+    private val lastRatio = WeakHashMap<Any, Float>()
+    private val factoryPkg = WeakHashMap<Any, String>()
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
      * window starts moving), so the growing pill catches the window instead of appearing after.
      */
-    private const val EMERGE_AT = 0.45f
+    @Suppress("unused") private const val EMERGE_AT = 0.45f
 
     /** True if this spring config flies a window into the island (its target is our pill rect). */
     fun isIslandTarget(config: Any): Boolean = runCatching {
         val t = XposedHelpers.getObjectField(config, "targetRect") as? RectF ?: return false
-        val pill = pillRect() ?: return false
+        val pill = pillRect(null) ?: return false
         kotlin.math.abs(t.centerX() - pill.centerX()) < 2f && kotlin.math.abs(t.centerY() - pill.centerY()) < 2f &&
-            kotlin.math.abs(t.width() - pill.width()) < 2f
+            kotlin.math.abs(t.height() - pill.height()) < 2f
     }.getOrDefault(false)
 
     /**
@@ -211,11 +230,11 @@ object LauncherHooks {
             fun f(n: String) = XposedHelpers.getFloatField(config, n)
             val before = "x=${f("stiffnessX")}/${f("dampingX")} y=${f("stiffnessY")}/${f("dampingY")} rect=${f("rectStiffness")} " +
                 "maxV=${XposedHelpers.getIntField(config, "maxVelocityPxPerS")} tracking=${XposedHelpers.getIntField(config, "tracking")}"
-            XposedHelpers.setFloatField(config, "stiffnessX", f("stiffnessX") * 0.4f)
-            XposedHelpers.setFloatField(config, "stiffnessY", f("stiffnessY") * 0.4f)
+            XposedHelpers.setFloatField(config, "stiffnessX", f("stiffnessX") * 0.9f)
+            XposedHelpers.setFloatField(config, "stiffnessY", f("stiffnessY") * 0.9f)
             XposedHelpers.setFloatField(config, "dampingX", 1f)
             XposedHelpers.setFloatField(config, "dampingY", 1f)
-            XposedHelpers.setFloatField(config, "rectStiffness", f("rectStiffness") * 1.25f)
+            XposedHelpers.setFloatField(config, "rectStiffness", f("rectStiffness") * 1.2f)
             val maxV = XposedHelpers.getIntField(config, "maxVelocityPxPerS")
             XposedHelpers.setIntField(config, "maxVelocityPxPerS", minOf(maxV, (3200 * (app?.resources?.displayMetrics?.density ?: 2.625f) / 2.625f).toInt()))
             XposedHelpers.setIntField(config, "tracking", TRACKING_TOP)
@@ -223,13 +242,20 @@ object LauncherHooks {
         }.onFailure { log("island springs: $it") }
     }
 
-    /** Capsule around the camera, about the island's resting size. */
-    private fun pillRect(): RectF? {
+    /** The island's real pill per app (from SystemUI), else an estimate around the camera. */
+    @Volatile private var pillWidths: Map<String, Float> = emptyMap()
+    @Volatile private var pillH = 0f
+    @Volatile private var pillCx = 0f
+    @Volatile private var pillCy = 0f
+
+    private fun pillRect(pkg: String?): RectF? {
         val hole = islandRect() ?: return null
         val d = app?.resources?.displayMetrics?.density ?: 2.625f
-        val h = hole.height() + 10 * d
-        val w = hole.width() * 3.5f
-        return RectF(hole.centerX() - w / 2, hole.centerY() - h / 2, hole.centerX() + w / 2, hole.centerY() + h / 2)
+        val h = if (pillH > 0f) pillH else hole.height() + 10 * d
+        val w = pkg?.let { pillWidths[it] } ?: (hole.width() * 3.5f)
+        val cx = if (pillCx > 0f) pillCx else hole.centerX()
+        val cy = if (pillCy > 0f) pillCy else hole.centerY()
+        return RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
     }
 
     /** Package of the app being swiped away. */

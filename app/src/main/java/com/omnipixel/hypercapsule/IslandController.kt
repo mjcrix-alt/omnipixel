@@ -332,7 +332,24 @@ class IslandController(val ctx: Context) {
         }
     }
 
-    fun onSwipedIntoIsland(pkg: String) {
+    /** Where the app's window was when the island took over (screen px), for the landing. */
+    var landingRect: FloatArray? = null; private set
+    fun takeLandingRect(): FloatArray? = landingRect.also { landingRect = null }
+
+    /** The island's resting pill for each app, sent to Pixel Launcher as the flight's target. */
+    private val pillWidths = mutableMapOf<String, Float>()
+    private var pillGeom = FloatArray(3) // h, cx, cy
+
+    fun notePill(pkg: String, w: Float, h: Float, cx: Float, cy: Float) {
+        val changed = kotlin.math.abs((pillWidths[pkg] ?: 0f) - w) > 1f || pillGeom[0] != h || pillGeom[1] != cx || pillGeom[2] != cy
+        if (!changed) return
+        pillWidths[pkg] = w
+        pillGeom = floatArrayOf(h, cx, cy)
+        syncLauncher(force = true)
+    }
+
+    fun onSwipedIntoIsland(pkg: String, rect: FloatArray? = null) {
+        landingRect = rect
         main.removeCallbacks(releaseHold)
         heldPkg = null
         if (!config.flyIntoIsland) return
@@ -378,8 +395,11 @@ class IslandController(val ctx: Context) {
         if (!force && pkgs == sentIslandApps) return
         sentIslandApps = pkgs
         runCatching {
+            val list = ArrayList(pkgs)
             ctx.sendBroadcast(Intent(Ipc.ACTION_ISLAND_APPS).setPackage(Ipc.LAUNCHER_PKG)
-                .putStringArrayListExtra(Ipc.EXTRA_PACKAGES, ArrayList(pkgs)))
+                .putStringArrayListExtra(Ipc.EXTRA_PACKAGES, list)
+                .putExtra("widths", FloatArray(list.size) { pillWidths[list[it]] ?: 0f })
+                .putExtra("pillH", pillGeom[0]).putExtra("pillCx", pillGeom[1]).putExtra("pillCy", pillGeom[2]))
         }.onFailure { log("syncLauncher: $it") }
     }
 
@@ -403,6 +423,9 @@ class IslandController(val ctx: Context) {
         if (a.media != null) {
             val pinned = pinnedId?.let { activities[it] }
             if (a.media.playing && pinned != null && pinned.id != a.id && pinned.media?.playing == false) pinnedId = a.id
+            // A source that starts playing is the most recent: it takes the pill.
+            if (config.oppo && a.media.playing && prev?.media?.playing == false && activities.size > 1 &&
+                activities.values.none { it.incoming && it.id != a.id }) pinnedId = a.id
             if (!a.media.playing && pinnedId == a.id) {
                 activities.values.filter { it.id != a.id && it.media?.playing == true }.maxByOrNull { it.activeAt }
                     ?.let { pinnedId = it.id }
@@ -893,7 +916,9 @@ class IslandController(val ctx: Context) {
                         Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
                         Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)
                         Ipc.ACTION_CLOCK_TIMER -> onClockTimer(intent.getLongExtra(Ipc.EXTRA_UNTIL, 0L))
-                        Ipc.ACTION_ISLAND_EMERGE -> intent.getStringExtra(Ipc.EXTRA_PACKAGE)?.let(::onSwipedIntoIsland)
+                        Ipc.ACTION_ISLAND_EMERGE -> intent.getStringExtra(Ipc.EXTRA_PACKAGE)?.let {
+                            onSwipedIntoIsland(it, intent.getFloatArrayExtra("rect"))
+                        }
                         Ipc.ACTION_PREVIEW -> preview(intent.getStringExtra(Ipc.EXTRA_PREVIEW) ?: "")
                     }
                 } catch (t: Throwable) {
