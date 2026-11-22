@@ -40,7 +40,7 @@ object ShadeMedia {
         }
         part("shadeMediaActions") {
             val vm = XposedHelpers.findClass(CARD_VM, cl)
-            XposedHelpers.findAndHookMethod(vm, "getAdditionalActions", after { p -> if (enabled) p.result = emptyList<Any>() })
+            XposedHelpers.findAndHookMethod(vm, "getAdditionalActions", after { p -> if (enabled) p.result = java.util.ArrayList<Any>() })
             XposedHelpers.findAndHookMethod(vm, "getDeviceSuggestionChip", after { p -> if (enabled) p.result = null })
         }
         part("shadeMediaBar") {
