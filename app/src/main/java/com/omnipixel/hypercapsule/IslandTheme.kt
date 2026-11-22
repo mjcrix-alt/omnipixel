@@ -41,16 +41,20 @@ object Expressive {
     val NegativeContainer = Color(0xFFD93B30)
     val Island = Color.Black
 
-    private val family: FontFamily by lazy {
-        val tf = listOf("google-sans-flex", "google-sans-text", "google-sans")
+    private val base: Typeface by lazy {
+        listOf("google-sans-flex", "google-sans-text", "google-sans")
             .map { Typeface.create(it, Typeface.NORMAL) }
             .firstOrNull { it != Typeface.DEFAULT } ?: Typeface.DEFAULT
-        FontFamily(tf)
+    }
+    /** One family per weight: a single-typeface FontFamily ignores fontWeight (SemiBold came out regular). */
+    private val families = java.util.concurrent.ConcurrentHashMap<Int, FontFamily>()
+    private fun family(weight: FontWeight): FontFamily = families.getOrPut(weight.weight) {
+        FontFamily(Typeface.create(base, weight.weight, false))
     }
 
     fun text(size: TextUnit, weight: FontWeight = FontWeight.Medium, color: Color = Color.White, tabular: Boolean = false) =
         TextStyle(
-            fontFamily = family,
+            fontFamily = family(weight),
             fontSize = size,
             fontWeight = weight,
             color = color,
