@@ -145,6 +145,8 @@ fun SettingsScreen(
                         cfg.replaceChargingAnimation) { update(cfg.copy(replaceChargingAnimation = it)) }
                     SwitchRow("Hide duplicate status bar chips", "Hide stock call/Live Update chips the island already shows",
                         cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
+                    SwitchRow("Hide status bar icons for island activities", "No timer, stopwatch, music or Live Update icon next to the clock while the island shows it. The notification stays in the shade",
+                        cfg.hideIslandIcons) { update(cfg.copy(hideIslandIcons = it)) }
                     SwitchRow("Make room in the status bar", "Clock and icons slide aside around the island",
                         cfg.reflowStatusBar) { update(cfg.copy(reflowStatusBar = it)) }
                     SwitchRow("Expand for incoming calls", null, cfg.expandIncomingCalls) { update(cfg.copy(expandIncomingCalls = it)) }

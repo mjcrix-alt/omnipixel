@@ -63,11 +63,22 @@ object StatusBarBridge {
     /** Called by the island (main thread) whenever its compact footprint changes. */
     fun request(leftPx: Int, rightPx: Int) {
         if (leftPx == reachLeft && rightPx == reachRight) return
+        val shrinking = leftPx < reachLeft || rightPx < reachRight
         reachLeft = leftPx
         reachRight = rightPx
         views.removeAll { it.get() == null }
-        views.forEach { ref -> ref.get()?.let(::apply) }
+        // Growing: make room at once (ahead of the pill). Shrinking: let the pill recede first,
+        // then the icons come back into the space it left.
+        val seq = ++requestSeq
+        views.forEach { ref ->
+            ref.get()?.let { sb ->
+                if (shrinking) sb.postDelayed({ if (seq == requestSeq) apply(sb) }, RESTORE_DELAY_MS) else apply(sb)
+            }
+        }
     }
+
+    private var requestSeq = 0
+    private const val RESTORE_DELAY_MS = 150L
 
     private fun apply(statusBar: View) {
         if (translateMode) { applyTranslate(statusBar); return }
@@ -125,21 +136,239 @@ object StatusBarBridge {
         // anything else there would still be covered, the whole side slides off the left edge.
         fadeColliding(statusBar, left)
         val notif = notificationIcons(statusBar)
-        val startClash = leaves(start, skip = notif).any { layoutLeft(it) + it.width > left }
-        if (startClash) pushSide(statusBar, start, toLeft = true) else unpushSide(start)
-        // End side: slides right as far as there's room; if that isn't enough, it slides off.
-        val endLeft = leaves(end).minOfOrNull { layoutLeft(it) }
-        val endRight = leaves(end).maxOfOrNull { layoutLeft(it) + it.width }
-        val need = if (endLeft != null) (right - endLeft).coerceAtLeast(0f) else 0f
-        val room = if (endRight != null) (statusBar.width - endRight - 2 * d).coerceAtLeast(0f) else 0f
-        if (need > room) {
-            slide(end, 0f, 280L)
-            pushSide(statusBar, end, toLeft = false)
-        } else {
+        // Only something that stays (the clock, chips) clashing pushes the side off; notification
+        // icons are faded one by one above, nearest the island first.
+        val clashing = leaves(start, skip = notif).filter { it.alpha > 0f && drawnLeft(it, start) + it.width * it.scaleX > left }
+        Hooks.status["statusBarStart"] = "clash=" + clashing.joinToString { desc(it) + "@" + drawnLeft(it, start).toInt() }
+        if (clashing.isNotEmpty()) pushSide(statusBar, start, toLeft = true) else unpushSide(start)
+        // The start side may swing out as far as the left corner's curve allows (not the padding).
+        leaves(start, skip = notif).minByOrNull { drawnLeft(it, start) }?.let { first ->
+            val sl = drawnLeft(first, start)
+            // The clock's glyphs sit like the right side's icons (centred in the bar).
+            val glyphTop = if (iconTop > 0f) iconTop else statusBar.height * 0.3f
+            val le = cornerEdge(statusBar, start, glyphTop, right = false)
+            spring(start).minX = (le - sl).coerceAtMost(0f)
+            Hooks.status["statusBarEdges"] = "leftEdge=${le.toInt()} clockX=${sl.toInt()}"
+        }
+        // End side: slides right only as far as its real slack (to the status bar's content edge,
+        // inside its padding: the battery was being cut off there). If that's not enough, the
+        // least important icons nearest the island fade out first (mute / DND, then signal,
+        // then Wi-Fi); the battery always stays. Only if even that fails does the side slide off.
+        val compose = leaves(end).firstOrNull { it.javaClass.name.contains("ComposeView") }
+        val icons = compose?.let { composeIcons(it) }
+        if (compose != null && icons != null && icons.isNotEmpty()) {
+            // Android 17: the system icons are one Compose view. Its icons (from its accessibility
+            // tree) hide nearest the island first by clipping the view at an icon boundary; the
+            // battery (last) is never hidden and the side never moves past its slack.
+            iconTop = icons.minOf { it.second.top }
+            val edge = cornerEdge(statusBar, end, iconTop, right = true)
+            val room = (edge - icons.last().second.right).coerceAtLeast(0f)
+            var k = 0
+            while (k < icons.size - 1 && right - icons[k].second.left > room) k++
+            var need = (right - icons[k].second.left).coerceAtLeast(0f).coerceAtMost(room)
+            // Keep a little outward travel for the follow motion: if the edge slack is tiny, use
+            // the gap the hidden icon left next to the island instead.
+            val want = 8 * d
+            if (room - need < want) {
+                val gap = (icons[k].second.left + need - right - 2 * d).coerceAtLeast(0f)
+                need -= minOf(want - (room - need), gap)
+            }
             unpushSide(end)
             slide(end, need, 320L)
+            endSlack = room - need
+            spring(end).maxX = need + endSlack
+            clipTo(compose, if (k == 0) null else icons[k].second.left - 2 * d - layoutLeft(compose), k)
+            endHiddenNames = icons.take(k).map { it.first }
+            Hooks.status["statusBarEnd"] = "compose: edge=${edge.toInt()} room=${room.toInt()} hide=${endHiddenNames} keep=" + icons.drop(k).joinToString { it.first + "@" + it.second.left.toInt() }
+            measure(statusBar, cx, left, right)
+            return
+        }
+        val ls = leaves(end).sortedBy { drawnLeft(it, end) }
+        val endRight = ls.maxOfOrNull { drawnLeft(it, end) + it.width }
+        val edge = cornerEdge(statusBar, end, ls.minOfOrNull { it.top.toFloat() + (it.parent as? View)?.let { p -> layoutTop(p) }.orZero() } ?: 0f, right = true)
+        val room = if (endRight != null) (edge - endRight).coerceAtLeast(0f) else 0f
+        var k = 0
+        while (k < ls.size - 1 && right - drawnLeft(ls[k], end) > room) k++
+        val need = if (ls.isNotEmpty()) (right - drawnLeft(ls[k], end)).coerceAtLeast(0f) else 0f
+        Hooks.status["statusBarEnd"] = "hide=" + ls.take(k).joinToString { desc(it) } + " keep=" + ls.drop(k).joinToString { desc(it) + "@" + drawnLeft(it, end).toInt() }
+        if (need > room) {
+            fadeEnd(ls, 0)
+            slide(end, 0f, 280L)
+            pushSide(statusBar, end, toLeft = false)
+            endSlack = 0f
+        } else {
+            unpushSide(end)
+            fadeEnd(ls, k)
+            slide(end, need, 320L)
+            endSlack = room - need
+            spring(end).maxX = need + endSlack
         }
         measure(statusBar, cx, left, right)
+    }
+
+    @Volatile private var endHiddenNames: List<String> = emptyList()
+    /** Top of the system icons' glyphs (window px), for the corner-curve limits. */
+    @Volatile private var iconTop = 0f
+    private val clipState = WeakHashMap<View, android.animation.ValueAnimator>()
+    private val clipNow = WeakHashMap<View, Float>()
+
+    /**
+     * Icons of a Compose status-bar view, left to right: (label, bounds in window px), from its
+     * accessibility node provider (public API; the icons carry content descriptions).
+     */
+    private fun composeIcons(host: View): List<Pair<String, android.graphics.RectF>>? = runCatching {
+        // The provider is on the inner AndroidComposeView, not the ComposeView wrapper.
+        val v = generateSequence(listOf(host)) { l -> l.flatMap { x -> (x as? ViewGroup)?.let { g -> (0 until g.childCount).map { g.getChildAt(it) } } ?: emptyList() }.takeIf { it.isNotEmpty() } }
+            .flatten().firstOrNull { it.javaClass.name.endsWith("AndroidComposeView") } ?: host
+        val provider = v.accessibilityNodeProvider ?: run { Hooks.status["statusBarA11y"] = "no provider"; return null }
+        val root = provider.createAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeProvider.HOST_VIEW_ID) ?: return null
+        val rootR = android.graphics.Rect(); root.getBoundsInScreen(rootR)
+        // Icon x relative to the Compose view (same convention as its root node), placed at the
+        // view's layout position: window x without any of our translations.
+        val baseX = layoutLeft(v)
+        val sbTop = run { val l = IntArray(2); (host.rootView ?: host).getLocationOnScreen(l); l[1] }
+        val out = mutableListOf<Pair<String, android.graphics.RectF>>()
+        fun walk(info: android.view.accessibility.AccessibilityNodeInfo, depth: Int) {
+            val r = android.graphics.Rect(); info.getBoundsInScreen(r)
+            val label = (info.contentDescription ?: info.text)?.toString()
+            if (label != null && r.width() > 0 && r.width() < v.width * 0.6f) {
+                out += label.take(18) to android.graphics.RectF(baseX + r.left - rootR.left, (r.top - sbTop).toFloat(),
+                    baseX + r.right - rootR.left, (r.bottom - sbTop).toFloat())
+            } else if (depth < 6) {
+                val ids = runCatching {
+                    // Children are virtual views: walk them through the provider.
+                    val m = info.javaClass.getMethod("getChildNodeIds")
+                    val arr = m.invoke(info)
+                    val size = arr.javaClass.getMethod("size").invoke(arr) as Int
+                    (0 until size).map { arr.javaClass.getMethod("get", Int::class.javaPrimitiveType).invoke(arr, it) as Long }
+                }.getOrNull()
+                ids?.forEach { id ->
+                    val virt = (id shr 32).toInt()
+                    provider.createAccessibilityNodeInfo(virt)?.let { walk(it, depth + 1) }
+                }
+            }
+        }
+        walk(root, 0)
+        Hooks.status["statusBarA11y"] = "provider=${provider.javaClass.simpleName} root=${root.className} kids=${root.childCount} found=${out.size} " +
+            runCatching { root.javaClass.getMethod("getChildNodeIds").invoke(root).toString().take(80) }.getOrElse { "ids: $it" }
+        out.sortedBy { it.second.left }
+    }.onFailure { Hooks.status["statusBarEnd"] = "compose icons: $it" }.getOrNull()
+
+    /** Clip [v] from the left to [x] (view px; null = no clip), animated (~150 ms). */
+    private fun clipTo(v: View, x: Float?, count: Int) {
+        val target = x ?: 0f
+        val from = clipNow[v] ?: 0f
+        if (kotlin.math.abs(target - from) < 0.5f) return
+        clipState.remove(v)?.cancel()
+        val a = android.animation.ValueAnimator.ofFloat(from, target).setDuration(if (target > from) 90 else 260)
+        a.interpolator = if (target > from) slideCurve else pushBack
+        a.addUpdateListener { an ->
+            val cx = an.animatedValue as Float
+            clipNow[v] = cx
+            v.clipBounds = if (cx <= 0.5f) null else android.graphics.Rect(cx.toInt(), -v.height, v.width, v.height * 2)
+        }
+        clipState[v] = a
+        a.start()
+    }
+
+    /** Room left on the end side after the room slide (px), so nudges never push past the edge. */
+    @Volatile private var endSlack = 0f
+    private val endFaded = WeakHashMap<View, Boolean>()
+
+    /**
+     * How far right [side]'s content may be drawn: the screen's rounded corner, not the status
+     * bar's padding. For content spanning [top]..[bottom] (window px), the curve's x at the
+     * content's top (the corner is above), minus a small margin. Also turns off the padding /
+     * children clipping along the chain so the sides can actually move into that space.
+     */
+    private fun cornerEdge(statusBar: View, side: View, top: Float, right: Boolean): Float {
+        unclip(statusBar, side)
+        val w = statusBar.width.toFloat()
+        val margin = 8f
+        val corner = runCatching {
+            val disp = statusBar.display
+            disp.getRoundedCorner(if (right) android.view.RoundedCorner.POSITION_TOP_RIGHT else android.view.RoundedCorner.POSITION_TOP_LEFT)
+        }.getOrNull() ?: return if (right) contentEdge(statusBar, side) else 0f
+        val r = corner.radius.toFloat()
+        val c = corner.center
+        val loc = IntArray(2); statusBar.getLocationOnScreen(loc)
+        val cy = c.y - loc[1]; val cx = c.x - loc[0]
+        val dy = cy - top
+        return if (dy <= 0f) (if (right) w - margin else margin)
+        else {
+            val dx = kotlin.math.sqrt((r * r - dy * dy).coerceAtLeast(0f))
+            if (right) cx + dx - margin else cx - dx + margin
+        }
+    }
+
+    private val unclipped = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+
+    private fun unclip(statusBar: View, side: View) {
+        var v: View? = side
+        while (v != null) {
+            if (v is ViewGroup && unclipped.add(v)) { v.clipChildren = false; v.clipToPadding = false }
+            if (v === statusBar) break
+            v = v.parent as? View
+        }
+        (side as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) (g.getChildAt(i) as? ViewGroup)?.let { if (unclipped.add(it)) { it.clipChildren = false; it.clipToPadding = false } } }
+    }
+
+    /** Right content edge for [side]: its parent's and the status bar's inner (padded) edge. */
+    private fun contentEdge(statusBar: View, side: View): Float {
+        var edge = (statusBar.width - statusBar.paddingRight).toFloat()
+        var p = side.parent as? View
+        while (p != null && p !== statusBar) {
+            edge = minOf(edge, layoutLeft(p) + p.width - p.paddingRight)
+            p = p.parent as? View
+        }
+        return edge
+    }
+
+    /** Fades the first [count] end-side icons (nearest the island), shows the rest. */
+    private var restoreOrder = 0
+
+    private fun fadeEnd(ls: List<View>, count: Int) {
+        restoreOrder = 0
+        // Restoring: iterate from the outermost (rightmost) so the nearest-the-island comes back last.
+        ls.withIndex().sortedByDescending { if (it.index < count) -1 else it.index }.forEach { (i, v) ->
+            // Scale, not alpha: StatusIconContainer resets its icons' alpha on every state pass.
+            if (i < count) {
+                if (endFaded.put(v, true) == null) {
+                    RtAnim.animate(v, RtAnim.SCALE_X, 0f, 160, slideCurve); RtAnim.animate(v, RtAnim.SCALE_Y, 0f, 160, slideCurve)
+                }
+            } else if (endFaded.remove(v) == true) {
+                // Back one at a time: the one nearest the island (hidden first) last.
+                val delay = restoreOrder++ * 25L
+                RtAnim.animate(v, RtAnim.SCALE_X, 1f, 260, pushBack, delay); RtAnim.animate(v, RtAnim.SCALE_Y, 1f, 260, pushBack, delay)
+            }
+        }
+    }
+
+    /**
+     * Where [v] is drawn, without our own shift of [side]: layout plus the translations its
+     * containers use for placement (StatusIconContainer and NotificationIconContainer place
+     * their icons with translationX), excluding [side]'s and our transient item nudges.
+     */
+    private fun drawnLeft(v: View, side: View): Float {
+        var x = layoutLeft(v)
+        var cur: View? = v
+        while (cur != null && cur !== side) {
+            if (!pushed.containsKey(cur) && !endFaded.containsKey(cur)) x += cur.translationX
+            cur = cur.parent as? View
+        }
+        return x
+    }
+
+    private fun desc(v: View): String = runCatching {
+        (if (v.id != View.NO_ID) v.resources.getResourceEntryName(v.id) else null)
+            ?: (v.contentDescription?.toString()?.take(14)) ?: v.javaClass.simpleName
+    }.getOrDefault("?")
+
+    private fun Float?.orZero() = this ?: 0f
+    private fun layoutTop(v: View): Float {
+        var y = 0f; var cur: View? = v
+        while (cur != null) { y += cur.top; cur = cur.parent as? View }
+        return y
     }
 
     /** x of [v] in the status bar window from layout positions (ignores our translations). */
@@ -160,6 +389,8 @@ object StatusBarBridge {
         val out = mutableListOf<View>()
         fun walk(v: View, depth: Int) {
             if (v === skip || v.visibility != View.VISIBLE || v.width <= 0) return
+            if (v.javaClass.name.endsWith("AndroidViewsHandler")) return
+            if (v.javaClass.name.contains("ComposeView")) { out += v; return }
             val g = v as? ViewGroup
             if (g != null && depth < 8 && (0 until g.childCount).any { g.getChildAt(it).visibility == View.VISIBLE }) {
                 for (i in 0 until g.childCount) walk(g.getChildAt(i), depth + 1)
@@ -184,7 +415,7 @@ object StatusBarBridge {
                 val (start, end) = sides(statusBar) ?: return@runCatching
                 val loc = IntArray(2)
                 fun covered(v: View): Boolean {
-                    if (v.alpha < 0.5f) return false
+                    if (v.alpha < 0.5f || v.scaleX < 0.5f) return false
                     var a = 1f; var p: View? = v.parent as? View
                     while (p != null && p !== statusBar) { a *= p.alpha; p = p.parent as? View }
                     if (a < 0.5f) return false
@@ -195,7 +426,7 @@ object StatusBarBridge {
                 val ls = leaves(start).count(::covered)
                 val rs = leaves(end).count(::covered)
                 Hooks.status["statusBarRoom"] = "island ${left.toInt()}..${right.toInt()} (cx ${cx.toInt()}); covered items: start=$ls end=$rs; " +
-                    "start dx=${start.translationX.toInt()} end dx=${end.translationX.toInt()} pushed=${pushed.size}"
+                    "start dx=${start.translationX.toInt()} end dx=${end.translationX.toInt()} pushed=${pushed.size} endSlack=${endSlack.toInt()} endHidden=${endFaded.size + endHiddenNames.size} ${endHiddenNames}"
             }
         }, 600)
     }
@@ -203,11 +434,64 @@ object StatusBarBridge {
     private val slideCurve = android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)
 
     /** Slides on the RenderThread (see RtAnim): no status bar frames on the main thread. */
+    @Suppress("UNUSED_PARAMETER")
     private fun slide(v: View, to: Float, ms: Long) {
-        if (lastShift[v] == to) return
         lastShift[v] = to
-        RtAnim.animate(v, RtAnim.TRANSLATION_X, to, ms, slideCurve)
-        Hooks.status["statusBarSlide"] = RtAnim.status
+        spring(v).retarget(to)
+        Hooks.status["statusBarSlide"] = "springs"
+    }
+
+    private val springs = WeakHashMap<View, SideSpring>()
+    private fun spring(v: View): SideSpring = springs.getOrPut(v) { SideSpring(v) }
+
+    /**
+     * The one owner of a side container's translationX: offset = room shift (+ lean), on a
+     * retargetable spring (never restarted from a stale value); nudges are velocity kicks on the
+     * same spring, so they overshoot and settle with it. Outward travel is kept inside [maxX]
+     * (the end side's slack: nothing gets clipped). Re-applied before every draw, so a SystemUI
+     * layout or recomposition can't leave it elsewhere or make it jump.
+     */
+    private class SideSpring(val v: View) : android.view.Choreographer.FrameCallback {
+        var x = v.translationX
+        var vel = 0f
+        var target = x
+        var lean = 0f
+        var maxX = Float.MAX_VALUE
+        var minX = -Float.MAX_VALUE
+        private var running = false
+        private var last = 0L
+        private val k = 520f
+        private val c = 2f * 0.62f * kotlin.math.sqrt(k)
+
+        init {
+            v.viewTreeObserver.addOnPreDrawListener { if (v.translationX != x) v.translationX = x; true }
+        }
+
+        fun retarget(t: Float) { target = t; start() }
+        fun leanTo(px: Float) { lean = px; start() }
+        /** A push of about [px] at its peak (outwards = sign of px). */
+        fun kick(px: Float) { vel += px * kotlin.math.sqrt(k) * 1.7f; start() }
+        fun snap(t: Float) { target = t; x = t; vel = 0f; lean = 0f; v.translationX = t }
+
+        private fun start() {
+            if (running) return
+            running = true; last = 0L
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
+
+        override fun doFrame(now: Long) {
+            val dt = if (last == 0L) 1f / 120f else ((now - last) / 1e9f).coerceIn(0.001f, 0.033f)
+            last = now
+            val goal = target + lean
+            val a = -k * (x - goal) - c * vel
+            vel += a * dt
+            x += vel * dt
+            if (x > maxX) { x = maxX; if (vel > 0f) vel = 0f }
+            if (x < minX) { x = minX; if (vel < 0f) vel = 0f }
+            if (kotlin.math.abs(x - goal) < 0.15f && kotlin.math.abs(vel) < 4f) { x = goal; vel = 0f; running = false }
+            v.translationX = x
+            if (running) android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
     }
 
     // ------------------------------------------------------------ notification icons
@@ -235,7 +519,11 @@ object StatusBarBridge {
                 RtAnim.animate(v, RtAnim.ALPHA, 1f, 200, slideCurve)
             }
         }
-        Hooks.status["notifIcons"] = "${icons.javaClass.simpleName} ${icons.childCount} icons, $hidden under the island (limit ${limit.toInt()})"
+        val chain = generateSequence(icons as View) { it.parent as? View }.takeWhile { it !== statusBar }
+            .joinToString(">") { "${desc(it)}(a=${"%.2f".format(it.alpha)} tx=${it.translationX.toInt()} v=${it.visibility} w=${it.width})" }
+        Hooks.status["notifIcons"] = "${icons.javaClass.simpleName} ${icons.childCount} icons, $hidden under the island (limit ${limit.toInt()}); " +
+            "first=${icons.getChildAt(0)?.let { "a=${it.alpha} tx=${it.translationX.toInt()} v=${it.visibility}" }}; chain=$chain; pushed=" +
+            pushed.keys.joinToString { desc(it) }
     }
 
     // ------------------------------------------------------------ push off (charging capsule)
@@ -249,6 +537,7 @@ object StatusBarBridge {
     private fun items(root: View): List<View> {
         var v = root
         while (v is ViewGroup) {
+            if (v.javaClass.name.contains("ComposeView")) return listOf(v)
             val kids = (0 until v.childCount).map { v.getChildAt(it) as View }.filter { it.visibility == View.VISIBLE && it.width > 0 }
             if (kids.size == 1 && kids[0] is ViewGroup) v = kids[0]
             else return if (kids.isEmpty() && v !== root) listOf(v) else kids
@@ -271,18 +560,57 @@ object StatusBarBridge {
      * owner-island-switching.mp4: ±2 px at 720 px, ≈350 ms). [px] > 0 = outwards. Runs on the
      * RenderThread on each side's inner groups (not the containers, which carry the room slide).
      */
-    fun nudge(px: Float, ms: Long) {
-        if (!translateMode || hideStart || hideBattery || pushed.isNotEmpty() || kotlin.math.abs(px) < 0.5f) return
+    @Suppress("UNUSED_PARAMETER")
+    fun nudge(px: Float, ms: Long, scale: Boolean = false) {
+        if (!translateMode || hideStart || hideBattery || kotlin.math.abs(px) < 0.3f) return
         views.forEach { ref ->
             val sb = ref.get() ?: return@forEach
             runCatching {
                 val (start, end) = sides(sb) ?: return@runCatching
-                // The side containers themselves (what's drawn on every build), from where the
-                // room-making left them, out and back to exactly there.
-                val sBase = lastShift[start] ?: 0f
-                val eBase = lastShift[end] ?: 0f
-                RtAnim.animate(start, RtAnim.TRANSLATION_X, sBase - px, ms, bump, from = sBase)
-                RtAnim.animate(end, RtAnim.TRANSLATION_X, eBase + px, ms, bump, from = eBase)
+                // Both sides get the same push (mirrored) on their one spring; the end side's
+                // outward travel is capped by its slack inside the spring.
+                spring(start).kick(-px)
+                spring(end).kick(px)
+                if (scale) {
+                    items(start).maxByOrNull { layoutLeft(it) + it.width }?.let { bumpScale(it) }
+                    items(end).minByOrNull { layoutLeft(it) }?.let { bumpScale(it) }
+                }
+            }
+        }
+    }
+
+    private fun bumpScale(v: View) {
+        if (pushed.containsKey(v) || endFaded.containsKey(v)) return
+        RtAnim.animate(v, RtAnim.SCALE_X, 0.96f, 420, bump, 0L, from = 1f)
+        RtAnim.animate(v, RtAnim.SCALE_Y, 0.96f, 420, bump, 0L, from = 1f)
+    }
+
+    /** Expanding into cards: the clock and icons dip and dim a little; back when they collapse. */
+    fun dip(on: Boolean) {
+        if (!translateMode) return
+        views.forEach { ref ->
+            val sb = ref.get() ?: return@forEach
+            runCatching {
+                val (start, end) = sides(sb) ?: return@runCatching
+                val d = sb.resources.displayMetrics.density
+                listOf(start, end).forEach { v ->
+                    RtAnim.animate(v, RtAnim.ALPHA, if (on) 0.6f else 1f, if (on) 200 else 260, slideCurve)
+                    RtAnim.animate(v, RtAnim.TRANSLATION_Y, if (on) 1.5f * d else 0f, if (on) 200 else 300, slideCurve)
+                }
+            }
+        }
+    }
+
+    /** Pressing the pill: the icons next to it lean ≈ 2 px towards it (and back on release). */
+    fun lean(on: Boolean) {
+        if (!translateMode || hideStart || hideBattery) return
+        views.forEach { ref ->
+            val sb = ref.get() ?: return@forEach
+            runCatching {
+                val (start, end) = sides(sb) ?: return@runCatching
+                val px = if (on) 2.5f * sb.resources.displayMetrics.density / 2.625f else 0f
+                spring(start).leanTo(px)
+                spring(end).leanTo(-px)
             }
         }
     }
@@ -377,7 +705,7 @@ object StatusBarBridge {
         faded.clear()
         RtAnim.cancel(start, RtAnim.TRANSLATION_X); RtAnim.cancel(end, RtAnim.TRANSLATION_X)
         start.animate().cancel(); end.animate().cancel()
-        start.translationX = 0f; end.translationX = 0f
+        spring(start).also { it.maxX = Float.MAX_VALUE }.snap(0f); spring(end).also { it.maxX = Float.MAX_VALUE }.snap(0f)
     }
 
     private fun clearSpacer(statusBar: View) {

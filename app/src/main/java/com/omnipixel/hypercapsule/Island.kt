@@ -64,6 +64,8 @@ object Island {
 
     fun handlesNotification(key: String): Boolean = controller?.handlesNotification(key) ?: false
     fun handlesScreenRecord(): Boolean = runCatching { controller?.handlesScreenRecord() ?: false }.getOrDefault(false)
+    fun shouldHideIslandIcons(): Boolean = controller?.config?.let { it.enabled && it.hideIslandIcons } ?: false
+
     fun shouldHideStockChips(): Boolean = controller?.config?.let { it.enabled && it.hideStockChips } ?: false
 
     private fun post(fn: (IslandController) -> Unit) {

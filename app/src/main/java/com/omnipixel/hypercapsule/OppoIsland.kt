@@ -41,6 +41,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -277,9 +278,19 @@ internal fun OppoSurface(c: IslandController) {
             }
         }
     }
+    // Self-check: never left tucked (invisible on the RenderThread) while meant to show.
+    LaunchedEffect(Unit) {
+        while (true) { delay(2000); c.windowRef.healTuck(st.tucked) }
+    }
+    // The status bar dips and dims while the cards are out.
+    LaunchedEffect(Unit) {
+        snapshotFlow { st.cards.any { it.shown } }.collect { StatusBarBridge.dip(it) }
+    }
     // Brackets "( )" when more activities wait behind the one in the pill: spring out of its ends.
     val others = (c.display as? Display.Compact)?.bubbles?.size ?: 0
     LaunchedEffect(others > 0) {
+        // The brackets springing out push the nearest icons a little.
+        if (others > 0) StatusBarBridge.nudge(geo.h * 0.2f * 0.6f, 380L)
         st.brackets.animateTo(if (others > 0) 1f else 0f,
             if (others > 0) spring(dampingRatio = 0.55f, stiffness = 380f) else tween(160))
     }
@@ -394,8 +405,9 @@ private suspend fun OState.contentOut(ms: Int = 150) = content.animateTo(0f, twe
 
 /** Status bar room: only on real changes (each one makes the status bar relayout for a while). */
 private var lastFootprint = -1
-private fun IslandController.footprint(geo: OGeo, w: Float) {
-    val reach = if (w <= 0f) 0 else (w / 2f + (if ((display as? Display.Compact)?.bubbles?.isNotEmpty() == true) geo.h * 0.25f else 0f) +
+/** [peak]: the width the pill will overshoot to, so the status bar makes room ahead of it. */
+private fun IslandController.footprint(geo: OGeo, w: Float, peak: Float = 1f) {
+    val reach = if (w <= 0f) 0 else (w * peak / 2f + (if ((display as? Display.Compact)?.bubbles?.isNotEmpty() == true) geo.h * 0.25f else 0f) +
         4 * geo.density).roundToInt()
     if (reach == lastFootprint || (reach > 0 && lastFootprint > 0 && abs(reach - lastFootprint) < 4 * geo.density)) return
     lastFootprint = reach
@@ -419,11 +431,13 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landi
     }
     launch { delay((firstMs * 0.3f).toLong()); contentIn() }
     // The status bar leans out with the overshoot and settles back with it.
-    StatusBarBridge.nudge((overshoot - 1f) * w() / 2f * NUDGE, (firstMs + 500).toLong())
+    StatusBarBridge.nudge((overshoot - 1f) * w() / 2f * NUDGE, (firstMs + 500).toLong(), scale = !landing)
     pillW.animateTo(w() * overshoot, tween(firstMs, easing = Decelerate))
     delay(50)
     pillW.animateTo(w(), tween(450, easing = Standard))
     if (abs(pillW.value - w()) > 1f) pillW.animateTo(w(), spring(dampingRatio = 0.9f, stiffness = 500f))
+    // Settled: the room can shrink back to the resting width (icons return after the pill).
+    c.footprint(geo, w())
 }
 
 /** Dot over the camera (~45 ms), then stretch. */
@@ -432,8 +446,10 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     content.snapTo(0f)
     val key = pill?.key ?: return@coroutineScope
     val w = awaitWidth(key, geo)
-    c.footprint(geo, w)
+    // Room for the overshoot first; the icons get a head start before the pill grows.
+    c.footprint(geo, w, OVERSHOOT)
     val landing = c.emergeSeq != handledEmerge
+    if (!landing) delay(ROOM_LEAD_MS)
     handledEmerge = c.emergeSeq
     if (landing) {
         // An app's window is flying into the island: no dot. The island takes over in solid
@@ -485,8 +501,8 @@ private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pi
         }
         setPill(c)
         val w = awaitWidth(t.key, geo)
-        c.footprint(geo, w)
-        delay(30)
+        c.footprint(geo, w, OVERSHOOT)
+        delay(ROOM_LEAD_MS)
         grow(c, geo, w, landing = false, firstMs = 200)
     } else {
         coroutineScope {
@@ -503,7 +519,9 @@ private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pi
     // Follow later width changes (timer digits, "Fast charging"…).
     snapshotFlow { measured[t.key] ?: 0 }.collect { w ->
         if (w > 0 && abs(pillW.targetValue - w) > 1f) {
-            c.footprint(geo, w.toFloat())
+            val wider = w > pillW.targetValue
+            c.footprint(geo, w.toFloat(), if (wider) 1.04f else 1f)
+            if (wider) delay(ROOM_LEAD_MS)
             pillW.animateTo(w.toFloat(), spring(dampingRatio = 0.9f, stiffness = 500f))
         }
     }
@@ -675,6 +693,8 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 }
 
 private const val OVERSHOOT = 1.16f
+/** The status bar starts making room this long before the pill grows (icons stay ahead). */
+private const val ROOM_LEAD_MS = 32L
 /** Pill fading in over an app's window landing in the island. */
 private const val LAND_FADE_MS = 50
 /** Settled cards: wash opacity over the blur behind them, and that blur's radius (px). */
@@ -688,7 +708,7 @@ private val SMOKE_END = Color(0xFF3A3A37)
 /** ColorOS cascade: each droplet leaves the island this long after the one below it. */
 private const val CASCADE_MS = 12L
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
-private const val NUDGE = 0.12f
+private const val NUDGE = 0.3f
 private const val HIDE_DEBOUNCE_MS = 120L
 private const val FAST_HIDE_MS = 190L
 private const val LONG_PRESS_MS = 500L
@@ -780,25 +800,30 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         val tint = cd.tint.value.coerceIn(0f, 1f)
         // Black while it drips out of the pill; the colour comes in as it detaches. Settled, the
         // card is a translucent wash (ColorOS media card) over a soft blur of what's behind it.
-        val glass = st.blurOn
+        // The blur region only exists once the card has its final corners: SurfaceFlinger applies
+        // a new region's radius late, so a region added mid-drop showed square corners for a
+        // frame. Until then the card is opaque (black → wash), as ColorOS's falling droplets are.
+        val glass = st.blurOn && cd.settle() >= 0.999f && cd.mode == CardMode.Drop || st.blurOn && cd.mode == CardMode.Regrow && cd.regrow.value >= 0.999f
         val wash = if (!glass) 1f else if (cd.media) WASH_ALPHA else SMOKE_ALPHA
         // The blur drawable clears what's under it (a hole the blur shows through): draw it first,
         // then the black and the wash over it (drawn after, it erased the black: pale flashes).
         if (glass && tint > 0f) st.blur?.draw(this, cd, r.l, r.t, r.r, r.b, corner, BLUR_PX.roundToInt(), alpha * tint)
-        drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * (if (glass) 1f - tint else 1f))
+        // Black under the wash such that the card's total opacity goes from 1 to the material's
+        // (never dips mid-way and shows the blur through a half-black card).
+        val baseA = if (glass) 1f - tint * (1f - wash) / (1f - tint * wash).coerceAtLeast(0.001f) else 1f
+        drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * baseA)
         if (tint > 0f) {
-            cardPath.reset()
-            cardPath.addRoundRect(androidx.compose.ui.geometry.RoundRect(r.l, r.t, r.r, r.b, CornerRadius(corner)))
-            clipPath(cardPath) {
-                val a = alpha * tint * wash
-                // Dark wash of the card's colour, warmer on the left, a little cooler on the right.
-                drawRect(Brush.horizontalGradient(listOf(cd.color, cd.color2), startX = r.l, endX = r.r),
-                    Offset(r.l, r.t), Size(r.w, r.h), alpha = a)
-                // The art's colour bleeding softly out from behind it (top left).
+            // Rounded-rect draws with the gradients as brushes (no clipPath: an anti-aliased path
+            // clip cost several ms of GPU a frame).
+            val a = alpha * tint * wash
+            val cr = CornerRadius(corner)
+            drawRoundRect(Brush.horizontalGradient(listOf(cd.color, cd.color2), startX = r.l, endX = r.r),
+                Offset(r.l, r.t), Size(r.w, r.h), cr, alpha = a)
+            // Media: the art's colour bleeding softly out from behind it (top left).
+            if (cd.media) {
                 val gx = r.l + 58 * geo.density; val gy = r.t + 58 * geo.density
-                val gr = r.w * 0.5f
-                if (cd.media) drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.45f), 1f to Color.Transparent,
-                    center = Offset(gx, gy), radius = gr), gr, Offset(gx, gy), alpha = alpha * tint)
+                drawRoundRect(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.45f), 1f to Color.Transparent,
+                    center = Offset(gx, gy), radius = r.w * 0.5f), Offset(r.l, r.t), Size(r.w, r.h), cr, alpha = alpha * tint)
             }
         }
         val neck = cd.neck()
@@ -878,8 +903,10 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
                     // tap's expand doesn't have to build them in its first frame.
                     scope.launch { st.pressX.animateTo(0.985f, tween(80)) }
                     scope.launch { st.pressY.animateTo(0.965f, tween(80)) }
+                    StatusBarBridge.lean(true)
                     st.warmCards(c)
                     fun release(vx: Float = 0f) {
+                        StatusBarBridge.lean(false)
                         scope.launch { st.pressX.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 700f)) }
                         scope.launch { st.pressY.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 700f)) }
                         scope.launch { st.dragX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 450f), initialVelocity = vx * 0.5f) }
@@ -1149,6 +1176,7 @@ private fun toneColor(t: Tone, s: androidx.compose.material3.ColorScheme): Color
     Tone.Negative -> Expressive.Negative
     Tone.Muted -> s.onSurfaceVariant
     Tone.OnSurface -> s.onSurface
+    Tone.ClockBlue -> Color(0xFF4A86FF)
 }
 
 // ---------------------------------------------------------------- pill content
@@ -1257,11 +1285,17 @@ private fun RollingChar(ch: Char, style: TextStyle) {
         if (ch == shown) return@LaunchedEffect
         previous = shown
         shown = ch
-        p.snapTo(0f)
-        p.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 520f))
-        previous = null
+        try {
+            p.snapTo(0f)
+            p.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 520f))
+        } finally {
+            // Interrupted by the next tick (a stopwatch ticks constantly): never leave the old
+            // digit stranded mid-roll.
+            previous = null
+        }
     }
-    Box(Modifier.onSizeChanged { hPx = it.height }) {
+    // Clipped to its own line box: a rolling digit never draws above or below the text line.
+    Box(Modifier.onSizeChanged { hPx = it.height }.clipToBounds()) {
         previous?.let { old ->
             BasicText(old.toString(), style = style, modifier = Modifier.graphicsLayer {
                 val v = p.value.coerceIn(0f, 1f)

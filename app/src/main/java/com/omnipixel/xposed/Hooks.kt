@@ -18,6 +18,7 @@ import de.robv.android.xposed.XposedHelpers
 object Hooks {
     /** hook name -> "ok" or an error message; reported to the settings app. */
     val status = linkedMapOf<String, String>()
+    @Volatile private var lastIconFlow: String? = null
 
     private const val PHONE_STATUS_BAR_VIEW = "com.android.systemui.statusbar.phone.PhoneStatusBarView"
     private const val ANIMATION_SCHEDULER = "com.android.systemui.statusbar.events.SystemStatusAnimationSchedulerImpl"
@@ -61,6 +62,44 @@ object Hooks {
                 if (Island.onChargingStarted(level)) p.result = null // swallow the stock animation
             })
             chargingHookActive = true
+        }
+
+        hook("notifIconsWithChips") {
+            // Android hides the status bar's notification icons whenever an ongoing-activity chip
+            // is visible. The island replaces those chips, so log what the flow combines.
+            val cls = XposedHelpers.findClass("com.android.systemui.statusbar.pipeline.shared.ui.viewmodel.HomeStatusBarViewModelImpl\$isNotificationIconContainerVisibleFlow\$1", cl)
+            XposedBridge.hookAllMethods(cls, "invoke", before { p ->
+                val desc = p.args.dropLast(1).joinToString { a -> if (a is Boolean) a.toString() else (a?.javaClass?.simpleName ?: "null") }
+                if (desc != lastIconFlow) { lastIconFlow = desc; log("iconFlow invoke($desc)") }
+                // (shouldBeVisible, anyChipVisible, ?, disableFlags): chips the island replaces
+                // mustn't hide the icons; the island makes room by hiding only those under it.
+                if (p.args.size >= 3 && p.args[1] == true && Island.shouldHideStockChips()) p.args[1] = false
+                status["notifIconFlow"] = desc
+            })
+        }
+
+        hook("islandIcons") {
+            // The status bar's notification icons, minus those the island shows (the
+            // notification stays in the shade). The view data class is shared with AOD / shelf
+            // icons, so only filter when the status bar's view model builds it.
+            val cls = XposedHelpers.findClass("com.android.systemui.statusbar.notification.icon.ui.viewmodel.NotificationIconsViewData", cl)
+            val n = XposedBridge.hookAllConstructors(cls, before { p ->
+                if (!Island.shouldHideIslandIcons()) return@before
+                val i = p.args.indexOfFirst { it is List<*> }
+                if (i < 0) return@before
+                val list = p.args[i] as List<*>
+                if (list.isEmpty()) return@before
+                if (Throwable().stackTrace.none { "StatusBarViewModel" in it.className || "StatusBarIcon" in it.className }) return@before
+                val kept = list.filter { info ->
+                    val key = runCatching { XposedHelpers.getObjectField(info, "notifKey") as? String }.getOrNull()
+                    key == null || !Island.handlesNotification(key)
+                }
+                if (kept.size != list.size) {
+                    p.args[i] = java.util.ArrayList(kept)
+                    status["islandIconsHidden"] = "${list.size - kept.size} of ${list.size}"
+                }
+            }).size
+            check(n > 0) { "NotificationIconsViewData has no constructors" }
         }
 
         hook("stockChips") {

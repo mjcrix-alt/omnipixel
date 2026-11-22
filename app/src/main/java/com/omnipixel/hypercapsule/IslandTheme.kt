@@ -80,6 +80,7 @@ fun Tone.color(): Color {
         Tone.Negative -> Expressive.Negative
         Tone.Muted -> s.onSurfaceVariant
         Tone.OnSurface -> s.onSurface
+        Tone.ClockBlue -> androidx.compose.ui.graphics.Color(0xFF4A86FF)
     }
 }
 

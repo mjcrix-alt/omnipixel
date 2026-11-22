@@ -196,13 +196,20 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         surface to sc
     }.getOrDefault(null to null)
 
+    private fun renderNode(v: View): String = runCatching {
+        val f = View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true }
+        val n = f.get(v) as android.graphics.RenderNode
+        "a=${n.alpha} s=${n.scaleX}/${n.scaleY}"
+    }.getOrElse { "?" }
+
     /** One line for the status report. */
     fun health(): String {
         val v = view ?: return "no view"
         val (surface, sc) = surfaceState(v)
         val since = if (lastDraw == 0L) "never" else "${android.os.SystemClock.uptimeMillis() - lastDraw} ms ago"
         return "attached=${v.isAttachedToWindow} visibility=${v.windowVisibility} surface=$surface sc=$sc " +
-            "lastFrame=$since heals=$heals${if (lastHeal.isNotEmpty()) " ($lastHeal)" else ""}"
+            "lastFrame=$since heals=$heals${if (lastHeal.isNotEmpty()) " ($lastHeal)" else ""} " +
+            "rtTucked=$rtTucked view(a=${v.alpha} s=${v.scaleX}) node(${renderNode(v)})"
     }
 
     /**
@@ -322,8 +329,33 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.SCALE_X, sx, ms, curve)
             com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.SCALE_Y, sy, ms, curve)
             com.omnipixel.xposed.RtAnim.animate(v, com.omnipixel.xposed.RtAnim.ALPHA, 0f, ms, curve)
+            rtTucked = true
             Hooks.status["rtTuck"] = com.omnipixel.xposed.RtAnim.status
         }.onFailure { controller.log("tuck: $it") }
+    }
+
+    /** Tucked by a RenderNodeAnimator (the View's own properties don't show it). */
+    @Volatile var rtTucked = false
+        private set
+
+    /** Sets the RenderNode's alpha / scale to 1 even if the View's fields already say 1. */
+    private fun forceShown(v: View) {
+        val rt = com.omnipixel.xposed.RtAnim
+        rt.cancel(v, rt.SCALE_X); rt.cancel(v, rt.SCALE_Y); rt.cancel(v, rt.ALPHA)
+        v.alpha = 0.99f; v.alpha = 1f
+        v.scaleX = 0.99f; v.scaleX = 1f
+        v.scaleY = 0.99f; v.scaleY = 1f
+    }
+
+    /** Self-check: tucked on the RenderThread while the island means to be shown → show it. */
+    fun healTuck(shouldBeTucked: Boolean) {
+        val v = view ?: return
+        if (rtTucked && !shouldBeTucked) {
+            controller.log("island tucked on the RenderThread while it should show: untucking")
+            Hooks.status["tuckHeal"] = "healed at ${android.os.SystemClock.uptimeMillis()}"
+            rtTucked = false
+            forceShown(v)
+        }
     }
 
     /** Undo [tuck]: at once (nothing visible yet) or animated from wherever it got to. */
@@ -331,15 +363,16 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         runCatching {
             val v = view ?: return
             val rt = com.omnipixel.xposed.RtAnim
-            if (v.scaleX == 1f && v.scaleY == 1f && v.alpha == 1f) return
+            // RenderNodeAnimators (tuck) change only the RenderNode: the View's own alpha / scale
+            // still read 1 after a tuck, so they can't tell us whether it's tucked (checking them
+            // left the island invisible after returning from an app). Track it ourselves.
+            if (!rtTucked && v.scaleX == 1f && v.scaleY == 1f && v.alpha == 1f) return
+            rtTucked = false
             v.animate().cancel()
             if (animated) {
                 val curve = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
                 rt.animate(v, rt.SCALE_X, 1f, 180, curve); rt.animate(v, rt.SCALE_Y, 1f, 180, curve); rt.animate(v, rt.ALPHA, 1f, 180, curve)
-            } else {
-                rt.cancel(v, rt.SCALE_X); rt.cancel(v, rt.SCALE_Y); rt.cancel(v, rt.ALPHA)
-                v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f
-            }
+            } else forceShown(v)
         }.onFailure { controller.log("untuck: $it") }
     }
 

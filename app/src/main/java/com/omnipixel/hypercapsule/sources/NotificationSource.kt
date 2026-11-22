@@ -199,7 +199,9 @@ class NotificationSource(private val c: IslandController) {
         // the time is a "metric" with a zero point on the elapsedRealtime clock.
         val metric = if (chrono) null else metricOf(x)
         val metricBase = metric?.chronoBase
-        val stopwatch = n.category == CATEGORY_STOPWATCH || (chrono && !countDown) ||
+        // Clock says which it is in its channel ("Stopwatch v2" / timers); else guess.
+        val channel = n.channelId?.lowercase().orEmpty()
+        val stopwatch = if ("stopwatch" in channel) true else if ("timer" in channel) false else n.category == CATEGORY_STOPWATCH || (chrono && !countDown) ||
             metric?.label?.contains("stopwatch", ignoreCase = true) == true ||
             (metricBase != null && metric?.countDown != true)
         val title = x.text(Notification.EXTRA_TITLE) ?: metric?.label ?: if (stopwatch) "Stopwatch" else "Timer"
@@ -207,12 +209,12 @@ class NotificationSource(private val c: IslandController) {
         return LiveActivity(
             id = sbn.key,
             kind = ActivityKind.TIMER,
-            leading = Glyph.Vector(if (stopwatch) Icons.Rounded.AvTimer else Icons.Rounded.Timer, Tone.Tertiary),
+            leading = if (stopwatch) Glyph.Vector(Icons.Rounded.AvTimer, Tone.ClockBlue) else Glyph.Vector(com.omnipixel.hypercapsule.Glyphs.Hourglass, Tone.ClockBlue),
             trailing = when {
-                chrono -> Trailing.Chrono(n.`when`, countDown, Tone.Tertiary)
-                metricBase != null -> Trailing.Chrono(metricBase, metric?.countDown == true, Tone.Tertiary)
-                metric?.text != null -> Trailing.Text(metric.text, Tone.Tertiary)
-                else -> Trailing.Text(shortText(x) ?: text ?: title, Tone.Tertiary)
+                chrono -> Trailing.Chrono(n.`when`, countDown, Tone.ClockBlue)
+                metricBase != null -> Trailing.Chrono(metricBase, metric?.countDown == true, Tone.ClockBlue)
+                metric?.text != null -> Trailing.Text(metric.text, Tone.ClockBlue)
+                else -> Trailing.Text(shortText(x) ?: text ?: title, Tone.ClockBlue)
             },
             title = title,
             subtitle = if (chrono || metricBase != null) text else null,

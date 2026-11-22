@@ -16,6 +16,7 @@ import java.util.WeakHashMap
 object RtAnim {
     // RenderNodeAnimator property ids.
     const val TRANSLATION_X = 0
+    const val TRANSLATION_Y = 1
     const val SCALE_X = 3
     const val SCALE_Y = 4
     const val ALPHA = 11
@@ -69,6 +70,7 @@ object RtAnim {
         val a = v.animate().setDuration(ms).setInterpolator(interp).setStartDelay(delay)
         when (property) {
             TRANSLATION_X -> a.translationX(to)
+            TRANSLATION_Y -> a.translationY(to)
             SCALE_X -> a.scaleX(to)
             SCALE_Y -> a.scaleY(to)
             ALPHA -> a.alpha(to)

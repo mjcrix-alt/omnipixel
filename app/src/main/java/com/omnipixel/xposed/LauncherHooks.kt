@@ -114,6 +114,9 @@ object LauncherHooks {
                     val cur = p.args[0] as? RectF ?: return@before
                     // Per frame: cached target, no allocations beyond the hook itself.
                     val pill = flightPill.getOrPut(factoryObj) { pillRect(factoryPkg[factoryObj]) } ?: return@before
+                    // A flick's upward speed can carry the rect's top past the pill (and off the
+                    // screen, where it was cut flat): never above the pill's top.
+                    if (cur.top < pill.top) cur.offset(0f, pill.top - cur.top)
                     val ratio = maxOf(cur.width() / pill.width(), cur.height() / pill.height())
                     lastRatio[factoryObj] = ratio
                     // The app turns into island black as it flies (a miniature of its UI shrinking

@@ -120,6 +120,8 @@ data class Config(
     val showRemoteMedia: Boolean = false,
     /** The Pixel's own media player (shade, Quick Settings, lock screen) in the ColorOS card style. */
     val shadeMediaOppo: Boolean = true,
+    /** Hide a notification's status bar icon while the island shows it (it stays in the shade). */
+    val hideIslandIcons: Boolean = true,
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
     // Calibration around the punch-hole (dp).
@@ -154,6 +156,7 @@ data class Config(
         put("appMotion", appMotion)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
+        put("hideIslandIcons", hideIslandIcons)
         put("pausedHideMs", pausedHideMs)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
@@ -199,6 +202,7 @@ data class Config(
                     appMotion = o.optBoolean("appMotion", d.appMotion),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
+                    hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),
                     pausedHideMs = o.optLong("pausedHideMs", d.pausedHideMs),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
