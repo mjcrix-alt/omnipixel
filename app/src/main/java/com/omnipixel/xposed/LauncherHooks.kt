@@ -212,8 +212,8 @@ object LauncherHooks {
             fun f(n: String) = XposedHelpers.getFloatField(config, n)
             val before = "x=${f("stiffnessX")}/${f("dampingX")} y=${f("stiffnessY")}/${f("dampingY")} rect=${f("rectStiffness")} " +
                 "maxV=${XposedHelpers.getIntField(config, "maxVelocityPxPerS")} tracking=${XposedHelpers.getIntField(config, "tracking")}"
-            XposedHelpers.setFloatField(config, "stiffnessX", f("stiffnessX") * 0.55f)
-            XposedHelpers.setFloatField(config, "stiffnessY", f("stiffnessY") * 0.55f)
+            XposedHelpers.setFloatField(config, "stiffnessX", f("stiffnessX") * 0.4f)
+            XposedHelpers.setFloatField(config, "stiffnessY", f("stiffnessY") * 0.4f)
             XposedHelpers.setFloatField(config, "dampingX", 1f)
             XposedHelpers.setFloatField(config, "dampingY", 1f)
             XposedHelpers.setFloatField(config, "rectStiffness", f("rectStiffness") * 1.25f)

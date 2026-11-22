@@ -238,6 +238,19 @@ class IslandController(val ctx: Context) {
         if (pkg == prev) return
         // Just launched an app from the island: the task stack still reports the old top for a
         // moment; don't let that bring the pill back mid-launch.
+        // Swiping home from an app with an island activity: the launcher is reported on top as
+        // soon as the gesture starts, while you still hold the app. Keep its activity hidden until
+        // the window actually flies into the island (emerge on release), or a moment passes.
+        if (pkg == Ipc.LAUNCHER_PKG && prev != null && prev != pkg && config.flyIntoIsland && !holdExpired &&
+            activities.values.any { it.pkg == prev && it.kind in config.activities }) {
+            if (heldPkg == null) {
+                heldPkg = prev
+                main.removeCallbacks(releaseHold)
+                main.postDelayed(releaseHold, HOLD_MS)
+            }
+            return
+        }
+        holdExpired = false
         val sinceLaunch = SystemClock.uptimeMillis() - launchedAt
         if (launchedPkg != null && pkg != launchedPkg && sinceLaunch < LAUNCH_GRACE_MS) {
             main.removeCallbacks(recheckForeground)
@@ -304,7 +317,21 @@ class IslandController(val ctx: Context) {
     private var leftAt = 0L
 
     /** Pixel Launcher: [pkg]'s window has just flown into the camera. Come out of it now. */
+    /** App kept hidden while its window is still being swiped home (see onForegroundApp). */
+    private var heldPkg: String? = null
+    private var holdExpired = false
+    private val releaseHold = Runnable {
+        if (heldPkg != null) {
+            heldPkg = null
+            holdExpired = true
+            foreground.refresh()
+            holdExpired = false
+        }
+    }
+
     fun onSwipedIntoIsland(pkg: String) {
+        main.removeCallbacks(releaseHold)
+        heldPkg = null
         if (!config.flyIntoIsland) return
         main.removeCallbacks(recheckForeground)
         main.postDelayed(recheckForeground, LEFT_GRACE_MS + 50)
@@ -871,6 +898,7 @@ class IslandController(val ctx: Context) {
         private const val SLIDER_TICK_MIN_MS = 18L
         private const val HEALTH_MS = 5000L
         private const val LAUNCH_GRACE_MS = 1000L
+        private const val HOLD_MS = 1500L
         private const val CHARGING_COOLDOWN_MS = 30_000L
         /** OPPO: paused media leaves the pill after this long. */
         const val QUIET_AFTER_MS = 5000L
