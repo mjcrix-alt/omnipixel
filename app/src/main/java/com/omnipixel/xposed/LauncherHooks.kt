@@ -162,7 +162,10 @@ object LauncherHooks {
     private fun emerge(pkg: String) {
         val ctx = app ?: return
         runCatching {
+            // Foreground: background-queue delivery took ~130 ms, so the island came out of the
+            // camera after the window had already gone in.
             ctx.sendBroadcast(Intent(Ipc.ACTION_ISLAND_EMERGE).setPackage(Ipc.SYSTEMUI_PKG)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 .putExtra(Ipc.EXTRA_PACKAGE, pkg))
         }.onFailure { log("emerge: $it") }
     }
