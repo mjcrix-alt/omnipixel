@@ -55,11 +55,18 @@ internal class CardBlur(private val view: View, private val onEnabled: (Boolean)
         }.onFailure { broken = true; onEnabled(false); android.util.Log.w("OmniPixel", "card blur: $it") }.getOrNull()
     }
 
+    /** Create the card's drawable ahead of its first frame (not mid-animation). */
+    fun prepare(key: Any) { drawable(key) }
+
+    private val lastRadius = WeakHashMap<Any, Int>()
+
     fun draw(scope: DrawScope, key: Any, l: Float, t: Float, r: Float, b: Float, corner: Float, radius: Int, alpha: Float) {
         if (radius <= 0 || alpha <= 0.01f) return
         val d = drawable(key) ?: return
         runCatching {
-            setRadius?.invoke(d, radius)
+            // The radius is set once (changing it re-uploads the blur region); only alpha and the
+            // rect animate.
+            if (lastRadius[key] != radius) { setRadius?.invoke(d, radius); lastRadius[key] = radius }
             setCorner?.invoke(d, corner)
             d.alpha = (alpha.coerceIn(0f, 1f) * 255).roundToInt()
             d.setBounds(l.roundToInt(), t.roundToInt(), r.roundToInt(), b.roundToInt())

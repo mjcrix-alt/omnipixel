@@ -112,8 +112,8 @@ object LauncherHooks {
                     val factoryObj = XposedHelpers.getObjectField(p.thisObject, "mAnimationFactory") ?: return@before
                     if (factoryObj !in redirected) return@before
                     val cur = p.args[0] as? RectF ?: return@before
-                    val pkg = factoryPkg[factoryObj]
-                    val pill = pillRect(pkg) ?: return@before
+                    // Per frame: cached target, no allocations beyond the hook itself.
+                    val pill = flightPill.getOrPut(factoryObj) { pillRect(factoryPkg[factoryObj]) } ?: return@before
                     val ratio = maxOf(cur.width() / pill.width(), cur.height() / pill.height())
                     lastRatio[factoryObj] = ratio
                     // The app turns into island black as it flies (a miniature of its UI shrinking
@@ -218,6 +218,9 @@ object LauncherHooks {
     private val startRatio = WeakHashMap<Any, Float>()
     private val factoryLeash = WeakHashMap<Any, SurfaceControl>()
     private val blackLayers = WeakHashMap<Any, SurfaceControl>()
+    private val lastBlack = WeakHashMap<Any, Float>()
+    private val flightPill = WeakHashMap<Any, RectF?>()
+    private val tx by lazy { SurfaceControl.Transaction() }
     private const val BLACK_FROM = 0.3f
     private const val BLACK_TO = 0.75f
 
@@ -250,7 +253,7 @@ object LauncherHooks {
                 }, 2500)
                 return
             }
-            if (sc.isValid) SurfaceControl.Transaction().setAlpha(sc, alpha).apply()
+            if (sc.isValid && alpha != lastBlack[anim]) { lastBlack[anim] = alpha; tx.setAlpha(sc, alpha).apply() }
         }.onFailure { log("black: $it"); factoryLeash.remove(anim) }
     }
     private val factoryPkg = WeakHashMap<Any, String>()

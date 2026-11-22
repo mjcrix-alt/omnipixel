@@ -109,7 +109,7 @@ fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
     Row(Modifier.fillMaxWidth()) {
         Box(Modifier.reveal(0)) { FlipArt((a.leading as? Glyph.Picture)?.bitmap, a.title, ART, accent) }
         Spacer(Modifier.width(ART_GAP))
-        Column(Modifier.weight(1f).height(ART + 12.dp)) {
+        Column(Modifier.weight(1f).height(ART + 2.dp)) {
             TitleBlock(a.title, a.subtitle, m.appIcon, visible, Modifier.reveal(1))
             Spacer(Modifier.weight(1f))
             // Always there (a track change can briefly report no duration; the card mustn't jump).

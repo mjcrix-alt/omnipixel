@@ -261,7 +261,7 @@ fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, op
     Column(
         if (oppo) Modifier.width(width).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp)
         else Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(if (oppo) 8.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (oppo) 10.dp else 14.dp),
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
             if (oppo) OppoMediaCard(a, a.media, c) else MediaCard(a, a.media, c)
@@ -592,11 +592,12 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
     val bar = a.progress ?: level
     Row(Modifier.fillMaxWidth()) {
         Box(
-            Modifier.reveal(0).size(ART).clip(RoundedCornerShape(ART * 0.11f)).background(accent.copy(alpha = 0.16f)),
+            Modifier.reveal(0).size(ART).clip(RoundedCornerShape(ART * 0.11f)).background(Color.Black.copy(alpha = 0.28f)),
             contentAlignment = Alignment.Center,
         ) { AliveGlyph(a, accent, visible) }
         Spacer(Modifier.width(ART_GAP))
-        Column(Modifier.weight(1f).heightIn(min = ART + 12.dp)) {
+        val tall = a.strength != null || bar != null
+        Column(Modifier.weight(1f).then(if (tall) Modifier.height(ART + 2.dp) else Modifier.heightIn(min = ART))) {
             if (value != null) TitleBlock(value, a.title, icon, visible, Modifier.reveal(1), big = true, rolling = true)
             else TitleBlock(a.title, a.subtitle, icon, visible, Modifier.reveal(1))
             Spacer(Modifier.weight(1f))

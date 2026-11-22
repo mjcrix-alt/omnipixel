@@ -673,7 +673,7 @@ private const val OVERSHOOT = 1.16f
 /** Pill fading in over an app's window landing in the island. */
 private const val LAND_FADE_MS = 50
 /** Settled cards: wash opacity over the blur behind them, and that blur's radius (px). */
-private const val WASH_ALPHA = 0.86f
+private const val WASH_ALPHA = 0.92f
 private const val BLUR_PX = 40f
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
 private const val NUDGE = 0.12f
@@ -766,7 +766,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         val glass = st.blurOn
         val wash = if (glass) WASH_ALPHA else 1f
         drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * (if (glass) 1f - tint else 1f))
-        if (glass && tint > 0f) st.blur?.draw(this, cd, r.l, r.t, r.r, r.b, corner, (BLUR_PX * tint).roundToInt(), alpha * tint)
+        if (glass && tint > 0f) st.blur?.draw(this, cd, r.l, r.t, r.r, r.b, corner, BLUR_PX.roundToInt(), alpha * tint)
         if (tint > 0f) {
             cardPath.reset()
             cardPath.addRoundRect(androidx.compose.ui.geometry.RoundRect(r.l, r.t, r.r, r.b, CornerRadius(corner)))
@@ -970,6 +970,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                     cd.color2 = tint2
                     cd.glow = glow
                     cd.backdrop = bd
+                    LaunchedEffect(cd) { st.blur?.prepare(cd) }
                     // Slide up when a card above goes away (after it has faded).
                     LaunchedEffect(cd) {
                         var last = Float.NaN
@@ -1094,8 +1095,8 @@ private fun lookFrom(c: Color, accent: Color? = null): CardLook {
     android.graphics.Color.colorToHSV(c.toArgb(), hsvA)
     val h = hsvA[0]
     val grey = hsvA[1] < 0.08f
-    val s = if (grey) 0.04f else (hsvA[1] * 0.55f).coerceIn(0.22f, 0.42f)
-    return CardLook(hsv(h, s * 1.1f, 0.40f), hsv(h - 20f, s * 0.75f, 0.35f),
+    val s = if (grey) 0.04f else (hsvA[1] * 0.7f).coerceIn(0.32f, 0.5f)
+    return CardLook(hsv(h, s * 1.1f, 0.36f), hsv(h - 18f, s * 0.85f, 0.31f),
         accent ?: hsv(h, (s * 1.6f).coerceAtMost(0.7f), 0.97f), hsv(h, if (grey) 0.05f else (s * 1.8f).coerceAtMost(0.8f), 0.62f), null)
 }
 
