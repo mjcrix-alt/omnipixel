@@ -26,6 +26,7 @@ import com.omnipixel.shared.Ipc
 import com.omnipixel.xposed.Hooks
 import java.lang.reflect.Proxy
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * A full-width, transparent window across the top of the screen, owned by SystemUI.
@@ -33,8 +34,13 @@ import kotlin.math.roundToInt
  * SystemUI uses for its own overlays), so the rest of the strip passes touches through.
  */
 class IslandWindow(private val ctx: Context, private val controller: IslandController) {
-    var view: ComposeView? = null
+    /** The window's root: a guard frame holding the ComposeView. */
+    var view: android.widget.FrameLayout? = null
         private set
+    private var compose: ComposeView? = null
+    private var recomposerJob: kotlinx.coroutines.Job? = null
+    private val failures = ArrayDeque<Long>()
+    private var disabled = false
     private val wm = ctx.getSystemService(WindowManager::class.java)
     private val owner = IslandOwner()
     private val touchRect = Rect()
@@ -42,10 +48,9 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
 
     fun attach() {
         val moduleCtx = moduleContext(ctx)
-        val v = ComposeView(moduleCtx).apply {
+        val v = GuardFrame(moduleCtx) { where, t -> onIslandFailure(where, t) }.apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
-            setContent { IslandRoot(controller) }
             // With FLAG_WATCH_OUTSIDE_TOUCH, a touch anywhere outside our touchable region
             // arrives as ACTION_OUTSIDE (then goes to whatever is under it as usual).
             setOnTouchListener { _, e ->
@@ -60,6 +65,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
             }
         }
         view = v
+        buildCompose(v)
 
         val density = ctx.resources.displayMetrics.density
         val lp = WindowManager.LayoutParams(
@@ -100,6 +106,74 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         params = lp
         v.viewTreeObserver.addOnDrawListener { lastDraw = android.os.SystemClock.uptimeMillis() }
         screenWidthFromWm()
+    }
+
+    // ------------------------------------------------------------ crash guard
+
+    /**
+     * The island's Compose UI runs under its own Recomposer whose coroutines have an exception
+     * handler, inside a frame that catches measure / layout / draw failures. Whatever goes wrong
+     * in the island, SystemUI keeps running: the ComposeView is rebuilt (fresh composition), and
+     * after repeated failures within a minute the island turns itself off until SystemUI restarts.
+     */
+    private fun buildCompose(root: android.widget.FrameLayout) {
+        runCatching { compose?.disposeComposition() }
+        recomposerJob?.cancel()
+        compose?.let { runCatching { root.removeView(it) } }
+        compose = null
+        if (disabled) return
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> onIslandFailure("composition", t) }
+        val context = androidx.compose.ui.platform.AndroidUiDispatcher.Main + handler
+        val recomposer = androidx.compose.runtime.Recomposer(context)
+        recomposerJob = kotlinx.coroutines.CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+        val cv = ComposeView(root.context).apply {
+            setParentCompositionContext(recomposer)
+            setContent { IslandRoot(controller) }
+        }
+        root.addView(cv, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        compose = cv
+    }
+
+    private fun onIslandFailure(where: String, t: Throwable) {
+        val trace = t.stackTraceToString().lines().take(8).joinToString(" | ")
+        controller.log("island $where failed, rebuilding: $trace")
+        Hooks.status["islandError"] = "$where: $t"
+        val now = android.os.SystemClock.uptimeMillis()
+        failures.addLast(now)
+        while (failures.isNotEmpty() && now - failures.first() > 60_000) failures.removeFirst()
+        main.post {
+            val root = view ?: return@post
+            if (failures.size > MAX_FAILURES) {
+                disabled = true
+                Hooks.status["island"] = "turned off after ${failures.size} errors in a minute (restart SystemUI to retry)"
+            }
+            runCatching { buildCompose(root) }.onFailure { controller.log("rebuild failed: $it") }
+        }
+    }
+
+    /** Root frame: a failure while measuring, laying out or drawing the island is caught here. */
+    private class GuardFrame(ctx: Context, val onFailure: (String, Throwable) -> Unit) : android.widget.FrameLayout(ctx) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            try { super.onMeasure(widthMeasureSpec, heightMeasureSpec) } catch (t: Throwable) {
+                setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+                onFailure("measure", t)
+            }
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            try { super.onLayout(changed, l, t, r, b) } catch (e: Throwable) { onFailure("layout", e) }
+        }
+
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            val save = canvas.save()
+            try { super.dispatchDraw(canvas) } catch (t: Throwable) {
+                canvas.restoreToCount(save)
+                onFailure("draw", t)
+                return
+            }
+            canvas.restoreToCount(save)
+        }
     }
 
     // ------------------------------------------------------------ health
@@ -361,6 +435,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
     companion object {
         /** WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL (hidden): above the status bar. */
         private const val TYPE_NAVIGATION_BAR_PANEL = 2024
+        private const val MAX_FAILURES = 3
         /** Tall enough for the expanded card; only the island itself is touchable. */
         private const val WINDOW_HEIGHT_DP = 320
     }

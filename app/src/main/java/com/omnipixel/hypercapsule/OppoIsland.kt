@@ -881,16 +881,21 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
     val cards = st.cards.toList()
     if (cards.isEmpty()) return
     val density = LocalDensity.current
+    val scheme = LocalScheme.current
     val cardScope = rememberCoroutineScope()
     val cardWdp = with(density) { geo.cardW.toDp() }
     Layout(
         content = {
             cards.forEach { cd ->
-                key(cd.id) {
+                // Keyed by the card object (ids can repeat while one copy fades out).
+                key(cd) {
                     val a = c.liveById(cd.id)?.also { cd.last = it } ?: cd.last
-                    // Card colour eases to a new track's art colour instead of jumping.
-                    val tint by animateColorAsState(cardTint(a), tween(420), label = "tint")
-                    val tint2 by animateColorAsState(a.media?.palette?.let { Color(it.containerEnd) } ?: cardTint(a), tween(420), label = "tint2")
+                    // Card colour eases to a new track's art colour instead of jumping. Colours
+                    // are worked out without composable calls, so every track composes the same.
+                    val base = cardTint(a, scheme)
+                    val second = a.media?.palette?.let { Color(it.containerEnd) } ?: base
+                    val tint by animateColorAsState(base, tween(420), label = "tint")
+                    val tint2 by animateColorAsState(second, tween(420), label = "tint2")
                     cd.color = tint
                     cd.color2 = tint2
                     // Slide up when a card above goes away (after it has faded).
@@ -983,18 +988,32 @@ private fun springBack(scope: CoroutineScope, cd: CardAnim) {
     if (cd.drag.value != 0f) scope.launch { cd.drag.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
 }
 
-/** Solid Material You card colour: from the album art for media, else tinted by the activity. */
-@Composable
-private fun cardTint(a: LiveActivity): Color {
-    val s = LocalScheme.current
-    if (a.kind == ActivityKind.MEDIA) a.media?.palette?.let { return Color(it.container) }
+/**
+ * Solid Material You card colour: from the album art for media, else tinted by the activity.
+ * A plain function on purpose: it used to be a composable that returned from inside an inline
+ * lambda (`palette?.let { return … }`), and whether it did changed with every track (palette not
+ * ready yet), which corrupted Compose's slot table and crashed SystemUI on "next track".
+ */
+private fun cardTint(a: LiveActivity, s: androidx.compose.material3.ColorScheme): Color {
+    val palette = if (a.kind == ActivityKind.MEDIA) a.media?.palette else null
+    if (palette != null) return Color(palette.container)
     val accent = when (val g = a.leading) {
-        is Glyph.Vector -> g.tone.color()
-        is Glyph.Glow -> g.tone.color()
+        is Glyph.Vector -> toneColor(g.tone, s)
+        is Glyph.Glow -> toneColor(g.tone, s)
         is Glyph.Mono -> g.argb?.let { Color(it) } ?: s.primary
         else -> s.primary
     }
     return lerp(s.surfaceContainerHigh, accent, 0.14f)
+}
+
+private fun toneColor(t: Tone, s: androidx.compose.material3.ColorScheme): Color = when (t) {
+    Tone.Primary -> s.primary
+    Tone.Secondary -> s.secondary
+    Tone.Tertiary -> s.tertiary
+    Tone.Positive -> Expressive.Positive
+    Tone.Negative -> Expressive.Negative
+    Tone.Muted -> s.onSurfaceVariant
+    Tone.OnSurface -> s.onSurface
 }
 
 // ---------------------------------------------------------------- pill content
@@ -1003,14 +1022,16 @@ private fun cardTint(a: LiveActivity): Color {
 private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, st: OState, onWidth: (Int) -> Unit) {
     val density = LocalDensity.current
     val hDp = with(density) { geo.h.toDp() }
-    val (leading, trailing, kind) = when (val d = pc.snapshot) {
+    val parts: Triple<Glyph, Trailing, ActivityKind?>? = when (val d = pc.snapshot) {
         is Display.Event -> Triple(d.event.leading, d.event.trailing, null)
         is Display.Compact -> {
             val a = pc.activityId?.let { c.liveById(it) } ?: d.activity
             Triple(a.leading, a.trailing, a.kind)
         }
-        else -> return
+        else -> null
     }
+    if (parts == null) return
+    val (leading, trailing, kind) = parts
     // The two sides come in one after the other (glyph first), each with a small scale.
     val lead = Modifier.graphicsLayer {
         val p = (st.content.value / 0.75f).coerceIn(0f, 1f)
