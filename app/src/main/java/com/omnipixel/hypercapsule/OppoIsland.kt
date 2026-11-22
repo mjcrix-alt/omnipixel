@@ -465,7 +465,9 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
         } else {
             pillW.snapTo(w * 1.2f); pillH.snapTo(geo.h * 1.3f)
         }
-        launch { landAlpha.animateTo(1f, tween(LAND_FADE_MS, easing = LinearEasing)) }
+        // Solid at once: it appears over the window's identical black capsule (a fade showed a
+        // grey see-through capsule for a few frames).
+        landAlpha.snapTo(1f)
         launch { pillDy.animateTo(0f, spring(dampingRatio = 1f, stiffness = 700f)) }
         coroutineScope {
             launch { pillH.animateTo(geo.h * 0.96f, tween(130, easing = Decelerate)) }

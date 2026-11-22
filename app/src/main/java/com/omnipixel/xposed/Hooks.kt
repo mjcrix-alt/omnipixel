@@ -102,6 +102,36 @@ object Hooks {
             check(n > 0) { "NotificationIconsViewData has no constructors" }
         }
 
+        hook("islandIconsLayout") {
+            // The status bar's icon container places its icons in calculateIconXTranslations():
+            // after it, icons of notifications the island shows are hidden and the ones after
+            // them move back, so there's no gap and nothing waits for SystemUI's next rebuild.
+            val cls = XposedHelpers.findClass("com.android.systemui.statusbar.phone.NotificationIconContainer", cl)
+            XposedHelpers.findAndHookMethod(cls, "calculateIconXTranslations", after { p ->
+                if (!Island.shouldHideIslandIcons()) return@after
+                val g = p.thisObject as android.view.ViewGroup
+                val states = XposedHelpers.getObjectField(g, "mIconStates") as? Map<*, *> ?: return@after
+                var shift = 0f
+                var hidden = 0
+                val kids = (0 until g.childCount).map { g.getChildAt(it) }
+                kids.forEachIndexed { i, v ->
+                    val st = states[v] ?: return@forEachIndexed
+                    val x = XposedHelpers.getFloatField(st, "mXTranslation")
+                    val key = runCatching { (XposedHelpers.getObjectField(v, "mNotification") as? android.service.notification.StatusBarNotification)?.key }.getOrNull()
+                    if (key != null && Island.handlesNotification(key)) {
+                        val next = kids.drop(i + 1).firstNotNullOfOrNull { n -> states[n]?.let { XposedHelpers.getFloatField(it, "mXTranslation") } }
+                        shift += (next ?: (x + v.width)) - x
+                        XposedHelpers.setBooleanField(st, "hidden", true)
+                        XposedHelpers.setFloatField(st, "mAlpha", 0f)
+                        hidden++
+                    } else if (shift > 0f) {
+                        XposedHelpers.setFloatField(st, "mXTranslation", x - shift)
+                    }
+                }
+                if (hidden > 0) status["islandIconsLayout"] = "hid $hidden, closed ${shift.toInt()} px"
+            })
+        }
+
         hook("stockChips") {
             val modelCls = XposedHelpers.findClass(CHIPS_MODEL, cl)
             val ctor = modelCls.getConstructor(List::class.java, List::class.java, List::class.java)

@@ -160,7 +160,11 @@ object IslandLaunch {
         val v = view
         source = null
         if (r != null && v != null && !r.isEmpty) {
-            runCatching { return ActivityOptions.makeScaleUpAnimation(v, r.left, r.top, r.width(), r.height()) }
+            // The window is revealed from the pill / card's rect outwards (Shell honours clip
+            // reveal for launches SystemUI starts). Coordinates are relative to [v] (the
+            // island window, full width at the top of the screen).
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            runCatching { return ActivityOptions.makeClipRevealAnimation(v, r.left - loc[0], r.top - loc[1], r.width(), r.height()) }
         }
         return ActivityOptions.makeBasic()
     }

@@ -125,10 +125,21 @@ object LauncherHooks {
                     val r0 = startRatio.getOrPut(factoryObj) { ratio.coerceAtLeast(1.5f) }
                     val f = ((r0 - ratio) / (r0 - 1f)).coerceIn(0f, 1f)
                     val b = ((f - BLACK_FROM) / (BLACK_TO - BLACK_FROM)).coerceIn(0f, 1f)
-                    val black = b * b * (3f - 2f * b)
+                    // Never back: the spring's size overshoot would fade the black out again and
+                    // show the app's UI inside the capsule.
+                    val black = maxOf(b * b * (3f - 2f * b), lastBlack[factoryObj] ?: 0f)
                     blackLayer(factoryObj, black)
-                        if (black >= 0.99f && ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur); emergedFrames[factoryObj] = 0 }
-                    else emergedFrames[factoryObj]?.let { emergedFrames[factoryObj] = it + 1 }
+                    if (TRACE) log("fly r=${"%.2f".format(ratio)} f=${"%.2f".format(f)} black=${"%.2f".format(black)} rect=${cur.toShortString()} emerged=${emergedFrames[factoryObj]} leash=${factoryLeash[factoryObj]?.isValid} layer=${blackLayers[factoryObj]?.isValid}")
+                        val justEmerged = black >= 0.99f && ratio <= EMERGE_RATIO &&
+                        pendingEmerge.remove(factoryObj)?.let { emerge(it, cur); emergedFrames[factoryObj] = 0; true } == true
+                    // (The counter must advance on every later frame: it sat in an else branch of
+                    // the emerge condition, which stays true, so the window never went away.)
+                    if (!justEmerged) emergedFrames[factoryObj]?.let { n ->
+                        emergedFrames[factoryObj] = n + 1
+                        // The island's black capsule is on screen at the window's rect now: hide the
+                        // window's leash itself too (its content showed as a ghost while the
+                        // launcher finished the gesture).
+                    }
                 })
 
             // Island-bound flights get their own springs (see islandSprings).
@@ -155,8 +166,12 @@ object LauncherHooks {
                 // Solid (turning black) until the island has taken over at the window's rect, then
                 // gone within a few frames: the island's identical black capsule is above it, and
                 // the window must not outlive its black layer (its content showed again at the end).
-                val n = emergedFrames[anim] ?: return@after
-                p.result = (1f - (n + 1) / 3f).coerceIn(0f, 1f)
+                // Until then fully opaque: the stock alpha fades the window out early, which showed
+                // the wallpaper through it instead of the island black.
+                val n = emergedFrames[anim] ?: run { p.result = 1f; return@after }
+                // The island hears about the handover ~30–60 ms later (a broadcast): keep the black
+                // window until it has surely drawn its identical black capsule, then go at once.
+                p.result = if (n < HANDOVER_FRAMES) 1f else 0f
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -226,6 +241,8 @@ object LauncherHooks {
     private val blackLayers = WeakHashMap<Any, SurfaceControl>()
     private val lastBlack = WeakHashMap<Any, Float>()
     private val emergedFrames = WeakHashMap<Any, Int>()
+    private const val TRACE = false
+    private const val HANDOVER_FRAMES = 10
     private val flightPill = WeakHashMap<Any, RectF?>()
     private val tx by lazy { SurfaceControl.Transaction() }
     private const val BLACK_FROM = 0.3f

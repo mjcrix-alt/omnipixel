@@ -89,7 +89,7 @@ import kotlin.math.roundToInt
 @Composable
 fun GlyphView(g: Glyph, size: Dp) {
     when (g) {
-        is Glyph.Vector -> Image(
+        is Glyph.Vector -> if (g.icon === Glyphs.Hourglass) HourglassGlyph(g.tone.color(), size) else Image(
             painter = rememberVectorPainter(g.icon),
             contentDescription = null,
             colorFilter = ColorFilter.tint(g.tone.color()),
@@ -713,7 +713,8 @@ private fun DeviceRow(d: HotspotDevice, accent: Color, setBlocked: (Boolean) -> 
 @Composable
 private fun LeadIcon(g: Glyph, accent: Color) {
     when (g) {
-        is Glyph.Vector -> Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(34.dp))
+        is Glyph.Vector -> if (g.icon === Glyphs.Hourglass) HourglassGlyph(accent, 34.dp)
+            else Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(34.dp))
         is Glyph.Glow -> Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(34.dp))
         is Glyph.Mono -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(30.dp))
         is Glyph.Picture -> GlyphView(g, 40.dp)

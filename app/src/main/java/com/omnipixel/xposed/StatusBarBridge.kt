@@ -1,6 +1,7 @@
 package com.omnipixel.xposed
 
 import android.view.View
+import com.omnipixel.hypercapsule.Island
 import android.view.ViewGroup
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
@@ -139,6 +140,15 @@ object StatusBarBridge {
         // Only something that stays (the clock, chips) clashing pushes the side off; notification
         // icons are faded one by one above, nearest the island first.
         val clashing = leaves(start, skip = notif).filter { it.alpha > 0f && drawnLeft(it, start) + it.width * it.scaleX > left }
+        Hooks.status["startTree"] = run {
+            val out = StringBuilder()
+            fun walk(v: View, d: Int) {
+                if (d > 7) return
+                out.append("${"  ".repeat(d)}${v.javaClass.simpleName}#${desc(v)} x=${layoutLeft(v).toInt()} w=${v.width} v=${v.visibility}; ")
+                (v as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) walk(g.getChildAt(i), d + 1) }
+            }
+            walk(start, 0); out.toString().take(1500)
+        }
         Hooks.status["statusBarStart"] = "clash=" + clashing.joinToString { desc(it) + "@" + drawnLeft(it, start).toInt() }
         if (clashing.isNotEmpty()) pushSide(statusBar, start, toLeft = true) else unpushSide(start)
         // The start side may swing out as far as the left corner's curve allows (not the padding).
@@ -498,32 +508,94 @@ object StatusBarBridge {
 
     private val faded = WeakHashMap<View, Boolean>()
 
+    private val iconClip = WeakHashMap<View, android.animation.ValueAnimator>()
+    private val iconClipNow = WeakHashMap<View, Float>()
+    private val TAG_WIDTH = 0x0e1a0001
+    private val islandGone = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val watched = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+
+    /** Notification key of a status bar icon view (StatusBarIconView.getNotification()). */
+    private fun iconKey(v: View): String? = runCatching {
+        (v.javaClass.getMethod("getNotification").invoke(v) as? android.service.notification.StatusBarNotification)?.key
+    }.getOrNull() ?: runCatching { (XposedHelpers.getObjectField(v, "mNotification") as? android.service.notification.StatusBarNotification)?.key }.getOrNull()
+
+    /**
+     * Left side: (1) icons of notifications the island shows are GONE (the container packs the
+     * rest next to the clock; the notification stays in the shade); (2) the icons the island
+     * would cover (nearest it) are cut off by one clip on the container at an icon boundary.
+     * Nothing per-icon is animated, so nothing can be left behind: earlier per-icon RenderNode
+     * fades outlived the container's own alpha changes and left holes.
+     */
     private fun fadeColliding(statusBar: View, limit: Float) {
         val res = statusBar.resources
         val id = res.getIdentifier("notificationIcons", "id", statusBar.context.packageName)
         val icons = (if (id != 0) statusBar.findViewById<View>(id) else null) as? ViewGroup
         if (icons == null) { Hooks.status["notifIcons"] = "container not found (id=$id)"; return }
-        val loc = IntArray(2)
-        var hidden = 0
-        for (i in 0 until icons.childCount) {
-            val v = icons.getChildAt(i)
-            v.getLocationInWindow(loc)
-            // Icons are placed by the container through translationX: their drawn position is it.
-            val right = loc[0] + v.width * v.scaleX
-            val hide = right > limit
-            if (hide) hidden++
-            if (hide && v.alpha > 0f) {
-                faded[v] = true
-                RtAnim.animate(v, RtAnim.ALPHA, 0f, 140, slideCurve)
-            } else if (!hide && faded.remove(v) == true) {
-                RtAnim.animate(v, RtAnim.ALPHA, 1f, 200, slideCurve)
-            }
+        if (watched.add(icons)) {
+            // Re-apply whenever the container's icons change (added, removed, re-sorted).
+            icons.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                override fun onChildViewAdded(parent: View, child: View) { icons.post { refreshIcons() } }
+                override fun onChildViewRemoved(parent: View, child: View) {
+                    if (islandGone.remove(child)) {
+                        (child.getTag(TAG_WIDTH) as? Int)?.let { w -> child.layoutParams = child.layoutParams?.also { it.width = w } }
+                        child.visibility = View.VISIBLE
+                    }
+                    icons.post { refreshIcons() }
+                }
+            })
         }
-        val chain = generateSequence(icons as View) { it.parent as? View }.takeWhile { it !== statusBar }
-            .joinToString(">") { "${desc(it)}(a=${"%.2f".format(it.alpha)} tx=${it.translationX.toInt()} v=${it.visibility} w=${it.width})" }
-        Hooks.status["notifIcons"] = "${icons.javaClass.simpleName} ${icons.childCount} icons, $hidden under the island (limit ${limit.toInt()}); " +
-            "first=${icons.getChildAt(0)?.let { "a=${it.alpha} tx=${it.translationX.toInt()} v=${it.visibility}" }}; chain=$chain; pushed=" +
-            pushed.keys.joinToString { desc(it) }
+        // Undo any per-icon fade an earlier version left on the RenderNode.
+        faded.keys.toList().forEach { v -> RtAnim.cancel(v, RtAnim.ALPHA); v.alpha = 0.99f; v.alpha = 1f }
+        faded.clear()
+        // (1) Island activities' icons are taken out of the container's list itself (the
+        // NotificationIconsViewData filter in Hooks): hiding the views here kept their slots
+        // (gaps) or, at zero width, broke the container's measuring. Undo what older builds did.
+        for (v in islandGone.toList()) {
+            (v.getTag(TAG_WIDTH) as? Int)?.let { w -> v.layoutParams = v.layoutParams?.also { it.width = w } }
+            v.visibility = View.VISIBLE
+        }
+        if (islandGone.isNotEmpty()) { islandGone.clear(); icons.requestLayout() }
+        // (2) Clip off the icons the island would cover, at the left edge of the first one.
+        val loc = IntArray(2)
+        icons.getLocationInWindow(loc)
+        val base = loc[0] - icons.translationX
+        var clipAt: Float? = null
+        var hidden = 0
+        val visible = (0 until icons.childCount).map { icons.getChildAt(it) }.filter { it.visibility == View.VISIBLE && it.width > 0 }
+            .sortedBy { it.left + it.translationX }
+        for (v in visible) {
+            val l = v.left + v.translationX
+            if (base + l + v.width * v.scaleX > limit) { if (clipAt == null) clipAt = l; hidden++ }
+        }
+        clipIconsRight(icons, clipAt)
+        Hooks.status["notifIcons"] = "${icons.childCount} icons, ${islandGone.size} island (gone), $hidden under the island (limit ${limit.toInt()}, clip ${clipAt?.toInt()}) w=${icons.width} kids=" +
+            (0 until icons.childCount).joinToString(" ") { i -> icons.getChildAt(i).let { v -> "${v.left}+${v.translationX.toInt()}/${v.width}/v${v.visibility}/a${"%.1f".format(v.alpha)}" } }
+    }
+
+    /** Island activities changed: re-apply the icon filter now (not at SystemUI's next rebuild). */
+    fun refreshIcons() {
+        views.forEach { ref -> ref.get()?.let { sb -> runCatching {
+            val id = sb.resources.getIdentifier("notificationIcons", "id", sb.context.packageName)
+            if (id != 0) sb.findViewById<View>(id)?.let { it.requestLayout(); it.invalidate() }
+            if (translateMode) applyTranslate(sb)
+        } } }
+    }
+
+    /** Clip the icon container's right side at [x] (its px; null = none), quickly. */
+    private fun clipIconsRight(v: View, x: Float?) {
+        val target = x ?: (v.width + 4f * v.resources.displayMetrics.density)
+        val from = iconClipNow[v] ?: v.width.toFloat() + 4f * v.resources.displayMetrics.density
+        if (kotlin.math.abs(target - from) < 0.5f) return
+        iconClip.remove(v)?.cancel()
+        val a = android.animation.ValueAnimator.ofFloat(from, target).setDuration(if (target < from) 90 else 220)
+        a.interpolator = slideCurve
+        a.addUpdateListener { an ->
+            val cx = an.animatedValue as Float
+            iconClipNow[v] = cx
+            v.clipBounds = if (cx >= v.width) null else android.graphics.Rect(-v.width, -v.height, cx.toInt(), v.height * 2)
+        }
+        iconClip[v] = a
+        a.start()
     }
 
     // ------------------------------------------------------------ push off (charging capsule)

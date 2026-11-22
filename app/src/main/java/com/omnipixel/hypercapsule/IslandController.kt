@@ -119,7 +119,7 @@ class IslandController(val ctx: Context) {
     private val hotspot = HotspotSource(this)
     private val foreground = ForegroundWatcher(this)
     internal val windowRef = IslandWindow(ctx, this)
-    private val launchOverlay = LaunchOverlay(ctx, this)
+    // (LaunchOverlay no longer used: launches animate the real window, see launch().)
 
     /** When the user last expanded / collapsed by hand (OPPO haptics only follow user actions). */
     var userExpandAt = 0L; private set
@@ -132,7 +132,7 @@ class IslandController(val ctx: Context) {
         loadConfig()
         registerReceivers()
         windowRef.attach()
-        launchOverlay.attach()
+
         // Start each source independently so one failing can't stop the others.
         startSafely("notificationSource") { notifications.start() }
         startSafely("media") { media.start() }
@@ -202,6 +202,9 @@ class IslandController(val ctx: Context) {
         }
 
     fun handlesNotification(key: String) = key in shownKeys
+
+    /** The island's set of notifications changed: the status bar re-filters its icons now. */
+    private fun iconsDirty() { main.post { com.omnipixel.xposed.StatusBarBridge.refreshIcons() } }
 
     /** True while the island is showing a screen recording (so the stock chip can go). */
     fun handlesScreenRecord() = ActivityKind.SCREEN_RECORD in config.activities &&
@@ -306,7 +309,7 @@ class IslandController(val ctx: Context) {
         }
         log("timer ${a.id} removed by its app while open: keeping it")
         suspended += id
-        shownKeys -= notificationKey
+        shownKeys -= notificationKey; iconsDirty()
         return true
     }
 
@@ -432,7 +435,7 @@ class IslandController(val ctx: Context) {
             }
         }
         if (notificationKey != null) {
-            if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey
+            if (a.kind in config.activities) shownKeys += notificationKey else shownKeys -= notificationKey; iconsDirty()
         }
         if (a.incoming && !wasIncoming && config.expandIncomingCalls && a.kind in config.activities) {
             pinnedId = a.id
@@ -498,7 +501,7 @@ class IslandController(val ctx: Context) {
         quiet.remove(id)
         pausedAt.remove(id)
         quietRunnables.remove(id)?.let(main::removeCallbacks)
-        notificationKey?.let { shownKeys -= it }
+        notificationKey?.let { shownKeys -= it }; iconsDirty()
         if (pinnedId == id) pinnedId = null
         if (expandedId == id) expandedId = null
         if (expanded && ordered().isEmpty()) collapse()
@@ -507,7 +510,7 @@ class IslandController(val ctx: Context) {
 
     /** Tracks media notification keys so the stock media chip is hidden too. */
     fun markShown(key: String, shown: Boolean) {
-        if (shown) shownKeys += key else shownKeys -= key
+        if (shown) shownKeys += key else shownKeys -= key; iconsDirty()
     }
 
     // ---------------------------------------------------------------- events
@@ -618,9 +621,9 @@ class IslandController(val ctx: Context) {
      * from the rect and colour the surface left in [IslandLaunch].
      */
     private fun launch(a: LiveActivity?, open: () -> Unit) {
-        val from = IslandLaunch.source
-        val color = IslandLaunch.sourceColor
-        IslandLaunch.source = null
+        // One animation only: the real window grows out of the pill / card (a clip reveal from
+        // its rect, see IslandLaunch.options), no overlay of our own on top (that played as a
+        // second, "double-layered" launch).
         IslandLaunch.sourceColor = 0xFF000000.toInt()
         // The pill drains into the camera while the app grows out (its own activity hides
         // while the app is open; don't wait for the task stack to say so).
@@ -630,12 +633,10 @@ class IslandController(val ctx: Context) {
             launchedAt = SystemClock.uptimeMillis()
             if (foregroundPkg != a.pkg) { foregroundPkg = a.pkg; tuckSeq++ }
         }
-        if (config.oppo && from != null) runCatching {
-            val icon = a?.media?.appIcon ?: a?.pkg?.let(::appIcon)
-            val appColor = icon?.let { com.omnipixel.hypercapsule.sources.extractPalette(it).container } ?: 0xFF1B1B1F.toInt()
-            launchOverlay.play(android.graphics.RectF(from), color, appColor, icon)
-        }.onFailure { log("launch overlay: $it") }
         open()
+        // Activities opened another way (no PendingIntent through IslandLaunch) don't leave a
+        // stale rect behind.
+        IslandLaunch.source = null
     }
 
     private var launchedPkg: String? = null
