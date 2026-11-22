@@ -46,6 +46,8 @@ object AppMotionHooks {
             XposedHelpers.findAndHookConstructor(XposedHelpers.findClass(SPRING_ANIM, cl), cfgClass, before { p ->
                 if (!Motion.appMotion) return@before
                 val c = p.args[0] ?: return@before
+                // Flights into the island have their own springs (LauncherHooks).
+                if (LauncherHooks.isIslandTarget(c)) return@before
                 fun f(name: String) = XposedHelpers.getFloatField(c, name)
                 if (!loggedSprings) {
                     loggedSprings = true

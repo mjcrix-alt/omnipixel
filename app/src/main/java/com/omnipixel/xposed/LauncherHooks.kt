@@ -32,6 +32,10 @@ import java.util.WeakHashMap
  */
 object LauncherHooks {
     private const val HANDLER = "com.android.quickstep.LauncherSwipeHandlerV2"
+    private const val SPRING_ANIM = "com.android.quickstep.util.RectFSpringAnim"
+    private const val SPRING_CONFIG = "com.android.quickstep.util.RectFSpringAnim\$SpringConfig"
+    /** RectFSpringAnim tracking: follow the rect's top edge. */
+    private const val TRACKING_TOP = 0
     private const val FACTORY = "com.android.quickstep.SwipeUpAnimationLogic\$HomeAnimationFactory"
     private const val TASK_VIEW = "com.android.quickstep.views.TaskView"
     private const val ANIMATION_TARGET = "android.view.RemoteAnimationTarget"
@@ -85,15 +89,24 @@ object LauncherHooks {
                         try {
                             if (building) p.result?.let {
                                 redirected += it
-                                // ColorOS pops the island's dot ≈30–40 ms after the window starts
-                                // moving, so the growing pill catches the window: tell SystemUI now.
-                                buildingPkg?.let(::emerge)
+                                buildingPkg?.let { pkg -> pendingEmerge[it] = pkg }
                                 log("factory ${it.javaClass.name}")
                             }
                         } catch (t: Throwable) { log("after: $t") }
                         building = false
                     }
                 })
+
+            // The factory is built while the finger is still dragging; the flight itself starts on
+            // release (playAtomicAnimation). Only then does the island come out of the camera, so
+            // it catches the window instead of sitting there while you still hold the app.
+            XposedHelpers.findAndHookMethod(factory, "playAtomicAnimation", java.lang.Float.TYPE, after { p ->
+                if (p.thisObject in redirected) pendingEmerge.remove(p.thisObject)?.let(::emerge)
+            })
+
+            // Island-bound flights get their own springs (see islandSprings).
+            XposedHelpers.findAndHookConstructor(XposedHelpers.findClass(SPRING_ANIM, cl),
+                XposedHelpers.findClass(SPRING_CONFIG, cl), before { p -> p.args[0]?.let(::islandSprings) })
 
             // No home-screen icon to fly into: the launcher falls back to its plain window animation.
             XposedHelpers.findAndHookMethod(handler, "findWorkspaceView", List::class.java, taskView,
@@ -115,7 +128,7 @@ object LauncherHooks {
                 // the pill the island, drawn above it, has taken over.
                 val f = ((progress - FADE_FROM) / (FADE_TO - FADE_FROM)).coerceIn(0f, 1f)
                 p.result = 1f - f * f * (3f - 2f * f)
-                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge)
+                if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge) // (fallback)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -170,14 +183,46 @@ object LauncherHooks {
         }.onFailure { log("emerge: $it") }
     }
 
-    /** The window fades between these points of the flight… */
-    private const val FADE_FROM = 0.35f
-    private const val FADE_TO = 0.9f
+    /** The window fades between these points of the flight (solid until it's close to the pill)… */
+    private const val FADE_FROM = 0.6f
+    private const val FADE_TO = 0.97f
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
      * window starts moving), so the growing pill catches the window instead of appearing after.
      */
-    private const val EMERGE_AT = 0.12f
+    private const val EMERGE_AT = 0.08f
+
+    /** True if this spring config flies a window into the island (its target is our pill rect). */
+    fun isIslandTarget(config: Any): Boolean = runCatching {
+        val t = XposedHelpers.getObjectField(config, "targetRect") as? RectF ?: return false
+        val pill = pillRect() ?: return false
+        kotlin.math.abs(t.centerX() - pill.centerX()) < 2f && kotlin.math.abs(t.centerY() - pill.centerY()) < 2f &&
+            kotlin.math.abs(t.width() - pill.width()) < 2f
+    }.getOrDefault(false)
+
+    /**
+     * Springs for a window flying into the island (ColorOS island.md §7b): the top edge stays
+     * pinned under the status bar (top tracking) while the window shrinks, position springs are
+     * softer and critically damped so it decelerates into the pill instead of snapping up, the
+     * fling velocity is capped, and the size spring is a bit stiffer so it shrinks first.
+     */
+    private fun islandSprings(config: Any) {
+        if (!isIslandTarget(config)) return
+        runCatching {
+            fun f(n: String) = XposedHelpers.getFloatField(config, n)
+            val before = "x=${f("stiffnessX")}/${f("dampingX")} y=${f("stiffnessY")}/${f("dampingY")} rect=${f("rectStiffness")} " +
+                "maxV=${XposedHelpers.getIntField(config, "maxVelocityPxPerS")} tracking=${XposedHelpers.getIntField(config, "tracking")}"
+            XposedHelpers.setFloatField(config, "stiffnessX", f("stiffnessX") * 0.55f)
+            XposedHelpers.setFloatField(config, "stiffnessY", f("stiffnessY") * 0.55f)
+            XposedHelpers.setFloatField(config, "dampingX", 1f)
+            XposedHelpers.setFloatField(config, "dampingY", 1f)
+            XposedHelpers.setFloatField(config, "rectStiffness", f("rectStiffness") * 1.25f)
+            val maxV = XposedHelpers.getIntField(config, "maxVelocityPxPerS")
+            XposedHelpers.setIntField(config, "maxVelocityPxPerS", minOf(maxV, (3200 * (app?.resources?.displayMetrics?.density ?: 2.625f) / 2.625f).toInt()))
+            XposedHelpers.setIntField(config, "tracking", TRACKING_TOP)
+            log("island springs (stock $before)")
+        }.onFailure { log("island springs: $it") }
+    }
 
     /** Capsule around the camera, about the island's resting size. */
     private fun pillRect(): RectF? {
