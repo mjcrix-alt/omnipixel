@@ -662,7 +662,7 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
 
 private const val OVERSHOOT = 1.16f
 /** Pill fading in over an app's window landing in the island. */
-private const val LAND_FADE_MS = 70
+private const val LAND_FADE_MS = 50
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
 private const val NUDGE = 0.12f
 private const val HIDE_DEBOUNCE_MS = 120L

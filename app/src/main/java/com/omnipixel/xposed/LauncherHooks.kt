@@ -199,9 +199,9 @@ object LauncherHooks {
 
     private const val SPRING_RUNNER = "com.android.quickstep.SwipeUpAnimationLogic\$SpringAnimationRunner"
     /** The island takes over when the window is within this factor of the pill's size… */
-    private const val EMERGE_RATIO = 1.8f
+    private const val EMERGE_RATIO = 2.4f
     /** …and the window is fully opaque until it's within this factor. */
-    private const val FADE_RATIO = 1.6f
+    private const val FADE_RATIO = 1.2f
     private val lastRatio = WeakHashMap<Any, Float>()
     private val factoryPkg = WeakHashMap<Any, String>()
     /**
