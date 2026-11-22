@@ -97,8 +97,10 @@ object LauncherHooks {
             XposedHelpers.findAndHookMethod(handler, "findWorkspaceView", List::class.java, taskView,
                 before { p -> if (building) p.result = null })
 
+            // Aim at the pill (a capsule around the camera), not the bare hole: the window lands as
+            // the island rather than vanishing into a dot.
             XposedHelpers.findAndHookMethod(factory, "getWindowTargetRect", after { p ->
-                if (p.thisObject in redirected) islandRect()?.let { p.result = it }
+                if (p.thisObject in redirected) pillRect()?.let { p.result = it }
             })
             // Called every frame with the animation's progress. The launcher fades the window out
             // over most of the flight; keep it solid until it's nearly in the camera, so you see
@@ -107,8 +109,10 @@ object LauncherHooks {
                 val anim = p.thisObject
                 if (anim !in redirected) return@after
                 val progress = p.args[0] as Float
-                p.result = if (progress < FADE_FROM) 1f
-                else (1f - (progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
+                // Smooth fade over the second half (no pop at the end): by the time it reaches
+                // the pill the island, drawn above it, has taken over.
+                val f = ((progress - FADE_FROM) / (FADE_TO - FADE_FROM)).coerceIn(0f, 1f)
+                p.result = 1f - f * f * (3f - 2f * f)
                 if (progress >= EMERGE_AT) pendingEmerge.remove(anim)?.let(::emerge)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
@@ -161,10 +165,23 @@ object LauncherHooks {
         }.onFailure { log("emerge: $it") }
     }
 
-    /** Window stays fully opaque until this far into the flight… */
-    private const val FADE_FROM = 0.9f
-    /** …and the island starts coming out of the camera here. */
-    private const val EMERGE_AT = 0.88f
+    /** The window fades between these points of the flight… */
+    private const val FADE_FROM = 0.5f
+    private const val FADE_TO = 0.96f
+    /**
+     * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
+     * window starts moving), so the growing pill catches the window instead of appearing after.
+     */
+    private const val EMERGE_AT = 0.12f
+
+    /** Capsule around the camera, about the island's resting size. */
+    private fun pillRect(): RectF? {
+        val hole = islandRect() ?: return null
+        val d = app?.resources?.displayMetrics?.density ?: 2.625f
+        val h = hole.height() + 10 * d
+        val w = hole.width() * 3.5f
+        return RectF(hole.centerX() - w / 2, hole.centerY() - h / 2, hole.centerX() + w / 2, hole.centerY() + h / 2)
+    }
 
     /** Package of the app being swiped away. */
     private fun taskPackage(target: Any?, taskView: Any?): String? {

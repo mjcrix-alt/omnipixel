@@ -92,6 +92,9 @@ private val Muted = Color.White.copy(alpha = 0.68f)
 @Composable
 fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
     val scheme = LocalScheme.current
+    // Composed ahead of time but invisible: keep every clock (marquee, seek wave) idle until shown.
+    val reveal = LocalReveal.current
+    val visible by remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
     val accent by animateColorAsState(m.palette?.let { Color(it.accent) } ?: scheme.primary, tween(420), label = "accent")
     val onAccent by animateColorAsState(m.palette?.let { Color(it.onAccent) } ?: scheme.onPrimary, tween(420), label = "onAccent")
 
@@ -100,7 +103,8 @@ fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
         Box(Modifier.reveal(0)) { FlipArt((a.leading as? Glyph.Picture)?.bitmap, a.title, 88.dp, accent) }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).reveal(1)) {
-            CrossText(a.title, Expressive.text(19.sp, FontWeight.SemiBold, White), Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, velocity = 40.dp))
+            CrossText(a.title, Expressive.text(19.sp, FontWeight.SemiBold, White),
+                if (visible) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, velocity = 40.dp) else Modifier)
             Spacer(Modifier.height(2.dp))
             CrossText(a.subtitle ?: "", Expressive.text(15.sp, FontWeight.Normal, Muted), Modifier)
             Spacer(Modifier.height(8.dp))
@@ -115,7 +119,7 @@ fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
 
     // Seek bar with times.
     // Always there (a track change can briefly report no duration; the card mustn't jump).
-    Box(Modifier.reveal(2)) { WaveSeek(m, accent, c) }
+    Box(Modifier.reveal(2)) { WaveSeek(m, accent, c, visible) }
 
     // Controls: custom action, previous, play/pause, next, custom action.
     Row(
@@ -302,7 +306,7 @@ private fun lerpDp(a: Dp, b: Dp, t: Float) = a + (b - a) * t
  * while playing or animating), so playback doesn't recompose the card.
  */
 @Composable
-private fun WaveSeek(m: MediaState, accent: Color, c: IslandController) {
+private fun WaveSeek(m: MediaState, accent: Color, c: IslandController, visible: Boolean) {
     var dragFrac by remember { mutableStateOf<Float?>(null) }
     var phase by remember { mutableFloatStateOf(0f) }
     var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -320,7 +324,8 @@ private fun WaveSeek(m: MediaState, accent: Color, c: IslandController) {
     }
     LaunchedEffect(m.playing) { amp.animateTo(if (m.playing) 1f else 0f, tween(if (m.playing) 360 else 260)) }
     // Phase and time tick only while playing (and while the wave is settling flat).
-    LaunchedEffect(m.playing, m.updatedAtElapsed) {
+    LaunchedEffect(m.playing, m.updatedAtElapsed, visible) {
+        if (!visible) return@LaunchedEffect
         var last = 0L
         while (m.playing || amp.value > 0.001f) {
             val n = withFrameNanos { it }

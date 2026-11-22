@@ -119,6 +119,11 @@ class IslandController(val ctx: Context) {
     private val hotspot = HotspotSource(this)
     private val foreground = ForegroundWatcher(this)
     internal val windowRef = IslandWindow(ctx, this)
+    private val launchOverlay = LaunchOverlay(ctx, this)
+
+    /** When the user last expanded / collapsed by hand (OPPO haptics only follow user actions). */
+    var userExpandAt = 0L; private set
+    var userCollapseAt = 0L; private set
 
     private val eventTimeout = Runnable { advanceEvent() }
     private val autoCollapse = Runnable { collapse() }
@@ -127,6 +132,7 @@ class IslandController(val ctx: Context) {
         loadConfig()
         registerReceivers()
         windowRef.attach()
+        launchOverlay.attach()
         // Start each source independently so one failing can't stop the others.
         startSafely("notificationSource") { notifications.start() }
         startSafely("media") { media.start() }
@@ -447,7 +453,7 @@ class IslandController(val ctx: Context) {
             // it (onOutsideTouch) or a swipe up.
             expanded -> if (!config.oppo) scheduleAutoCollapse()
             event != null -> { haptic(Haptic.Tick); advanceEvent() }
-            ordered().isNotEmpty() -> expand(autoCollapse = !config.oppo)
+            ordered().isNotEmpty() -> { userExpandAt = SystemClock.uptimeMillis(); expand(autoCollapse = !config.oppo) }
         }
     }
 
@@ -457,10 +463,10 @@ class IslandController(val ctx: Context) {
      */
     fun onSwipeSideways() {
         if (expanded) return
-        if (event != null) { haptic(Haptic.Tick); advanceEvent(); return }
+        if (event != null) { if (!config.oppo) haptic(Haptic.Tick); advanceEvent(); return }
         val list = ordered()
         val primary = list.firstOrNull() ?: return
-        haptic(Haptic.Switch)
+        if (!config.oppo) haptic(Haptic.Switch)
         if (list.size == 1) {
             dismissed[primary.id] = DismissSig(primary.title, primary.media?.playing, primary.incoming)
             if (pinnedId == primary.id) pinnedId = null
@@ -486,18 +492,47 @@ class IslandController(val ctx: Context) {
     /** OPPO style: the body of a card was tapped: open its app (the card set the launch source). */
     fun onCardTap(id: String) {
         val a = activities[id] ?: return
-        haptic(Haptic.Tick)
+        val open = a.open ?: return
+        haptic(Haptic.Threshold)
         collapse()
-        a.open?.invoke()
+        launch(a, open)
     }
 
     fun onLongPress() {
         val showingEvent = !expanded && event != null
-        val target = if (showingEvent) event?.open else ordered().firstOrNull()?.open
+        val activity = if (showingEvent) null else ordered().firstOrNull()
+        val target = if (showingEvent) event?.open else activity?.open
         haptic(Haptic.Long)
         collapse()
         if (showingEvent) advanceEvent()
-        target?.invoke()
+        if (target != null) launch(activity, target)
+    }
+
+    /**
+     * Open an app from the island. OPPO style: the app grows out of the pill / card (overlay),
+     * from the rect and colour the surface left in [IslandLaunch].
+     */
+    private fun launch(a: LiveActivity?, open: () -> Unit) {
+        val from = IslandLaunch.source
+        val color = IslandLaunch.sourceColor
+        IslandLaunch.source = null
+        IslandLaunch.sourceColor = 0xFF000000.toInt()
+        if (config.oppo && from != null) runCatching {
+            val icon = a?.media?.appIcon ?: a?.pkg?.let(::appIcon)
+            val appColor = icon?.let { com.omnipixel.hypercapsule.sources.extractPalette(it).container } ?: 0xFF1B1B1F.toInt()
+            launchOverlay.play(android.graphics.RectF(from), color, appColor, icon)
+        }.onFailure { log("launch overlay: $it") }
+        open()
+    }
+
+    private val appIcons = mutableMapOf<String, android.graphics.Bitmap?>()
+
+    private fun appIcon(pkg: String): android.graphics.Bitmap? = appIcons.getOrPut(pkg) {
+        runCatching {
+            val d = ctx.packageManager.getApplicationIcon(pkg)
+            val b = android.graphics.Bitmap.createBitmap(144, 144, android.graphics.Bitmap.Config.ARGB_8888)
+            d.setBounds(0, 0, 144, 144); d.draw(android.graphics.Canvas(b)); b
+        }.getOrNull()
     }
 
     fun onSwipe(up: Boolean) {
@@ -544,7 +579,8 @@ class IslandController(val ctx: Context) {
 
     private fun expand(autoCollapse: Boolean = true) {
         if (!systemAllows) return
-        if (!expanded) haptic(Haptic.Expand)
+        // (OPPO: the surface ticks when the drop pinches off instead.)
+        if (!expanded && !config.oppo) haptic(Haptic.Expand)
         main.removeCallbacks(eventTimeout)
         event?.let { eventQueue.addFirst(it) }
         event = null
@@ -556,7 +592,11 @@ class IslandController(val ctx: Context) {
     fun collapse(feedback: Boolean = false) {
         main.removeCallbacks(autoCollapse)
         if (!expanded) return
-        if (feedback) haptic(Haptic.Collapse)
+        if (feedback) {
+            userCollapseAt = SystemClock.uptimeMillis()
+            // (OPPO: the surface ticks when the cards merge into the pill instead.)
+            if (!config.oppo) haptic(Haptic.Collapse)
+        }
         expanded = false
         expandedId = null
         if (event == null) main.postDelayed({ if (event == null && !expanded) advanceEvent() }, 350)
@@ -648,11 +688,16 @@ class IslandController(val ctx: Context) {
                 Triple(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.7f, 0),
                 Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.8f, 150),
             )
-            Haptic.Button -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.7f, 0))
+            Haptic.Button -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, if (config.oppo) 0.45f else 0.7f, 0))
             Haptic.Tick -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.6f, 0))
             // Slider hitting either end.
             Haptic.Edge -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.5f, 0))
-            Haptic.Long -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, 0))
+            Haptic.Long -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, if (config.oppo) 0.6f else 1f, 0))
+            // OPPO style: light, crisp ticks at the moments the motion "lands".
+            Haptic.Pinch -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.5f, 0))
+            Haptic.Merge -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.6f, 0))
+            Haptic.Land -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f, 0))
+            Haptic.Threshold -> listOf(Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.35f, 0))
         }
         val ids = parts.map { it.first }.distinct().toIntArray()
         if (!v.areAllPrimitivesSupported(*ids)) return null

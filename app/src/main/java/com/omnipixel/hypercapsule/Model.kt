@@ -36,7 +36,17 @@ sealed interface Trailing {
 }
 
 /** Kinds of haptic feedback, matched to the island's animations. */
-enum class Haptic { Expand, Collapse, Switch, Button, Tick, Long, Edge }
+enum class Haptic {
+    Expand, Collapse, Switch, Button, Tick, Long, Edge,
+    /** OPPO style, timed to the motion: the drop pinching off the pill. */
+    Pinch,
+    /** The cards merging back into the pill. */
+    Merge,
+    /** An app's window landing in the island (squash). */
+    Land,
+    /** A drag crossing the point where letting go will act (dismiss / switch / shade). */
+    Threshold,
+}
 
 /** Lets UI pieces (buttons, bubbles) give haptic feedback through the controller. */
 val LocalHaptics = androidx.compose.runtime.staticCompositionLocalOf<(Haptic) -> Unit> { {} }
@@ -127,6 +137,8 @@ data class IslandEvent(
  */
 object IslandLaunch {
     @Volatile var source: android.graphics.Rect? = null
+    /** Colour of what the launch grows out of (the pill's black, or a card's colour). */
+    @Volatile var sourceColor: Int = 0xFF000000.toInt()
     @Volatile var view: android.view.View? = null
 
     /** Options for an app launch from the island: grows out of [source] when one is set. */

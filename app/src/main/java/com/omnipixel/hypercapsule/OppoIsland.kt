@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -256,11 +257,14 @@ internal fun OppoSurface(c: IslandController) {
         st.brackets.animateTo(if (others > 0) 1f else 0f,
             if (others > 0) spring(dampingRatio = 0.55f, stiffness = 380f) else tween(160))
     }
-    // Warm cards that weren't used (touch without a tap) go again.
-    LaunchedEffect(st.cards.count { it.warm }) {
-        if (st.cards.none { it.warm }) return@LaunchedEffect
-        delay(900)
-        if (c.display !is Display.Stack) st.cards.removeAll { it.warm }
+    // Keep the cards a tap would show composed (invisible, idle) while the pill shows, so the
+    // expand never builds them in its first frames; drop the ones no longer there.
+    val warmIds = (c.display as? Display.Compact)?.let { d -> listOf(d.activity.id) + d.bubbles.map { it.id } }
+    LaunchedEffect(warmIds, st.cards.isEmpty()) {
+        if (warmIds == null) return@LaunchedEffect
+        delay(400) // after the pill's own entrance
+        st.cards.removeAll { it.warm && it.id !in warmIds }
+        if (st.cards.none { it.shown }) st.warmCards(c)
     }
 
     val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
@@ -371,7 +375,7 @@ private suspend fun OState.grow(c: IslandController, geo: OGeo, w0: Float, landi
         if (landing) {
             // The window "lands" in the island: squash taller, then settle (haptic at the peak).
             pillH.animateTo(geo.h * 1.09f, spring(dampingRatio = 0.85f, stiffness = 700f))
-            c.haptic(Haptic.Tick)
+            c.haptic(Haptic.Land)
             pillH.animateTo(geo.h, spring(dampingRatio = 1f, stiffness = 260f))
         } else pillH.animateTo(geo.h, spring(dampingRatio = 0.95f, stiffness = 650f))
     }
@@ -519,7 +523,13 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
     // Wait until the new cards have been measured, then drop them, the lowest first.
     withTimeoutOrNull(300) { snapshotFlow { added.all { id -> (cards.firstOrNull { it.id == id }?.finalH ?: 0f) > 0f } }.first { it } }
     val drops = cards.filter { it.id in added }
-    drops.reversed().forEachIndexed { i, cd -> launch { delay(i * 65L); cd.drop(fresh && !pillGone()) } }
+    val userTap = fresh && android.os.SystemClock.uptimeMillis() - c.userExpandAt < 1000
+    drops.reversed().forEachIndexed { i, cd ->
+        launch {
+            delay(i * 65L)
+            cd.drop(fresh && !pillGone()) { if (i == 0 && userTap) c.haptic(Haptic.Pinch) }
+        }
+    }
     // Cards caught mid-merge (or mid-drop) grow back from wherever they are.
     cards.filter { it.shown && it.id !in added && (it.mode != CardMode.Drop || it.inflate.value < 1f || it.content.value < 1f) }
         .forEach { cd -> launch { cd.regrowFrom(geo, kpW) } }
@@ -528,9 +538,10 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
 
 private fun OState.pillGone() = pillW.value < 1f
 
-private suspend fun CardAnim.drop(fromPill: Boolean) = coroutineScope {
+private suspend fun CardAnim.drop(fromPill: Boolean, onPinch: () -> Unit = {}) = coroutineScope {
     mode = CardMode.Drop
     if (lobe.value < 1f) lobe.animateTo(1f, tween(if (fromPill) 70 else 90, easing = LinearEasing))
+    onPinch()
     launch { tint.animateTo(1f, tween(220, easing = LinearEasing)) }
     launch { delay(70); content.animateTo(1f, tween(420, easing = LinearEasing)) }
     inflate.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))
@@ -581,7 +592,8 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     if (toPill) {
         // The merged blob is exactly the pill's shape here (see CardAnim.rect), so swap them.
         pillW.snapTo(kpW); pillH.snapTo(geo.h * 1.5f)
-        c.haptic(Haptic.Tick)
+        // Only when you closed it (not when it folds away on its own).
+        if (android.os.SystemClock.uptimeMillis() - c.userCollapseAt < 1500) c.haptic(Haptic.Merge)
         c.footprint(geo, restW)
         grow(c, geo, restW, landing = false)
     } else {
@@ -783,13 +795,18 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
                         !inTime -> {
                             release()
                             IslandLaunch.source = pillRect(geo, st)
+                            IslandLaunch.sourceColor = 0xFF000000.toInt()
                             c.onLongPress()
                             do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
                         }
                         res == 0 -> { release(); c.onTap() }
                         res == 1 -> {
                             var fired = false
+                            var armed = false
                             while (true) {
+                                // A light tick as the drag passes the point where letting go acts.
+                                val past = abs(total.x) > swipe && abs(total.x) > abs(total.y)
+                                if (past != armed) { armed = past; if (past) c.haptic(Haptic.Threshold) }
                                 // Follow the finger: sideways rubber band, a stretch when pulled down.
                                 val sideways = abs(total.x) >= abs(total.y)
                                 scope.launch {
@@ -870,10 +887,8 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                 // Card-level: a quick blur-in; the elements then stagger (LocalReveal).
                                 val v = cd.content.value.coerceIn(0f, 1f)
                                 alpha = (v * 2.5f).coerceAtMost(1f) * cd.fade.value.coerceIn(0f, 1f)
-                                // A short, light blur only (a card-sized blur costs ~5 ms per frame on
-                                // the RenderThread); the elements' own stagger does the rest.
-                                val r = (1f - (v * 3f).coerceAtMost(1f)) * geo.blur * 0.6f
-                                renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+                                // No card-sized blur (≈5 ms a frame on the RenderThread): the elements'
+                                // own staggered fade / rise / scale does the reveal.
                                 translationY = cd.yOff.value + cd.drag.value
                             }
                             .pointerInput(cd.id) {
@@ -892,6 +907,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                             if (!moved && !ch.isConsumed) {
                                                 val r = cd.rect(geo, st.kpW)
                                                 IslandLaunch.source = Rect(r.l.roundToInt(), r.t.roundToInt(), r.r.roundToInt(), r.b.roundToInt())
+                                                IslandLaunch.sourceColor = cd.color.toArgb()
                                                 c.onCardTap(cd.id)
                                             }
                                             break
