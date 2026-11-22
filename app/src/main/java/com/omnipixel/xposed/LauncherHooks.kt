@@ -85,7 +85,9 @@ object LauncherHooks {
                         try {
                             if (building) p.result?.let {
                                 redirected += it
-                                buildingPkg?.let { pkg -> pendingEmerge[it] = pkg }
+                                // ColorOS pops the island's dot ≈30–40 ms after the window starts
+                                // moving, so the growing pill catches the window: tell SystemUI now.
+                                buildingPkg?.let(::emerge)
                                 log("factory ${it.javaClass.name}")
                             }
                         } catch (t: Throwable) { log("after: $t") }
@@ -166,8 +168,8 @@ object LauncherHooks {
     }
 
     /** The window fades between these points of the flight… */
-    private const val FADE_FROM = 0.5f
-    private const val FADE_TO = 0.96f
+    private const val FADE_FROM = 0.35f
+    private const val FADE_TO = 0.9f
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
      * window starts moving), so the growing pill catches the window instead of appearing after.

@@ -149,13 +149,16 @@ object StatusBarBridge {
     private fun fadeColliding(statusBar: View, limit: Float) {
         val res = statusBar.resources
         val id = res.getIdentifier("notificationIcons", "id", statusBar.context.packageName)
-        val icons = (if (id != 0) statusBar.findViewById<View>(id) else null) as? ViewGroup ?: return
+        val icons = (if (id != 0) statusBar.findViewById<View>(id) else null) as? ViewGroup
+        if (icons == null) { Hooks.status["notifIcons"] = "container not found (id=$id)"; return }
         val loc = IntArray(2)
+        var hidden = 0
         for (i in 0 until icons.childCount) {
             val v = icons.getChildAt(i)
             v.getLocationInWindow(loc)
             val right = loc[0] - v.translationX + v.width
             val hide = right > limit
+            if (hide) hidden++
             if (hide && v.alpha > 0f) {
                 faded[v] = true
                 RtAnim.animate(v, RtAnim.ALPHA, 0f, 140, slideCurve)
@@ -163,6 +166,7 @@ object StatusBarBridge {
                 RtAnim.animate(v, RtAnim.ALPHA, 1f, 200, slideCurve)
             }
         }
+        Hooks.status["notifIcons"] = "${icons.javaClass.simpleName} ${icons.childCount} icons, $hidden under the island (limit ${limit.toInt()})"
     }
 
     // ------------------------------------------------------------ push off (charging capsule)
@@ -190,8 +194,8 @@ object StatusBarBridge {
         val d = statusBar.resources.displayMetrics.density
         val loc = IntArray(2)
         fun left(v: View): Float { v.getLocationInWindow(loc); return loc[0] - v.translationX }
-        val startItems = items(start).sortedByDescending { left(it) + it.width }
-        val endItems = items(end).sortedBy { left(it) }
+        val startItems = items(start).ifEmpty { listOf(start) }.sortedByDescending { left(it) + it.width }
+        val endItems = items(end).ifEmpty { listOf(end) }.sortedBy { left(it) }
         startItems.forEachIndexed { i, v ->
             if (pushed.containsKey(v)) return@forEachIndexed
             pushed[v] = i
@@ -206,7 +210,11 @@ object StatusBarBridge {
             RtAnim.animate(v, RtAnim.TRANSLATION_X, to, 380, pushOut, i * 40L)
             RtAnim.animate(v, RtAnim.ALPHA, 0f, 300, pushOut, i * 40L + 60)
         }
-        Hooks.status["statusBarPush"] = "${startItems.size}+${endItems.size} items, ${RtAnim.status}"
+        fun desc(v: View): String = runCatching {
+            (if (v.id != View.NO_ID) v.resources.getResourceEntryName(v.id) else v.javaClass.simpleName) + "[w=${v.width} vis=${v.visibility}]"
+        }.getOrDefault("?")
+        Hooks.status["statusBarPush"] = "${startItems.size}+${endItems.size} items ${RtAnim.status}; end=" +
+            (end as? ViewGroup)?.let { g -> (0 until g.childCount).joinToString { desc(g.getChildAt(it)) } }
     }
 
     /** Everything slides back in (outermost last) with a small overshoot. */

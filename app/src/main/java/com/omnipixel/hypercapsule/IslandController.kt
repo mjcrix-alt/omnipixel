@@ -527,6 +527,12 @@ class IslandController(val ctx: Context) {
         val color = IslandLaunch.sourceColor
         IslandLaunch.source = null
         IslandLaunch.sourceColor = 0xFF000000.toInt()
+        // The pill drains into the camera while the app grows out (its own activity hides
+        // while the app is open; don't wait for the task stack to say so).
+        if (config.oppo && config.hideForegroundApp && a?.pkg != null) {
+            leftPkg = null
+            if (foregroundPkg != a.pkg) { foregroundPkg = a.pkg; tuckSeq++ }
+        }
         if (config.oppo && from != null) runCatching {
             val icon = a?.media?.appIcon ?: a?.pkg?.let(::appIcon)
             val appColor = icon?.let { com.omnipixel.hypercapsule.sources.extractPalette(it).container } ?: 0xFF1B1B1F.toInt()
