@@ -782,8 +782,10 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         // card is a translucent wash (ColorOS media card) over a soft blur of what's behind it.
         val glass = st.blurOn
         val wash = if (!glass) 1f else if (cd.media) WASH_ALPHA else SMOKE_ALPHA
-        drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * (if (glass) 1f - tint else 1f))
+        // The blur drawable clears what's under it (a hole the blur shows through): draw it first,
+        // then the black and the wash over it (drawn after, it erased the black: pale flashes).
         if (glass && tint > 0f) st.blur?.draw(this, cd, r.l, r.t, r.r, r.b, corner, BLUR_PX.roundToInt(), alpha * tint)
+        drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * (if (glass) 1f - tint else 1f))
         if (tint > 0f) {
             cardPath.reset()
             cardPath.addRoundRect(androidx.compose.ui.geometry.RoundRect(r.l, r.t, r.r, r.b, CornerRadius(corner)))
