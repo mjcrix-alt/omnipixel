@@ -246,7 +246,7 @@ object LauncherHooks {
                 blackLayers[anim] = sc
                 val layer = sc
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    runCatching { blackLayers.remove(anim); SurfaceControl.Transaction().remove(layer).apply() }
+                    runCatching<Unit> { blackLayers.remove(anim); SurfaceControl.Transaction().reparent(layer, null).apply(); layer.release() }
                 }, 2500)
                 return
             }

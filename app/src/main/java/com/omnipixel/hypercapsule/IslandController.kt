@@ -888,6 +888,7 @@ class IslandController(val ctx: Context) {
         val styleChanged = c.style != config.style
         config = c
         StatusBarBridge.translateMode = c.oppo
+        com.omnipixel.xposed.ShadeMedia.enabled = c.shadeMediaOppo
         if (styleChanged) {
             // Start the new style from a clean slate.
             collapse()

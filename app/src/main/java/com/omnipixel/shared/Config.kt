@@ -118,6 +118,8 @@ data class Config(
     val pausedHideMs: Long = 5000L,
     /** Show media playing on other devices (Cast sessions from Google Play services). */
     val showRemoteMedia: Boolean = false,
+    /** The Pixel's own media player (shade, Quick Settings, lock screen) in the ColorOS card style. */
+    val shadeMediaOppo: Boolean = true,
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
     // Calibration around the punch-hole (dp).
@@ -151,6 +153,7 @@ data class Config(
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
         put("showRemoteMedia", showRemoteMedia)
+        put("shadeMediaOppo", shadeMediaOppo)
         put("pausedHideMs", pausedHideMs)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
@@ -195,6 +198,7 @@ data class Config(
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
+                    shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     pausedHideMs = o.optLong("pausedHideMs", d.pausedHideMs),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),

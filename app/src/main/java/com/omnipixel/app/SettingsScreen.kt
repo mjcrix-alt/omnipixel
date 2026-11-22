@@ -159,6 +159,9 @@ fun SettingsScreen(
                         else "How long paused media stays in the island",
                         PAUSE_CHOICES, cfg.pausedHideMs,
                     ) { update(cfg.copy(pausedHideMs = it)) }
+                    ChoiceRow("Shade media player style", "The Pixel's own media player in the notification shade, Quick Settings and lock screen",
+                        listOf("OPPO" to 1L, "Pixel" to 0L), if (cfg.shadeMediaOppo) 1L else 0L,
+                    ) { update(cfg.copy(shadeMediaOppo = it == 1L)) }
                     SwitchRow("Show media playing on other devices", "E.g. a Nest speaker someone else is casting to (shown by Google Play services). Your own casting from an app still shows",
                         cfg.showRemoteMedia) { update(cfg.copy(showRemoteMedia = it)) }
                     SwitchRow("Hide an app's activity while it's open", "E.g. no music pill inside the music app, no call pill in the phone app",
