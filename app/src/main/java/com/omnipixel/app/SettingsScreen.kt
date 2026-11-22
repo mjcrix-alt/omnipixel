@@ -153,6 +153,12 @@ fun SettingsScreen(
                         cfg.bubbleTapSwaps) { update(cfg.copy(bubbleTapSwaps = it)) }
                     SwitchRow("Hide in full-screen apps", "Hide the island while an app hides the status bar (videos, games). Pop-ups still show",
                         cfg.hideInFullscreen) { update(cfg.copy(hideInFullscreen = it)) }
+                    ChoiceRow(
+                        "Hide paused media after",
+                        if (cfg.oppo) "How long the music pill stays once you pause (cards still show it for a minute)"
+                        else "How long paused media stays in the island",
+                        PAUSE_CHOICES, cfg.pausedHideMs,
+                    ) { update(cfg.copy(pausedHideMs = it)) }
                     SwitchRow("Show media playing on other devices", "E.g. a Nest speaker someone else is casting to (shown by Google Play services). Your own casting from an app still shows",
                         cfg.showRemoteMedia) { update(cfg.copy(showRemoteMedia = it)) }
                     SwitchRow("Hide an app's activity while it's open", "E.g. no music pill inside the music app, no call pill in the phone app",
@@ -350,6 +356,35 @@ private fun StatusCard(status: String?, safeMode: Boolean, onPing: () -> Unit, o
                 if (safeMode) Button(onClick = onRearm) { Text("Re-arm & restart SystemUI") }
                 else FilledTonalButton(onClick = onRestart) { Text("Restart SystemUI") }
                 Spacer(Modifier.width(1.dp))
+            }
+        }
+    }
+}
+
+
+private val PAUSE_CHOICES = listOf(
+    "Immediately" to 0L, "3 s" to 3_000L, "5 s" to 5_000L, "10 s" to 10_000L,
+    "30 s" to 30_000L, "1 min" to 60_000L, "5 min" to 300_000L, "Never" to -1L,
+)
+
+/** A titled row of choice chips. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ChoiceRow(title: String, subtitle: String?, options: List<Pair<String, Long>>, selected: Long, onSelect: (Long) -> Unit) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.forEach { (label, value) ->
+                androidx.compose.material3.FilterChip(
+                    selected = value == selected,
+                    onClick = { onSelect(value) },
+                    label = { Text(label) },
+                )
             }
         }
     }

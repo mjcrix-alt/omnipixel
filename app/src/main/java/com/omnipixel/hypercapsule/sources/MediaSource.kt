@@ -152,8 +152,9 @@ class MediaSource(private val c: IslandController) {
             } else {
                 if (pkg !in shownPkgs) continue // paused and not showing: doesn't come up
                 val since = pausedSince.getOrPut(pkg) { now }
-                if (now - since >= PAUSE_GRACE_MS) continue
-                nextExpiry = minOf(nextExpiry, since + PAUSE_GRACE_MS)
+                val grace = graceMs()
+                if (now - since >= grace) continue
+                if (grace != Long.MAX_VALUE) nextExpiry = minOf(nextExpiry, since + grace)
             }
             wasPlaying[pkg] = playing
             show(pkg, ctrl, playing)
@@ -170,6 +171,23 @@ class MediaSource(private val c: IslandController) {
     }
 
     private fun idFor(pkg: String) = "$ID:$pkg"
+
+    /**
+     * How long a paused session stays an activity. OPPO hides it from the pill after the user's
+     * time (controller) and drops it a minute later (still there for the cards meanwhile);
+     * Classic drops it after the user's time. "Never" keeps it while the session exists.
+     */
+    private fun graceMs(): Long {
+        val s = c.config.pausedHideMs
+        return when {
+            s < 0 -> Long.MAX_VALUE
+            c.config.oppo -> maxOf(PAUSE_GRACE_MS, s + 1000)
+            else -> s
+        }
+    }
+
+    /** The settings changed: re-check what stays. */
+    fun onConfigChanged() = safe { refresh() }
 
     private fun show(pkg: String, current: MediaController, isPlaying: Boolean) {
         val state = current.playbackState
@@ -239,7 +257,8 @@ class MediaSource(private val c: IslandController) {
     private fun palette(key: String, art: Bitmap): ArtPalette? {
         palettes[key]?.let { return it }
         if (pending.add(key)) worker.execute {
-            val p = runCatching { extractPalette(art) }.getOrNull()
+            val monet = runCatching { c.ctx.getColor(android.R.color.system_accent1_400) }.getOrNull()
+            val p = runCatching { extractPalette(art, monet) }.getOrNull()
             c.main.post {
                 pending.remove(key)
                 if (p != null) {
@@ -313,37 +332,71 @@ class MediaSource(private val c: IslandController) {
 }
 
 /**
- * Dominant colour of the art (saturation-weighted hue histogram on a 24 px copy), turned into a
- * dark card colour safe for white text, a neighbouring-hue gradient stop and a bright accent.
+ * Colours of the art (saturation-weighted hue histogram on a 32 px copy): the dominant hue for the
+ * card, the most vivid one for the accent / gradient end, and a tiny box-blurred copy of the art
+ * for the card's backdrop (drawn scaled up, so it reads as a heavy blur at no per-frame cost).
+ * Art with hardly any colour falls back to the wallpaper (Monet) accent [monet] instead of grey.
  * Runs on a worker thread.
  */
-internal fun extractPalette(art: Bitmap): ArtPalette {
+internal fun extractPalette(art: Bitmap, monet: Int? = null): ArtPalette {
     val src = if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art
-    val small = Bitmap.createScaledBitmap(src, 24, 24, true)
-    val px = IntArray(24 * 24)
-    small.getPixels(px, 0, 24, 0, 0, 24, 24)
-    val bins = FloatArray(36)
-    val satSum = FloatArray(36)
+    val n = 32
+    val small = Bitmap.createScaledBitmap(src, n, n, true)
+    val px = IntArray(n * n)
+    small.getPixels(px, 0, n, 0, 0, n, n)
+    val bins = FloatArray(36); val satSum = FloatArray(36); val vivid = FloatArray(36)
     val hsv = FloatArray(3)
-    var grey = 0f
     for (c in px) {
         android.graphics.Color.colorToHSV(c, hsv)
-        val wgt = hsv[1] * (0.3f + hsv[2])
-        if (hsv[1] < 0.12f || hsv[2] < 0.08f) { grey += 1f; continue }
+        if (hsv[1] < 0.15f || hsv[2] < 0.1f) continue
         val b = ((hsv[0] / 10f).toInt()).coerceIn(0, 35)
-        bins[b] += wgt
-        satSum[b] += hsv[1] * wgt
+        val w = hsv[1] * (0.3f + hsv[2])
+        bins[b] += w; satSum[b] += hsv[1] * w
+        vivid[b] += hsv[1] * hsv[1] * hsv[2]
     }
-    var best = 0
-    for (i in 1 until 36) if (bins[i] > bins[best]) best = i
-    val colourful = bins[best] > 0.5f
-    val hue = best * 10f + 5f
-    val sat = if (colourful) (satSum[best] / bins[best]).coerceIn(0.25f, 0.6f) else 0.06f
-    fun hsvColor(h: Float, s: Float, v: Float) = android.graphics.Color.HSVToColor(floatArrayOf(((h % 360) + 360) % 360, s, v))
+    var dom = 0; var vib = 0
+    for (i in 1 until 36) { if (bins[i] > bins[dom]) dom = i; if (vivid[i] > vivid[vib]) vib = i }
+    val colourful = bins[dom] > 1.2f
+    fun hsvColor(h: Float, s: Float, v: Float) = android.graphics.Color.HSVToColor(floatArrayOf(((h % 360) + 360) % 360, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)))
+    var domHue = dom * 10f + 5f
+    var vibHue = vib * 10f + 5f
+    var sat = if (colourful) (satSum[dom] / bins[dom]).coerceIn(0.35f, 0.75f) else 0f
+    if (!colourful && monet != null) {
+        // Grey / white art: take the wallpaper's accent so the card is never grey.
+        android.graphics.Color.colorToHSV(monet, hsv)
+        domHue = hsv[0]; vibHue = hsv[0] + 20f; sat = hsv[1].coerceIn(0.35f, 0.7f)
+    }
+    val vibSat = if (colourful) maxOf(sat, 0.6f) else sat
+    // Backdrop: 24 px of the art, box-blurred three times.
+    val bd = Bitmap.createScaledBitmap(src, 24, 24, true).copy(Bitmap.Config.ARGB_8888, true)
+    repeat(3) { boxBlur(bd, 2) }
     return ArtPalette(
-        container = hsvColor(hue, sat * 0.85f, 0.26f),
-        containerEnd = hsvColor(hue + 24f, sat * 0.75f, 0.2f),
-        accent = hsvColor(hue, if (colourful) (sat + 0.15f).coerceAtMost(0.55f) else 0.04f, 0.93f),
-        onAccent = hsvColor(hue, sat * 0.9f, 0.18f),
+        container = hsvColor(domHue, sat * 0.85f, 0.26f),
+        containerEnd = hsvColor(vibHue, vibSat * 0.8f, 0.34f),
+        accent = hsvColor(vibHue, (vibSat + 0.05f).coerceAtMost(0.7f), 0.96f),
+        onAccent = hsvColor(vibHue, vibSat * 0.9f, 0.16f),
+        vibrant = hsvColor(vibHue, vibSat, 0.85f),
+        backdrop = bd,
     )
+}
+
+/** In-place box blur of a small bitmap (radius in px). */
+private fun boxBlur(b: Bitmap, r: Int) {
+    val w = b.width; val h = b.height
+    val src = IntArray(w * h); b.getPixels(src, 0, w, 0, 0, w, h)
+    val tmp = IntArray(w * h)
+    fun pass(from: IntArray, to: IntArray, horizontal: Boolean) {
+        for (y in 0 until h) for (x in 0 until w) {
+            var a = 0; var rr = 0; var g = 0; var bb = 0; var cnt = 0
+            for (k in -r..r) {
+                val xx = if (horizontal) (x + k).coerceIn(0, w - 1) else x
+                val yy = if (horizontal) y else (y + k).coerceIn(0, h - 1)
+                val c = from[yy * w + xx]
+                a += c ushr 24; rr += (c shr 16) and 0xff; g += (c shr 8) and 0xff; bb += c and 0xff; cnt++
+            }
+            to[y * w + x] = ((a / cnt) shl 24) or ((rr / cnt) shl 16) or ((g / cnt) shl 8) or (bb / cnt)
+        }
+    }
+    pass(src, tmp, true); pass(tmp, src, false)
+    b.setPixels(src, 0, w, 0, 0, w, h)
 }

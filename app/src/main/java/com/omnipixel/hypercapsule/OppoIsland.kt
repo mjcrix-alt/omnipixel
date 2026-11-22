@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -163,6 +164,10 @@ private class CardAnim(val id: String, var last: LiveActivity) {
     var color by mutableStateOf(Color.Black)
     /** Second gradient stop (media: neighbouring hue from the art). */
     var color2 by mutableStateOf(Color.Black)
+    /** Soft bloom colour behind the card's icon. */
+    var glow by mutableStateOf(Color.Transparent)
+    /** Media: the art, tiny and pre-blurred, drawn scaled up as the backdrop. */
+    var backdrop by mutableStateOf<ImageBitmap?>(null)
     val shown get() = !warm && !leaving
 }
 
@@ -689,6 +694,7 @@ private fun CardAnim.neck(): Float = when (mode) {
 }
 
 private val neckPath = Path()
+private val cardPath = Path()
 
 private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     val dx = st.dragX.value
@@ -709,17 +715,40 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         val alpha = cd.fade.value.coerceIn(0f, 1f)
         val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), cd.settle())
         val tint = cd.tint.value.coerceIn(0f, 1f)
-        if (cd.color2 != cd.color && tint > 0f) {
-            // Art gradient: one colour into a neighbouring hue, its direction drifting slowly.
-            val ang = 0.6f + 0.5f * sin(st.ambient * 0.35f)
-            val hx = r.w / 2 * kotlin.math.cos(ang); val hy = r.h / 2 * sin(ang)
-            val cxr = (r.l + r.r) / 2; val cyr = (r.t + r.b) / 2
-            drawRoundRect(
-                Brush.linearGradient(listOf(lerp(black, cd.color, tint), lerp(black, cd.color2, tint)),
-                    start = Offset(cxr - hx, cyr - hy), end = Offset(cxr + hx, cyr + hy)),
-                Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha,
-            )
-        } else drawRoundRect(lerp(black, cd.color, tint), Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
+        // Black while it drips out of the pill; the colour comes in as it detaches.
+        drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
+        if (tint > 0f) {
+            cardPath.reset()
+            cardPath.addRoundRect(androidx.compose.ui.geometry.RoundRect(r.l, r.t, r.r, r.b, CornerRadius(corner)))
+            clipPath(cardPath) {
+                val a = alpha * tint
+                // Tonal gradient, its direction drifting slowly.
+                val ang = 0.6f + 0.5f * sin(st.ambient * 0.35f)
+                val hx = r.w / 2 * kotlin.math.cos(ang); val hy = r.h / 2 * sin(ang)
+                val cxr = (r.l + r.r) / 2; val cyr = (r.t + r.b) / 2
+                drawRect(Brush.linearGradient(listOf(cd.color, cd.color2), start = Offset(cxr - hx, cyr - hy), end = Offset(cxr + hx, cyr + hy)),
+                    Offset(r.l, r.t), Size(r.w, r.h), alpha = a)
+                // Media: the album art, tiny and pre-blurred, scaled up across the card (a heavy
+                // blur for the cost of one bitmap draw), under a scrim that keeps text readable.
+                cd.backdrop?.let { bd ->
+                    val side = max(r.w, r.h) * 1.2f
+                    val dy = sin(st.ambient * 0.25f) * r.h * 0.04f
+                    drawImage(bd, srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                        srcSize = androidx.compose.ui.unit.IntSize(bd.width, bd.height),
+                        dstOffset = androidx.compose.ui.unit.IntOffset((cxr - side / 2).roundToInt(), (cyr - side / 2 + dy).roundToInt()),
+                        dstSize = androidx.compose.ui.unit.IntSize(side.roundToInt(), side.roundToInt()),
+                        alpha = a * 0.85f, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+                    drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.28f), 1f to Color.Black.copy(alpha = 0.5f),
+                        startY = r.t, endY = r.b), Offset(r.l, r.t), Size(r.w, r.h), alpha = a)
+                }
+                // Soft glow behind the icon, and a fainter one in the far corner.
+                val gx = r.l + 64 * geo.density; val gy = r.t + 64 * geo.density
+                drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.55f), 1f to Color.Transparent,
+                    center = Offset(gx, gy), radius = 140 * geo.density), 140 * geo.density, Offset(gx, gy), alpha = a)
+                drawCircle(Brush.radialGradient(0f to cd.color2.copy(alpha = 0.6f), 1f to Color.Transparent,
+                    center = Offset(r.r, r.b), radius = r.w * 0.6f), r.w * 0.6f, Offset(r.r, r.b), alpha = a)
+            }
+        }
         val neck = cd.neck()
         if (pw > 1f && neck > 0f) drawNeck(geo, pcx, pw, ph, r, alpha, neck)
     }
@@ -896,14 +925,17 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                 // Keyed by the card object (ids can repeat while one copy fades out).
                 key(cd) {
                     val a = c.liveById(cd.id)?.also { cd.last = it } ?: cd.last
-                    // Card colour eases to a new track's art colour instead of jumping. Colours
-                    // are worked out without composable calls, so every track composes the same.
-                    val base = cardTint(a, scheme)
-                    val second = a.media?.palette?.let { Color(it.containerEnd) } ?: base
-                    val tint by animateColorAsState(base, tween(420), label = "tint")
-                    val tint2 by animateColorAsState(second, tween(420), label = "tint2")
+                    // Card colours ease to a new track's colours instead of jumping. Worked out
+                    // without composable calls, so every track composes the same.
+                    val look = cardLook(a, c, scheme)
+                    val tint by animateColorAsState(look.base, tween(420), label = "tint")
+                    val tint2 by animateColorAsState(look.end, tween(420), label = "tint2")
+                    val glow by animateColorAsState(look.glow, tween(420), label = "glow")
+                    val bd = remember(look.backdrop) { look.backdrop?.asImageBitmap() }
                     cd.color = tint
                     cd.color2 = tint2
+                    cd.glow = glow
+                    cd.backdrop = bd
                     // Slide up when a card above goes away (after it has faded).
                     LaunchedEffect(cd) {
                         var last = Float.NaN
@@ -968,6 +1000,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                         CompositionLocalProvider(
                             LocalReveal provides { if (cd.warm) 0f else cd.content.value },
                             LocalCardDrag provides { cd.drag.value },
+                            LocalCardAccent provides look.accent,
                         ) {
                             ExpandedCard(a, c, width = cardWdp, topPad = 20.dp, oppo = true)
                         }
@@ -1010,6 +1043,43 @@ private fun cardTint(a: LiveActivity, s: androidx.compose.material3.ColorScheme)
         else -> s.primary
     }
     return lerp(s.surfaceContainerHigh, accent, 0.14f)
+}
+
+/** A card's colours: gradient base → end, accent (buttons, rings), glow (bloom), media backdrop. */
+private class CardLook(val base: Color, val end: Color, val accent: Color, val glow: Color, val backdrop: Bitmap?)
+
+private fun hsv(h: Float, s: Float, v: Float) =
+    Color(android.graphics.Color.HSVToColor(floatArrayOf(((h % 360) + 360) % 360, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f))))
+
+/** Rich colours from one hue (Monet / app icon): never a grey card. */
+private fun lookFrom(c: Color, backdrop: Bitmap? = null): CardLook {
+    val hsvA = FloatArray(3)
+    android.graphics.Color.colorToHSV(c.toArgb(), hsvA)
+    val s = hsvA[1].coerceIn(0.4f, 0.75f)
+    return CardLook(hsv(hsvA[0], s * 0.85f, 0.24f), hsv(hsvA[0] + 22f, s * 0.8f, 0.34f), hsv(hsvA[0], s * 0.75f, 0.95f),
+        hsv(hsvA[0], s, 0.9f), backdrop)
+}
+
+/**
+ * Each kind of card has its own colour (OPPO-style identity): media from the album art (blurred art
+ * backdrop, dominant → vivid gradient), calls green, torch warm amber, hotspot teal, recording red,
+ * timers and Live Updates the app's own colour; Monet when nothing better is known.
+ */
+private fun cardLook(a: LiveActivity, c: IslandController, s: androidx.compose.material3.ColorScheme): CardLook {
+    val p = a.media?.palette
+    if (a.kind == ActivityKind.MEDIA && p != null) {
+        return CardLook(Color(p.container), Color(p.containerEnd), Color(p.accent), Color(p.vibrant), p.backdrop)
+    }
+    return when (a.kind) {
+        ActivityKind.CALL -> CardLook(Color(0xFF0E3B22), Color(0xFF17603A), Color(0xFF4ADE80), Color(0xFF34C46A), null)
+        ActivityKind.FLASHLIGHT -> CardLook(Color(0xFF3A2606), Color(0xFF63410D), Color(0xFFFFC46B), Color(0xFFFFB238), null)
+        ActivityKind.HOTSPOT -> CardLook(Color(0xFF073A38), Color(0xFF0D5A55), Color(0xFF3EE6D3), Color(0xFF22C7B6), null)
+        ActivityKind.SCREEN_RECORD -> CardLook(Color(0xFF3B0C10), Color(0xFF611820), Color(0xFFFF5A5F), Color(0xFFE23B45), null)
+        else -> {
+            val appColor = a.pkg?.let { c.appPalette(it) }?.vibrant?.let { Color(it) }
+            lookFrom(appColor ?: s.primary)
+        }
+    }
 }
 
 private fun toneColor(t: Tone, s: androidx.compose.material3.ColorScheme): Color = when (t) {

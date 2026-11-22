@@ -114,6 +114,8 @@ data class Config(
     val hideForegroundApp: Boolean = true,
     /** Hide the island while an app is full screen (status bar hidden), like Hyper Island. */
     val hideInFullscreen: Boolean = true,
+    /** How long paused media stays in the island (ms); 0 = at once, -1 = never. */
+    val pausedHideMs: Long = 5000L,
     /** Show media playing on other devices (Cast sessions from Google Play services). */
     val showRemoteMedia: Boolean = false,
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
@@ -149,6 +151,7 @@ data class Config(
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
         put("showRemoteMedia", showRemoteMedia)
+        put("pausedHideMs", pausedHideMs)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
         put("holePadHDp", holePadHDp.toDouble())
@@ -192,6 +195,7 @@ data class Config(
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
+                    pausedHideMs = o.optLong("pausedHideMs", d.pausedHideMs),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),
                     holePadHDp = o.optDouble("holePadHDp", d.holePadHDp.toDouble()).toFloat(),

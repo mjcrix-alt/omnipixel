@@ -94,6 +94,10 @@ data class ArtPalette(
     val accent: Int,
     /** Content on the accent. */
     val onAccent: Int,
+    /** The most vivid colour in the art (for glows and gradients). */
+    val vibrant: Int = accent,
+    /** The art, tiny and pre-blurred (drawn scaled up as the card's backdrop). */
+    val backdrop: Bitmap? = null,
 )
 
 /** Something that stays in the island while it is happening. */

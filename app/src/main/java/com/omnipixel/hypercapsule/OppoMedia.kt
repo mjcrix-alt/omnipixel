@@ -190,7 +190,7 @@ private fun OutputChip(output: String?, accent: Color) {
         else -> Icons.Rounded.Headphones
     }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.22f)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(14.dp))

@@ -434,26 +434,46 @@ class IslandController(val ctx: Context) {
         else if (playing != sig.playing) dismissed[a.id] = sig.copy(playing = playing)
     }
 
-    /** Paused media leaves the pill after [QUIET_AFTER_MS] (OPPO); it comes back when it plays. */
+    /** When each media activity paused (uptime ms). */
+    private val pausedAt = mutableMapOf<String, Long>()
+
+    /**
+     * Paused media leaves the pill after the user's "Hide paused media after" time (OPPO; Classic
+     * removes it then, see MediaSource); it comes back when it plays.
+     */
     private fun trackQuiet(a: LiveActivity, prev: LiveActivity?) {
         val m = a.media ?: return
         if (m.playing) {
+            pausedAt.remove(a.id)
             quietRunnables.remove(a.id)?.let(main::removeCallbacks)
             quiet.remove(a.id)
-        } else if (prev?.media?.playing != false && a.id !in quiet && a.id !in quietRunnables) {
-            val r = Runnable {
-                quietRunnables.remove(a.id)
-                if (activities[a.id]?.media?.playing == false) quiet[a.id] = true
-            }
-            quietRunnables[a.id] = r
-            main.postDelayed(r, QUIET_AFTER_MS)
+        } else if (prev?.media?.playing != false && a.id !in pausedAt) {
+            pausedAt[a.id] = SystemClock.uptimeMillis()
+            scheduleQuiet(a.id)
         }
+    }
+
+    private fun scheduleQuiet(id: String) {
+        quietRunnables.remove(id)?.let(main::removeCallbacks)
+        val since = pausedAt[id] ?: return
+        val after = config.pausedHideMs
+        if (after < 0) { quiet.remove(id); return } // never
+        val left = since + after - SystemClock.uptimeMillis()
+        if (left <= 0) { quiet[id] = true; return }
+        quiet.remove(id)
+        val r = Runnable {
+            quietRunnables.remove(id)
+            if (activities[id]?.media?.playing == false) quiet[id] = true
+        }
+        quietRunnables[id] = r
+        main.postDelayed(r, left)
     }
 
     fun remove(id: String, notificationKey: String? = null) {
         activities.remove(id)
         dismissed.remove(id)
         quiet.remove(id)
+        pausedAt.remove(id)
         quietRunnables.remove(id)?.let(main::removeCallbacks)
         notificationKey?.let { shownKeys -= it }
         if (pinnedId == id) pinnedId = null
@@ -600,6 +620,13 @@ class IslandController(val ctx: Context) {
     private var lastChargingAt = 0L
 
     private val appIcons = mutableMapOf<String, android.graphics.Bitmap?>()
+
+    private val appPalettes = mutableMapOf<String, ArtPalette?>()
+
+    /** Colours of an app's icon (cached), for cards that take the app's colour. */
+    fun appPalette(pkg: String): ArtPalette? = appPalettes.getOrPut(pkg) {
+        appIcon(pkg)?.let { runCatching { com.omnipixel.hypercapsule.sources.extractPalette(it) }.getOrNull() }
+    }
 
     private fun appIcon(pkg: String): android.graphics.Bitmap? = appIcons.getOrPut(pkg) {
         runCatching {
@@ -836,6 +863,9 @@ class IslandController(val ctx: Context) {
             pinnedId = null
         }
         if (c.oppo) main.removeCallbacks(autoCollapse)
+        // "Hide paused media after" applies at once to what's already paused.
+        pausedAt.keys.toList().forEach(::scheduleQuiet)
+        media.onConfigChanged()
         // Re-evaluate which notification keys we own under the new settings.
         notifications.refreshAll()
         if (!systemAllows) collapse()

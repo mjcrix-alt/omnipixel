@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.State
@@ -232,6 +233,9 @@ fun Equalizer(playing: Boolean, height: Dp) {
  * don't provide one, so everything shows at once there.
  */
 val LocalReveal = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/** The card's identity accent (OPPO cards), for its glyph ring and primary button. */
+val LocalCardAccent = androidx.compose.runtime.compositionLocalOf<Color?> { null }
 
 /**
  * Element [index] of a card comes in after the ones before it: fades in, rises a few dp and
@@ -565,12 +569,13 @@ private fun MediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
 fun OppoActivityCard(a: LiveActivity, c: IslandController) {
     val reveal = LocalReveal.current
     val visible by remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
-    val accent = when (val g = a.leading) {
+    val fallback = when (val g = a.leading) {
         is Glyph.Vector -> g.tone.color()
         is Glyph.Glow -> g.tone.color()
         is Glyph.Mono -> g.argb?.let { Color(it) } ?: Tone.Primary.color()
         else -> Tone.Primary.color()
     }
+    val accent = LocalCardAccent.current ?: fallback
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.reveal(0)) { AliveGlyph(a, accent, visible) }
         Spacer(Modifier.width(16.dp))
@@ -619,7 +624,8 @@ private fun RoundAction(act: IslandAction, bg: Color, primary: Boolean, onClick:
     val pressed by src.collectIsPressedAsState()
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f), label = "ra")
     val icon = act.icon ?: actionIcon(act.label)
-    val fg = if (primary) Color.White else Color.White
+    // Dark glyph on a bright accent, white otherwise (contrast-safe).
+    val fg = if (primary && bg.luminance() > 0.5f) Color(0xFF111111) else Color.White
     Box(
         Modifier.size(52.dp).graphicsLayer { val s = 1f - 0.1f * p; scaleX = s; scaleY = s }
             .clip(CircleShape).background(bg)
