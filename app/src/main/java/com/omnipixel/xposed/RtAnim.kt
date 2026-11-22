@@ -25,6 +25,7 @@ object RtAnim {
     private val setTarget by lazy { runCatching { cls!!.getMethod("setTarget", View::class.java) }.getOrNull() }
     private val setDuration by lazy { runCatching { cls!!.getMethod("setDuration", Long::class.javaPrimitiveType) }.getOrNull() }
     private val setInterpolator by lazy { runCatching { cls!!.getMethod("setInterpolator", TimeInterpolator::class.java) }.getOrNull() }
+    private val setStartDelay by lazy { runCatching { cls!!.getMethod("setStartDelay", Long::class.javaPrimitiveType) }.getOrNull() }
     private val start by lazy { runCatching { cls!!.getMethod("start") }.getOrNull() }
     private val cancel by lazy { runCatching { cls!!.getMethod("cancel") }.getOrNull() }
 
@@ -33,11 +34,11 @@ object RtAnim {
 
     @Volatile var status = "unused"; private set
 
-    fun animate(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator): Boolean {
+    fun animate(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator, delay: Long = 0): Boolean {
         val c = ctor
         if (c == null || setTarget == null || !v.isAttachedToWindow || !v.isHardwareAccelerated) {
             status = "fallback (no RenderNodeAnimator)"
-            fallback(v, property, to, ms, interp)
+            fallback(v, property, to, ms, interp, delay)
             return false
         }
         return runCatching {
@@ -45,6 +46,7 @@ object RtAnim {
             val a = c.newInstance(property, to)
             setDuration!!.invoke(a, ms)
             setInterpolator!!.invoke(a, interp)
+            if (delay > 0) setStartDelay?.invoke(a, delay)
             setTarget!!.invoke(a, v)
             start!!.invoke(a)
             running.getOrPut(v) { HashMap() }[property] = a
@@ -52,7 +54,7 @@ object RtAnim {
             true
         }.getOrElse {
             status = "fallback: $it"
-            fallback(v, property, to, ms, interp)
+            fallback(v, property, to, ms, interp, delay)
             false
         }
     }
@@ -61,8 +63,8 @@ object RtAnim {
         running[v]?.remove(property)?.let { a -> runCatching { cancel!!.invoke(a) } }
     }
 
-    private fun fallback(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator) {
-        val a = v.animate().setDuration(ms).setInterpolator(interp)
+    private fun fallback(v: View, property: Int, to: Float, ms: Long, interp: TimeInterpolator, delay: Long = 0) {
+        val a = v.animate().setDuration(ms).setInterpolator(interp).setStartDelay(delay)
         when (property) {
             TRANSLATION_X -> a.translationX(to)
             SCALE_X -> a.scaleX(to)

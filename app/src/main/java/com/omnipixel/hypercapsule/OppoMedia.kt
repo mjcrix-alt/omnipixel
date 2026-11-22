@@ -85,6 +85,9 @@ import kotlin.math.sin
  * order through Modifier.reveal(). Nothing here decodes bitmaps or extracts colours per frame.
  */
 
+/** How far the card is being dragged (px, ≤ 0): the art lags behind it a little (parallax). */
+val LocalCardDrag = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
+
 private val White = Color.White
 private val Muted = Color.White.copy(alpha = 0.68f)
 
@@ -108,7 +111,15 @@ fun OppoMediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
             Spacer(Modifier.height(2.dp))
             CrossText(a.subtitle ?: "", Expressive.text(15.sp, FontWeight.Normal, Muted), Modifier)
             Spacer(Modifier.height(8.dp))
-            OutputChip(m.output, accent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutputChip(m.output, accent)
+                // A small live waveform: the card keeps moving with the music.
+                if (visible) {
+                    Spacer(Modifier.width(10.dp))
+                    val d = androidx.compose.ui.platform.LocalDensity.current
+                    Waveform(m.playing, with(d) { 26.dp.toPx() })
+                }
+            }
         }
         Spacer(Modifier.width(10.dp))
         m.appIcon?.let { icon ->
@@ -215,10 +226,13 @@ private fun FlipArt(bmp: Bitmap?, title: String, size: Dp, accent: Color) {
             }
         }
     }
+    val drag = LocalCardDrag.current
     Box(
         Modifier.size(size).graphicsLayer {
             rotationY = rot.value
             cameraDistance = 10f * density
+            // Parallax: the art trails the card when it's pulled.
+            translationY = -drag() * 0.3f
         }.clip(RoundedCornerShape(size * 0.24f)).background(accent.copy(alpha = 0.22f)),
         contentAlignment = Alignment.Center,
     ) {

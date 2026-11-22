@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
@@ -256,6 +259,8 @@ fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, op
     ) {
         if (a.kind == ActivityKind.MEDIA && a.media != null) {
             if (oppo) OppoMediaCard(a, a.media, c) else MediaCard(a, a.media, c)
+        } else if (oppo) {
+            OppoActivityCard(a, c)
         } else {
             Box(Modifier.reveal(0)) { Header(a) }
             a.progress?.let { Box(Modifier.reveal(1)) { LinearBar(it) } }
@@ -543,6 +548,157 @@ private fun MediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
         }
         IconButtonX(Icons.Rounded.SkipNext, 52.dp, Tone.OnSurface, filled = false) {
             c.onInteraction(); m.next?.invoke()
+        }
+    }
+}
+
+// ------------------------------------------------------------------ OPPO activity card
+
+/**
+ * OPPO-style card for everything but media (island.md §8 stopwatch card): an animated glyph on the
+ * left (a ticking seconds ring for timers, pulse rings for calls and recording, a breathing glow
+ * for the torch, a live progress ring), the value big (rolling digits) with a muted label under
+ * it, and round buttons on the right (primary in the accent colour, the other grey). Progress /
+ * torch strength go underneath. Elements reveal in order; idle motion only runs while visible.
+ */
+@Composable
+fun OppoActivityCard(a: LiveActivity, c: IslandController) {
+    val reveal = LocalReveal.current
+    val visible by remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
+    val accent = when (val g = a.leading) {
+        is Glyph.Vector -> g.tone.color()
+        is Glyph.Glow -> g.tone.color()
+        is Glyph.Mono -> g.argb?.let { Color(it) } ?: Tone.Primary.color()
+        else -> Tone.Primary.color()
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.reveal(0)) { AliveGlyph(a, accent, visible) }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f).reveal(1)) {
+            val big = Expressive.text(34.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White, tabular = true)
+            when (val t = a.trailing) {
+                is Trailing.Chrono -> RollingText(chronoText(t.base, t.countDown), big)
+                is Trailing.Level -> RollingText("${t.percent}%", big)
+                is Trailing.Text -> if (t.text.length <= 8) RollingText(t.text, big)
+                    else BasicText(a.title, style = Expressive.text(20.sp, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else -> BasicText(a.title, style = Expressive.text(20.sp, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val label = if (a.trailing is Trailing.Chrono || a.trailing is Trailing.Level ||
+                (a.trailing is Trailing.Text && (a.trailing as Trailing.Text).text.length <= 8)) a.title else a.subtitle
+            label?.takeIf { it.isNotBlank() }?.let {
+                BasicText(it, style = Expressive.text(14.sp, FontWeightNormal, Color.White.copy(alpha = 0.66f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        val acts = a.actions.take(2)
+        if (acts.isNotEmpty()) Row(Modifier.reveal(2), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            acts.forEachIndexed { i, act -> RoundAction(act, if (i == 0) accent else Color.White.copy(alpha = 0.16f), i == 0) { c.runAction(act) } }
+        }
+    }
+    a.progress?.let { Box(Modifier.reveal(3)) { LinearBar(it) } }
+    a.strength?.let { Box(Modifier.reveal(3)) { StrengthRow(it, c) } }
+}
+
+/** Icon for a notification action without one, from its label. */
+private fun actionIcon(label: String): ImageVector? {
+    val l = label.lowercase()
+    return when {
+        "pause" in l -> Icons.Rounded.Pause
+        "resume" in l || "start" in l || "play" in l -> Icons.Rounded.PlayArrow
+        "lap" in l -> Icons.Rounded.Flag
+        "reset" in l || "stop" in l || "cancel" in l || "delete" in l || "dismiss" in l -> Icons.Rounded.Close
+        "add" in l || "+" in l -> Icons.Rounded.Add
+        else -> null
+    }
+}
+
+/** Round button (OPPO: Ø ≈ 126 px), shrinking with a darker disc while pressed. */
+@Composable
+private fun RoundAction(act: IslandAction, bg: Color, primary: Boolean, onClick: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f), label = "ra")
+    val icon = act.icon ?: actionIcon(act.label)
+    val fg = if (primary) Color.White else Color.White
+    Box(
+        Modifier.size(52.dp).graphicsLayer { val s = 1f - 0.1f * p; scaleX = s; scaleY = s }
+            .clip(CircleShape).background(bg)
+            .clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.18f * p)))
+        if (icon != null) Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(fg), modifier = Modifier.size(24.dp))
+        else BasicText(act.label.take(6), style = Expressive.text(12.sp, color = fg), maxLines = 1)
+    }
+}
+
+/** The card's glyph, gently alive while the card shows. */
+@Composable
+private fun AliveGlyph(a: LiveActivity, accent: Color, visible: Boolean) {
+    var t by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            val n = androidx.compose.runtime.withFrameNanos { it }
+            if (last != 0L) t += (n - last) / 1e9f
+            last = n
+            delay(30) // ~25 fps is plenty for idle motion
+        }
+    }
+    // Timers: a seconds ring that ticks (springs) to each new second.
+    val sec = remember { androidx.compose.animation.core.Animatable(0f) }
+    val chrono = a.trailing as? Trailing.Chrono
+    if (chrono != null) {
+        val now = chronoText(chrono.base, chrono.countDown) // ticks once a second
+        LaunchedEffect(now) {
+            val s = ((System.currentTimeMillis() - chrono.base) / 1000 % 60).toFloat()
+            val target = (if (chrono.countDown) 60 - ((chrono.base - System.currentTimeMillis()) / 1000 % 60) else s.toLong()).toFloat() / 60f
+            if (target < sec.value) sec.snapTo(target) else sec.animateTo(target, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f))
+        }
+    }
+    Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(60.dp)) {
+            val r = size.minDimension / 2
+            when {
+                chrono != null -> {
+                    drawCircle(accent.copy(alpha = 0.18f), r - 3.dp.toPx(), style = Stroke(4.dp.toPx()))
+                    drawArc(accent, -90f, 360f * sec.value, false, Offset(3.dp.toPx(), 3.dp.toPx()),
+                        Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+                }
+                a.kind == ActivityKind.CALL || a.kind == ActivityKind.SCREEN_RECORD -> {
+                    // Two rings pulsing outwards.
+                    for (k in 0..1) {
+                        val ph = ((t / 1.6f) + k * 0.5f) % 1f
+                        drawCircle(accent.copy(alpha = 0.35f * (1f - ph)), r * (0.55f + 0.45f * ph), style = Stroke(2.dp.toPx()))
+                    }
+                    drawCircle(accent.copy(alpha = 0.2f), r * 0.55f)
+                }
+                a.kind == ActivityKind.FLASHLIGHT -> {
+                    val b = 0.75f + 0.25f * kotlin.math.sin(t * 2.4f)
+                    drawCircle(Brush.radialGradient(0f to accent.copy(alpha = 0.9f * b), 0.5f to accent.copy(alpha = 0.4f * b), 1f to Color.Transparent), r)
+                }
+                a.progress != null -> {
+                    val pr = a.progress
+                    drawCircle(accent.copy(alpha = 0.18f), r - 3.dp.toPx(), style = Stroke(4.dp.toPx()))
+                    if (pr < 0f) drawArc(accent, t * 300f, 80f, false, Offset(3.dp.toPx(), 3.dp.toPx()),
+                        Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+                    else drawArc(accent, -90f, 360f * pr, false, Offset(3.dp.toPx(), 3.dp.toPx()),
+                        Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+                }
+                else -> drawCircle(accent.copy(alpha = 0.16f + 0.05f * kotlin.math.sin(t * 2f)), r * (0.92f + 0.03f * kotlin.math.sin(t * 2f)))
+            }
+        }
+        val g = a.leading
+        Box(Modifier.graphicsLayer {
+            // A small idle wiggle for timers (each second), otherwise a slow breath.
+            if (chrono != null) rotationZ = kotlin.math.sin(sec.value * 60f * 6.283f) * 0f
+            val s = 1f + 0.03f * kotlin.math.sin(t * 2f); scaleX = s; scaleY = s
+        }) {
+            when (g) {
+                is Glyph.Glow -> Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(Color.White), modifier = Modifier.size(28.dp))
+                else -> GlyphView(g, if (g is Glyph.Picture) 48.dp else 28.dp)
+            }
         }
     }
 }

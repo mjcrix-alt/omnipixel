@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
@@ -148,6 +150,8 @@ private class CardAnim(val id: String, var last: LiveActivity) {
     val yOff = Animatable(0f)
     /** Finger pulling the card up before it collapses (px, <= 0). */
     val drag = Animatable(0f)
+    /** Press feedback: the card sinks a little under the finger. */
+    val press = Animatable(1f)
     var mode by mutableStateOf(CardMode.Drop)
     /** Rect captured when a merge / regrow starts, so it continues from what's on screen. */
     var from: R4? = null
@@ -180,6 +184,8 @@ private class OState {
     var handledEmerge = 0
     /** Width of the merged blob just before it flattens into the pill. */
     var kpW = 0f
+    /** Slow clock for the cards' idle motion (gradient drift), seconds. */
+    var ambient by mutableFloatStateOf(0f)
     var tucked = false
 }
 
@@ -265,6 +271,18 @@ internal fun OppoSurface(c: IslandController) {
         delay(400) // after the pill's own entrance
         st.cards.removeAll { it.warm && it.id !in warmIds }
         if (st.cards.none { it.shown }) st.warmCards(c)
+    }
+
+    // Idle drift for the cards (gradient direction), ~25 fps, only while they show.
+    LaunchedEffect(stacked) {
+        if (!stacked) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            val n = withFrameNanos { it }
+            if (last != 0L) st.ambient += (n - last) / 1e9f
+            last = n
+            delay(30)
+        }
     }
 
     val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
@@ -677,16 +695,22 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     // Cards (and the goo neck while a drop is still attached to the pill).
     st.cards.forEach { cd ->
         if (cd.warm || cd.finalH <= 0f) return@forEach
-        val r = cd.rect(geo, st.kpW)
+        val r0 = cd.rect(geo, st.kpW)
+        val ps = cd.press.value
+        val r = if (ps == 1f) r0 else R4(
+            r0.l + r0.w * (1 - ps) / 2, r0.t + r0.h * (1 - ps) / 2, r0.r - r0.w * (1 - ps) / 2, r0.b - r0.h * (1 - ps) / 2)
         if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
         val alpha = cd.fade.value.coerceIn(0f, 1f)
         val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), cd.settle())
         val tint = cd.tint.value.coerceIn(0f, 1f)
         if (cd.color2 != cd.color && tint > 0f) {
-            // Art gradient: top-left colour into a neighbouring hue at the bottom-right.
+            // Art gradient: one colour into a neighbouring hue, its direction drifting slowly.
+            val ang = 0.6f + 0.5f * sin(st.ambient * 0.35f)
+            val hx = r.w / 2 * kotlin.math.cos(ang); val hy = r.h / 2 * sin(ang)
+            val cxr = (r.l + r.r) / 2; val cyr = (r.t + r.b) / 2
             drawRoundRect(
                 Brush.linearGradient(listOf(lerp(black, cd.color, tint), lerp(black, cd.color2, tint)),
-                    start = Offset(r.l, r.t), end = Offset(r.r, r.b)),
+                    start = Offset(cxr - hx, cyr - hy), end = Offset(cxr + hx, cyr + hy)),
                 Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha,
             )
         } else drawRoundRect(lerp(black, cd.color, tint), Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
@@ -890,6 +914,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                 // No card-sized blur (≈5 ms a frame on the RenderThread): the elements'
                                 // own staggered fade / rise / scale does the reveal.
                                 translationY = cd.yOff.value + cd.drag.value
+                                scaleX = cd.press.value; scaleY = cd.press.value
                             }
                             .pointerInput(cd.id) {
                                 val slop = viewConfiguration.touchSlop
@@ -898,6 +923,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     if (cd.warm) return@awaitEachGesture
+                                    cardScope.launch { cd.press.animateTo(0.975f, tween(90)) }
                                     var total = Offset.Zero
                                     var moved = false
                                     while (true) {
@@ -924,10 +950,14 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                         }
                                     }
                                     if (!moved || -total.y <= fire) st.cards.forEach { o -> springBack(cardScope, o) }
+                                    cardScope.launch { cd.press.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 600f)) }
                                 }
                             },
                     ) {
-                        CompositionLocalProvider(LocalReveal provides { if (cd.warm) 0f else cd.content.value }) {
+                        CompositionLocalProvider(
+                            LocalReveal provides { if (cd.warm) 0f else cd.content.value },
+                            LocalCardDrag provides { cd.drag.value },
+                        ) {
                             ExpandedCard(a, c, width = cardWdp, topPad = 20.dp, oppo = true)
                         }
                     }
@@ -1055,7 +1085,7 @@ private fun Float.androidx_sp() = androidx.compose.ui.unit.TextUnit(this, androi
  * comes up from below (timer digits, percentages). Unchanged characters stay put.
  */
 @Composable
-private fun RollingText(text: String, style: TextStyle) {
+internal fun RollingText(text: String, style: TextStyle) {
     Row {
         text.forEachIndexed { i, ch -> key(i, text.length) { RollingChar(ch, style) } }
     }
@@ -1176,7 +1206,7 @@ private val BAR_PERIODS2 = floatArrayOf(1.31f, 1.07f, 1.53f, 1.19f, 1.41f, 0.97f
  * no frames are drawn while paused). Updated at ~60 fps, which is plenty for 4 px bars.
  */
 @Composable
-private fun Waveform(playing: Boolean, hPx: Float) {
+internal fun Waveform(playing: Boolean, hPx: Float) {
     val density = LocalDensity.current
     var t by remember { mutableFloatStateOf(0f) }
     var speed by remember { mutableFloatStateOf(0f) }
@@ -1228,83 +1258,123 @@ private val BAR = Color(0xFFCCCBCB)
 private val CHARGE_GREEN = Color(0xFF3DDB5C)
 
 /**
- * "Charging NN%" capsule ~0.41 of the screen wide; a fast charger widens it to ~0.5, pushes the
- * clock off the left edge and sends a ring of light across (twice). Timings from
- * notes/charging.md: the ring blooms at the camera, expands with ease-in (≈340 ms to the pill's
- * height), reaches the ends and fades (≈650 ms), lifting the text it passes towards white.
+ * Charging capsule (notes/charging.md, mockup scene "chome"): grows out of the camera like any
+ * pill, sized by its content and centred on the camera so it always fits: bolt + "Charging" left
+ * of the camera, "NN%" + a battery glyph right of it. The status bar's two sides slide off the
+ * screen meanwhile (StatusBarBridge.push) and come back when it goes. Content comes in label first,
+ * then the value, the battery fills up to the level, then a ring of light blooms from the camera
+ * and sweeps out (ease-in, ≈650 ms). A fast charger turns the label into "Fast charging" (the
+ * capsule widens smoothly) and sends a second ring.
  */
 @Composable
 private fun ChargingRow(t: Trailing.Charging, geo: OGeo) {
     val density = LocalDensity.current
-    var wide by remember { mutableStateOf(false) }
+    var fast by remember { mutableStateOf(false) }
     val flare = remember { Animatable(0f) }
-    val label = remember { Animatable(1f) }
-    var text by remember { mutableStateOf("Charging") }
+    val labelIn = remember { Animatable(0f) }
+    val valueIn = remember { Animatable(0f) }
+    val fill = remember { Animatable(0f) }
     LaunchedEffect(t) {
-        StatusBarBridge.setChargingChrome(battery = true, start = false)
-        delay(700)
+        StatusBarBridge.setChargingChrome(battery = true, start = true)
+        delay(140)
+        launch { labelIn.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 380f)) }
+        delay(80)
+        launch { valueIn.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 380f)) }
+        launch { fill.animateTo((t.percent / 100f).coerceIn(0.04f, 1f), tween(800, easing = FastOutSlowInEasing)) }
+        delay(420)
+        flare.snapTo(0f); flare.animateTo(1f, tween(650, easing = LinearEasing))
         if (t.fast) {
-            delay(250)
-            wide = true
-            StatusBarBridge.setChargingChrome(battery = true, start = true)
-            launch { label.animateTo(0f, tween(110)); text = "Fast charging"; label.animateTo(1f, tween(200)) }
-            repeat(2) { flare.snapTo(0f); flare.animateTo(1f, tween(650, easing = LinearEasing)) }
-        } else {
-            flare.animateTo(1f, tween(650, easing = LinearEasing))
+            fast = true
+            delay(120)
+            flare.snapTo(0f); flare.animateTo(1f, tween(650, easing = LinearEasing))
         }
     }
     DisposableEffect(Unit) { onDispose { StatusBarBridge.setChargingChrome(false, false) } }
-    val w = geo.screenW * (if (wide) 0.5f else 0.41f)
     val h = geo.h
-    val fs = with(density) { (h * 0.34f).toSp() }
-    val sideW = (w - geo.holeW) / 2
-    // Ring radius over time: ease-in (accelerating) like the recording.
-    fun ringR(p: Float) = lerpF(geo.hole * 0.25f, w * 0.55f, p * p)
+    val fs = with(density) { (h * 0.33f).toSp() }
+    val pad = h * 0.34f
     with(density) {
-        Box(Modifier.size(w.toDp(), h.toDp()).clip(CircleShape)) {
-            Canvas(Modifier.size(w.toDp(), h.toDp()).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+        Box(Modifier.clip(CircleShape)) {
+            // Ring of light from the camera, clipped to the capsule.
+            Canvas(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val p = flare.value
                 if (p > 0f && p < 1f) {
-                    val r = ringR(p)
+                    val r = lerpF(geo.hole * 0.25f, size.width * 0.55f, p * p)
                     val a = (if (p < 0.12f) p / 0.12f else 1f - ((p - 0.6f) / 0.4f).coerceIn(0f, 1f))
                     val ctr = Offset(size.width / 2, size.height / 2)
-                    drawCircle(Color.White.copy(alpha = 0.1f * a), r, ctr)
+                    drawCircle(Color.White.copy(alpha = 0.08f * a), r, ctr)
                     drawCircle(
                         Brush.radialGradient(
                             0f to Color.Transparent, ((r - 14 * geo.density) / r).coerceIn(0f, 1f) to Color.Transparent,
-                            ((r - 4 * geo.density) / r).coerceIn(0f, 1f) to Color.White.copy(alpha = 0.95f * a),
+                            ((r - 4 * geo.density) / r).coerceIn(0f, 1f) to Color.White.copy(alpha = 0.9f * a),
                             1f to Color.Transparent, center = ctr, radius = r,
                         ),
                         r, ctr, blendMode = BlendMode.Plus,
                     )
                 }
             }
-            // Text lifts towards white while the ring is over it.
-            val lift: (Float) -> Float = { x -> val p = flare.value; if (p <= 0f || p >= 1f) 0f else
-                (1f - (abs(abs(x - w / 2) - ringR(p)) / (18 * geo.density))).coerceIn(0f, 1f) * (1f - p) }
-            Box(
-                Modifier.size((sideW - h * 0.3f).toDp(), h.toDp()).offsetPx(h * 0.32f, 0f)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = label.value }
-                    .fadeEnd(h * 0.35f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                val lx = h * 0.32f + (sideW - h * 0.3f) / 2
-                BasicText(text, style = Expressive.text(fs, color = CHARGE_GREEN), maxLines = 1, softWrap = false,
-                    overflow = TextOverflow.Clip, color = androidx.compose.ui.graphics.ColorProducer { lerp(CHARGE_GREEN, Color.White, lift(lx)) })
-            }
-            Box(Modifier.size((sideW - h * 0.26f).toDp(), h.toDp()).offsetPx(w / 2 + geo.holeW / 2, 0f), contentAlignment = Alignment.CenterEnd) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RollingText("${t.percent}%", Expressive.text(fs, FontWeight.SemiBold, CHARGE_GREEN, tabular = true))
-                    Canvas(Modifier.size((h * 0.5f).toDp(), (h * 0.3f).toDp()).layoutPad(h * 0.08f, 0f)) {
-                        val nub = size.width * 0.08f
-                        val bw = size.width - nub
-                        drawRoundRect(CHARGE_GREEN.copy(alpha = 0.35f), size = Size(bw, size.height), cornerRadius = CornerRadius(size.height * 0.3f))
-                        drawRoundRect(CHARGE_GREEN, size = Size(bw * (t.percent / 100f).coerceIn(0.08f, 1f), size.height), cornerRadius = CornerRadius(size.height * 0.3f))
-                        drawRoundRect(CHARGE_GREEN, Offset(bw + nub * 0.2f, size.height * 0.3f), Size(nub * 0.8f, size.height * 0.4f), CornerRadius(nub * 0.4f))
+            TwoSides(
+                geo, minSide = h * 1.6f,
+                left = {
+                    Row(
+                        Modifier.layoutPad(pad, h * 0.16f).graphicsLayer {
+                            val v = labelIn.value
+                            alpha = v.coerceIn(0f, 1f); translationX = (1f - v) * h * 0.35f
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(rememberVectorPainter(Icons.Rounded.Bolt), null,
+                            colorFilter = ColorFilter.tint(CHARGE_GREEN), modifier = Modifier.size((h * 0.36f).toDp()))
+                        Box(Modifier.layoutPad(h * 0.05f, 0f)) {
+                            SwapText(if (fast) "Fast charging" else "Charging", Expressive.text(fs, color = CHARGE_GREEN))
+                        }
                     }
-                }
-            }
+                },
+                right = {
+                    Row(
+                        Modifier.layoutPad(h * 0.16f, pad * 0.85f).graphicsLayer {
+                            val v = valueIn.value
+                            alpha = v.coerceIn(0f, 1f); translationX = -(1f - v) * h * 0.35f
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RollingText("${t.percent}%", Expressive.text(fs, FontWeight.SemiBold, CHARGE_GREEN, tabular = true))
+                        Canvas(Modifier.layoutPad(h * 0.1f, 0f).size((h * 0.5f).toDp(), (h * 0.27f).toDp())) {
+                            val sw = 1.6f * geo.density
+                            val nub = size.width * 0.09f
+                            val bw = size.width - nub - sw
+                            val cr = CornerRadius(size.height * 0.28f)
+                            drawRoundRect(CHARGE_GREEN.copy(alpha = 0.75f), Offset(sw / 2, sw / 2), Size(bw, size.height - sw), cr, style = Stroke(sw))
+                            val inner = 2.4f * geo.density
+                            drawRoundRect(CHARGE_GREEN, Offset(inner, inner), Size((bw - 2 * inner + sw) * fill.value, size.height - 2 * inner),
+                                CornerRadius(size.height * 0.16f))
+                            drawRoundRect(CHARGE_GREEN.copy(alpha = 0.75f), Offset(bw + sw, size.height * 0.32f), Size(nub, size.height * 0.36f), CornerRadius(nub / 2))
+                        }
+                    }
+                },
+            )
         }
+    }
+}
+
+/** A label that cross-fades (with a short rise) when its text changes. */
+@Composable
+private fun SwapText(text: String, style: TextStyle) {
+    var shown by remember { mutableStateOf(text) }
+    var old by remember { mutableStateOf<String?>(null) }
+    val p = remember { Animatable(1f) }
+    LaunchedEffect(text) {
+        if (text == shown) return@LaunchedEffect
+        old = shown; shown = text
+        p.snapTo(0f); p.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        old = null
+    }
+    Box {
+        old?.let { BasicText(it, style = style, maxLines = 1, softWrap = false, modifier = Modifier.graphicsLayer { alpha = 1f - p.value }) }
+        BasicText(shown, style = style, maxLines = 1, softWrap = false, modifier = Modifier.graphicsLayer {
+            if (old == null) return@graphicsLayer
+            alpha = p.value; translationY = (1f - p.value) * 6.dp.toPx()
+        })
     }
 }
 
