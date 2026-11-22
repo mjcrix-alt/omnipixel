@@ -120,7 +120,7 @@ object LauncherHooks {
                     // into the camera looks silly): flight fraction by geometry, black from 30 % to
                     // 75 %, pure black capsule from there; the island takes over only then.
                     val r0 = startRatio.getOrPut(factoryObj) { ratio.coerceAtLeast(1.5f) }
-                    val f = (1f - ln(ratio.coerceAtLeast(1f)) / ln(r0)).coerceIn(0f, 1f)
+                    val f = ((r0 - ratio) / (r0 - 1f)).coerceIn(0f, 1f)
                     val b = ((f - BLACK_FROM) / (BLACK_TO - BLACK_FROM)).coerceIn(0f, 1f)
                     val black = b * b * (3f - 2f * b)
                     blackLayer(factoryObj, black)
