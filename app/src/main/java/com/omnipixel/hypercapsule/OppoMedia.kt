@@ -167,7 +167,7 @@ internal fun GlyphRow(modifier: Modifier, trailing: (@Composable () -> Unit)? = 
         layout(w, 48.dp.roundToPx()) {
             ps.forEachIndexed { i, p ->
                 val cx = if (i < n) start + step * i else w - p.width / 2
-                p.place(cx - p.width / 2, (48.dp.roundToPx() - p.height) / 2)
+                p.placeRelative(cx - p.width / 2, (48.dp.roundToPx() - p.height) / 2)
             }
         }
     }

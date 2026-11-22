@@ -167,8 +167,9 @@ fun chronoText(base: Long, countDown: Boolean): String {
             delay(1000 - (now % 1000) + 5)
         }
     }
-    val ms = if (countDown) base - now + 999 else now - base
-    return formatDuration(abs(ms).coerceAtLeast(0L))
+    // A countdown stops at 0:00 (it used to count back up past zero).
+    val ms = if (countDown) (base - now + 999).coerceAtLeast(0L) else now - base
+    return formatDuration(abs(ms))
 }
 
 fun formatDuration(ms: Long): String {

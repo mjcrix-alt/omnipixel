@@ -49,8 +49,11 @@ object Glyphs {
 @androidx.compose.runtime.Composable
 fun HourglassGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
     var now by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(500) }
+    // Only ticks while shown (pre-built, invisible cards stay idle).
+    val reveal = LocalReveal.current
+    val visible by androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
+    androidx.compose.runtime.LaunchedEffect(visible) {
+        while (visible) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(500) }
     }
     val minute = now / 60_000
     val rot = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }

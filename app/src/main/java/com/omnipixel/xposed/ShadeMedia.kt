@@ -21,6 +21,8 @@ import de.robv.android.xposed.XposedHelpers
  */
 object ShadeMedia {
     @Volatile var enabled = true
+    /** Which SeekBarTrack argument is the squiggle flag (-1 = don't touch). */
+    private const val SQUIGGLY_ARG = 1
 
     private const val DATA = "com.android.systemui.media.remedia.data.model.MediaDataModel"
     private const val CARD_VM = "com.android.systemui.media.remedia.ui.viewmodel.MediaViewModel\$toCardViewModel\$1"
@@ -44,9 +46,17 @@ object ShadeMedia {
             XposedHelpers.findAndHookMethod(vm, "getDeviceSuggestionChip", after { p -> if (enabled) p.result = null })
         }
         part("shadeMediaBar") {
-            XposedBridge.hookAllConstructors(XposedHelpers.findClass(NAV_SHOWING, cl), after { p ->
-                if (enabled) XposedHelpers.setBooleanField(p.thisObject, "isSquiggly", false)
-            })
+            // MediaNavigationViewModel.Showing has no constructor left in the dex (R8), so the
+            // flag is switched where it's drawn: SeekBarTrack(state, Z, colors, Z, ...).
+            val mk = XposedHelpers.findClass("com.android.systemui.media.remedia.ui.compose.MediaKt", cl)
+            val n = XposedBridge.hookAllMethods(mk, "SeekBarTrack-XTfNENU", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        if (enabled && SQUIGGLY_ARG >= 0 && p.args[SQUIGGLY_ARG] == true) p.args[SQUIGGLY_ARG] = false
+                    } catch (t: Throwable) { Hooks.log("shadeMedia bar: $t") }
+                }
+            }).size
+            check(n > 0) { "SeekBarTrack not found" }
         }
     }
 

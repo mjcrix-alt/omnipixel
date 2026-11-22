@@ -376,6 +376,25 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         }.onFailure { controller.log("untuck: $it") }
     }
 
+    /**
+     * Full screen height for a moment: an app launch from the island draws its growing shape in
+     * this window (the launch container), which was cut off at the window's bottom edge.
+     */
+    fun fullHeightFor(ms: Long) {
+        runCatching {
+            val v = view ?: return
+            val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+            val old = lp.height
+            val full = v.resources.displayMetrics.heightPixels + 400
+            if (old >= full || !v.isAttachedToWindow) return
+            lp.height = full; wm.updateViewLayout(v, lp)
+            v.postDelayed({ runCatching {
+                val l2 = v.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
+                if (l2.height == full) { l2.height = old; wm.updateViewLayout(v, l2) }
+            } }, ms)
+        }.onFailure { controller.log("fullHeightFor: $it") }
+    }
+
     /** Grow the window (never shrink) so a tall expanded card isn't cut off at the bottom. */
     fun ensureHeight(px: Int) {
         runCatching {

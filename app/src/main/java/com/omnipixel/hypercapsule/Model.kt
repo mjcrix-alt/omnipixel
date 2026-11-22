@@ -149,6 +149,65 @@ data class IslandEvent(
  * island just before it opens an app, used once. The view is the island's window view.
  */
 object IslandLaunch {
+    /** SystemUI's ActivityStarterImpl (captured when SystemUI builds it). */
+    @Volatile var starter: Any? = null
+    @Volatile var lastPath: String = "none"
+
+    /**
+     * Launch [pi] through SystemUI's ActivityStarter from a stand-in view placed exactly on the
+     * pill / card (black, its corner radius), so ActivityTransitionAnimator grows the real window
+     * out of it: one animation, the same one notifications use. False = not possible (caller
+     * falls back to a plain send).
+     */
+    fun launchAnimated(pi: PendingIntent): Boolean {
+        val r = source ?: return false
+        val root = view as? android.view.ViewGroup ?: return false
+        val st = starter ?: return false
+        source = null
+        return runCatching {
+            val loc = IntArray(2); root.getLocationOnScreen(loc)
+            // A SystemUI LaunchableView (the animator requires one), from SystemUI's classloader.
+            val stand = runCatching {
+                Class.forName("com.android.systemui.animation.view.LaunchableFrameLayout", false, st.javaClass.classLoader)
+                    .getConstructor(android.content.Context::class.java).newInstance(root.context) as android.view.View
+            }.getOrElse { android.view.View(root.context) }
+            stand.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(sourceColor)
+                cornerRadius = minOf(r.width(), r.height()) / 2f
+            }
+            val lp = android.widget.FrameLayout.LayoutParams(r.width(), r.height())
+            lp.leftMargin = r.left - loc[0]; lp.topMargin = r.top - loc[1]
+            root.addView(stand, lp)
+            com.omnipixel.hypercapsule.Island.controller?.windowRef?.fullHeightFor(1500)
+            stand.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    stand.viewTreeObserver.removeOnPreDrawListener(this)
+                    val ok = runCatching {
+                        // Build the controller ourselves (the View overload went nowhere on A17).
+                        val cl = st.javaClass.classLoader
+                        val ctrlCls = Class.forName("com.android.systemui.animation.ActivityTransitionAnimator\$Controller", false, cl)
+                        // R8 left fromView as a static method on the companion class.
+                        val m = Class.forName("com.android.systemui.animation.ActivityTransitionAnimator\$Controller\$Companion", false, cl)
+                            .getDeclaredMethod("fromView", android.view.View::class.java, Integer::class.java).apply { isAccessible = true }
+                        val ctrl = (if (java.lang.reflect.Modifier.isStatic(m.modifiers)) m.invoke(null, stand, null)
+                            else m.invoke(m.declaringClass.getDeclaredField("\$\$INSTANCE").get(null), stand, null)) ?: error("fromView returned null")
+                        check(ctrlCls.isInstance(ctrl)) { "not a Controller" }
+                        st.javaClass.getMethod("startPendingIntentDismissingKeyguard", PendingIntent::class.java,
+                            Runnable::class.java, ctrlCls).invoke(st, pi, null, ctrl)
+                    }
+                    lastPath = if (ok.isSuccess) "ActivityStarter(view)" else "fallback: ${ok.exceptionOrNull()?.cause ?: ok.exceptionOrNull()}"
+                    com.omnipixel.xposed.Hooks.status["launchPath"] = lastPath
+                    if (ok.isFailure) runCatching { pi.send(null, 0, null, null, null, null, ActivityOptions.makeBasic().apply {
+                        @Suppress("DEPRECATION") setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED) }.toBundle()) }
+                    stand.postDelayed({ runCatching { root.removeView(stand) } }, 1500)
+                    return true
+                }
+            })
+            stand.invalidate()
+            true
+        }.getOrElse { lastPath = "error: $it"; false }
+    }
+
     @Volatile var source: android.graphics.Rect? = null
     /** Colour of what the launch grows out of (the pill's black, or a card's colour). */
     @Volatile var sourceColor: Int = 0xFF000000.toInt()
@@ -172,6 +231,7 @@ object IslandLaunch {
 
 /** SystemUI may start activities from the background; opt in so taps on the island work. */
 fun PendingIntent.sendFromIsland() {
+    if (IslandLaunch.launchAnimated(this)) return
     val opts = IslandLaunch.options()
     @Suppress("DEPRECATION")
     runCatching { opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED) }

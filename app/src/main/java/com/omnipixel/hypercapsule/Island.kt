@@ -17,7 +17,8 @@ import de.robv.android.xposed.XposedBridge
 /** Static entry points called from the hooks. Everything is forwarded to the main thread. */
 object Island {
     @Volatile var notificationListener: Any? = null
-    @Volatile private var controller: IslandController? = null
+    @Volatile var controller: IslandController? = null
+        private set
     private val main = Handler(Looper.getMainLooper())
     private var safeMode = false
 

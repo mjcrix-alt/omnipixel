@@ -132,6 +132,15 @@ object Hooks {
             })
         }
 
+        hook("activityStarter") {
+            // SystemUI's own ActivityStarter: island launches go through it with a view, so the
+            // real window grows out of the pill / card (ActivityTransitionAnimator), keyguard
+            // handled like a notification tap.
+            val n = XposedBridge.hookAllConstructors(XposedHelpers.findClass("com.android.systemui.statusbar.phone.ActivityStarterImpl", cl),
+                after { p -> com.omnipixel.hypercapsule.IslandLaunch.starter = p.thisObject }).size
+            check(n > 0) { "ActivityStarterImpl has no constructors" }
+        }
+
         hook("stockChips") {
             val modelCls = XposedHelpers.findClass(CHIPS_MODEL, cl)
             val ctor = modelCls.getConstructor(List::class.java, List::class.java, List::class.java)
