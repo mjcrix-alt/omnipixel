@@ -124,7 +124,8 @@ object LauncherHooks {
                     val b = ((f - BLACK_FROM) / (BLACK_TO - BLACK_FROM)).coerceIn(0f, 1f)
                     val black = b * b * (3f - 2f * b)
                     blackLayer(factoryObj, black)
-                    if (black >= 0.99f && ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur) }
+                        if (black >= 0.99f && ratio <= EMERGE_RATIO) pendingEmerge.remove(factoryObj)?.let { emerge(it, cur); emergedFrames[factoryObj] = 0 }
+                    else emergedFrames[factoryObj]?.let { emergedFrames[factoryObj] = it + 1 }
                 })
 
             // Island-bound flights get their own springs (see islandSprings).
@@ -148,9 +149,11 @@ object LauncherHooks {
                 if (anim !in redirected) return@after
                 // Solid until the window is nearly the pill's size, gone exactly as it gets there
                 // (the island, drawn above it in solid black, has taken over by then).
-                val ratio = lastRatio[anim] ?: return@after
-                val f = ((ratio - 1.02f) / (FADE_RATIO - 1.02f)).coerceIn(0f, 1f)
-                p.result = f * f * (3f - 2f * f)
+                // Solid (turning black) until the island has taken over at the window's rect, then
+                // gone within a few frames: the island's identical black capsule is above it, and
+                // the window must not outlive its black layer (its content showed again at the end).
+                val n = emergedFrames[anim] ?: return@after
+                p.result = (1f - (n + 1) / 3f).coerceIn(0f, 1f)
             })
             XposedHelpers.findAndHookMethod(factory, "getEndRadius", RectF::class.java, after { p ->
                 if (p.thisObject in redirected) {
@@ -219,6 +222,7 @@ object LauncherHooks {
     private val factoryLeash = WeakHashMap<Any, SurfaceControl>()
     private val blackLayers = WeakHashMap<Any, SurfaceControl>()
     private val lastBlack = WeakHashMap<Any, Float>()
+    private val emergedFrames = WeakHashMap<Any, Int>()
     private val flightPill = WeakHashMap<Any, RectF?>()
     private val tx by lazy { SurfaceControl.Transaction() }
     private const val BLACK_FROM = 0.3f

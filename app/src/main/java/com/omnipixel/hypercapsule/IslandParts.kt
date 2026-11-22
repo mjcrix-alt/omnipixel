@@ -259,7 +259,8 @@ fun Modifier.reveal(index: Int): Modifier {
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, oppo: Boolean = false) {
     Column(
-        if (oppo) Modifier.width(width).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp)
+        if (oppo && a.kind == ActivityKind.MEDIA) Modifier.width(width).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp)
+        else if (oppo) Modifier.width(width).padding(start = 20.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)
         else Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(if (oppo) 10.dp else 14.dp),
     ) {
@@ -561,18 +562,15 @@ private fun MediaCard(a: LiveActivity, m: MediaState, c: IslandController) {
 // ------------------------------------------------------------------ OPPO activity card
 
 /**
- * OPPO-style card for everything but media, in the ColorOS media card's layout: a rounded tile
- * top-left (where the art would be) with the activity's animated glyph (ticking seconds ring for
- * timers, pulse rings for calls and recording, a breathing glow for the torch, a live progress
- * ring), the value / title in white with the label at 55 % beside it and the app icon top-right, a
- * thin bar for progress (timer countdown, charging, downloads) or the torch slider, then the
- * actions as plain white glyphs placed like the media controls. Its identity colour is the card's
- * wash (drawn by OppoIsland). Elements reveal in order; idle motion only runs while visible.
+ * OPPO-style card for everything but media, like ColorOS 16's compact island cards
+ * (reference/coloros/notes/island-cards-target.md): one row — the activity's glyph in its accent
+ * colour, a big bold value (rolling digits) with a small label under it, and round buttons on the
+ * right (primary filled in the accent, red for stop / end; secondary grey). Screen recording uses
+ * the two-row layout (status + time, then the buttons). Progress and torch strength add a row.
+ * The smoky material behind is drawn by OppoIsland. Elements reveal in order.
  */
 @Composable
 fun OppoActivityCard(a: LiveActivity, c: IslandController) {
-    val reveal = LocalReveal.current
-    val visible by remember { androidx.compose.runtime.derivedStateOf { reveal() > 0.01f } }
     val fallback = when (val g = a.leading) {
         is Glyph.Vector -> g.tone.color()
         is Glyph.Glow -> g.tone.color()
@@ -580,7 +578,6 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
         else -> Tone.Primary.color()
     }
     val accent = LocalCardAccent.current ?: fallback
-    val icon = remember(a.pkg) { a.pkg?.let { runCatching { c.appIcon(it) }.getOrNull() } }
     val t = a.trailing
     val value = when (t) {
         is Trailing.Chrono -> chronoText(t.base, t.countDown)
@@ -588,35 +585,87 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
         is Trailing.Text -> t.text.takeIf { it.length <= 8 }
         else -> null
     }
-    val level = (t as? Trailing.Level)?.percent?.let { it / 100f }
-    val bar = a.progress ?: level
-    Row(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier.reveal(0).size(ART).clip(RoundedCornerShape(ART * 0.11f)).background(Color.Black.copy(alpha = 0.28f)),
-            contentAlignment = Alignment.Center,
-        ) { AliveGlyph(a, accent, visible) }
-        Spacer(Modifier.width(ART_GAP))
-        val tall = a.strength != null || bar != null
-        Column(Modifier.weight(1f).then(if (tall) Modifier.height(ART + 2.dp) else Modifier.heightIn(min = ART))) {
-            if (value != null) TitleBlock(value, a.title, icon, visible, Modifier.reveal(1), big = true, rolling = true)
-            else TitleBlock(a.title, a.subtitle, icon, visible, Modifier.reveal(1))
-            Spacer(Modifier.weight(1f))
-            when {
-                a.strength != null -> Box(Modifier.reveal(2)) { StrengthRow(a.strength, c) }
-                bar != null -> Box(Modifier.reveal(2).padding(top = 8.dp, bottom = 6.dp)) { ThinBar(bar) }
-                value != null && !a.subtitle.isNullOrBlank() ->
-                    BasicText(a.subtitle, style = Expressive.text(13.sp, FontWeightNormal, Secondary), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.reveal(2).padding(bottom = 4.dp))
+    val acts = a.actions.take(if (a.kind == ActivityKind.SCREEN_RECORD) 4 else 2)
+    if (a.kind == ActivityKind.SCREEN_RECORD) {
+        // Row 1: ● Recording…            01:26
+        Row(Modifier.fillMaxWidth().reveal(1).padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(accent))
+            Spacer(Modifier.width(10.dp))
+            BasicText(a.title, style = Expressive.text(17.sp, androidx.compose.ui.text.font.FontWeight.Medium, Color.White),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            value?.let { RollingText(it, Expressive.text(17.sp, androidx.compose.ui.text.font.FontWeight.Medium, Color.White, tabular = true)) }
+        }
+        // Row 2: the buttons, primary (stop) at the far right.
+        Row(Modifier.fillMaxWidth().reveal(2), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            acts.reversed().forEachIndexed { i, act -> CircleAction(act, accent, primary = i == acts.size - 1) { c.runAction(act) } }
+        }
+        return
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.reveal(0).size(40.dp), contentAlignment = Alignment.Center) { LeadIcon(a.leading, accent) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).reveal(1)) {
+            if (value != null) {
+                RollingText(value, Expressive.text(30.sp, androidx.compose.ui.text.font.FontWeight.Bold, Color.White, tabular = true))
+                BasicText(a.title, style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                BasicText(a.title, style = Expressive.text(19.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                a.subtitle?.takeIf { it.isNotBlank() }?.let {
+                    BasicText(it, style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
-    }
-    val acts = a.actions.take(3)
-    if (acts.isNotEmpty()) GlyphRow(Modifier.reveal(3)) {
-        acts.forEach { act ->
-            val ic = act.icon ?: actionIcon(act.label)
-            if (ic != null) GlyphButton(ic, 32.dp) { c.runAction(act) }
-            else TextGlyph(act.label) { c.runAction(act) }
+        if (acts.isNotEmpty()) Row(Modifier.reveal(2), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            acts.forEachIndexed { i, act -> CircleAction(act, accent, primary = i == 0) { c.runAction(act) } }
         }
+    }
+    when {
+        a.strength != null -> Box(Modifier.reveal(3)) { StrengthRow(a.strength, c) }
+        a.progress != null -> Box(Modifier.reveal(3).padding(bottom = 4.dp)) { ThinBar(a.progress) }
+    }
+}
+
+/** The card's glyph, plain, in the accent colour (ColorOS: blue hourglass / stopwatch). */
+@Composable
+private fun LeadIcon(g: Glyph, accent: Color) {
+    when (g) {
+        is Glyph.Vector -> Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(34.dp))
+        is Glyph.Glow -> Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(34.dp))
+        is Glyph.Mono -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, colorFilter = ColorFilter.tint(accent), modifier = Modifier.size(30.dp))
+        is Glyph.Picture -> GlyphView(g, 40.dp)
+    }
+}
+
+/** Is this action a stop / end (ColorOS: red)? */
+private fun isStop(label: String): Boolean {
+    val l = label.lowercase()
+    return "stop" in l || "end" in l || "hang" in l || "decline" in l
+}
+
+/** ColorOS round button (≈ 95 px): primary filled in the accent (red for stop), secondary grey. */
+@Composable
+private fun CircleAction(act: IslandAction, accent: Color, primary: Boolean, onClick: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f), label = "ca")
+    val icon = act.icon ?: actionIcon(act.label)
+    val bg = when {
+        isStop(act.label) -> Color(0xFFF2473A)
+        primary -> accent
+        else -> Color(0xFF5A5A5A)
+    }
+    val fg = if (bg.luminance() > 0.6f) Color(0xFF111111) else Color.White
+    Box(
+        Modifier.size(38.dp).graphicsLayer { val s = 1f - 0.1f * p; scaleX = s; scaleY = s }
+            .clip(CircleShape).background(bg)
+            .clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.18f * p)))
+        if (icon != null) Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(fg), modifier = Modifier.size(22.dp))
+        else BasicText(act.label.take(5), style = Expressive.text(11.sp, color = fg), maxLines = 1)
     }
 }
 

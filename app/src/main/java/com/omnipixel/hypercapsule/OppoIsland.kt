@@ -168,6 +168,8 @@ private class CardAnim(val id: String, var last: LiveActivity) {
     var glow by mutableStateOf(Color.Transparent)
     /** Media: the art, tiny and pre-blurred, drawn scaled up as the backdrop. */
     var backdrop by mutableStateOf<ImageBitmap?>(null)
+    /** Media card (bigger corners differ; art-tinted, more opaque) vs a compact smoky one. */
+    var media by mutableStateOf(false)
     val shown get() = !warm && !leaving
 }
 
@@ -592,10 +594,12 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
     withTimeoutOrNull(300) { snapshotFlow { added.all { id -> (cards.firstOrNull { it.id == id }?.finalH ?: 0f) > 0f } }.first { it } }
     val drops = cards.filter { it.id in added }
     val userTap = fresh && android.os.SystemClock.uptimeMillis() - c.userExpandAt < 1000
+    // Lowest first; each next ≈ 12 ms later. Black while falling; then the material and content
+    // come in bottom card first, working up (the card nearest the island last).
     drops.reversed().forEachIndexed { i, cd ->
         launch {
-            delay(i * 65L)
-            cd.drop(fresh && !pillGone()) { if (i == 0 && userTap) c.haptic(Haptic.Pinch) }
+            delay(i * CASCADE_MS)
+            cd.drop(fresh && !pillGone(), revealDelay = 120L + i * 35L) { if (i == 0 && userTap) c.haptic(Haptic.Pinch) }
         }
     }
     // Cards caught mid-merge (or mid-drop) grow back from wherever they are.
@@ -606,13 +610,13 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
 
 private fun OState.pillGone() = pillW.value < 1f
 
-private suspend fun CardAnim.drop(fromPill: Boolean, onPinch: () -> Unit = {}) = coroutineScope {
+private suspend fun CardAnim.drop(fromPill: Boolean, revealDelay: Long = 120L, onPinch: () -> Unit = {}) = coroutineScope {
     mode = CardMode.Drop
-    if (lobe.value < 1f) lobe.animateTo(1f, tween(if (fromPill) 70 else 90, easing = LinearEasing))
+    if (lobe.value < 1f) lobe.animateTo(1f, tween(if (fromPill) 60 else 80, easing = LinearEasing))
     onPinch()
-    launch { tint.animateTo(1f, tween(220, easing = LinearEasing)) }
-    launch { delay(70); content.animateTo(1f, tween(420, easing = LinearEasing)) }
-    inflate.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))
+    launch { delay(revealDelay); tint.animateTo(1f, tween(130, easing = LinearEasing)) }
+    launch { delay(revealDelay + 10); content.animateTo(1f, tween(150, easing = LinearEasing)) }
+    inflate.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 420f))
 }
 
 private suspend fun CardAnim.regrowFrom(geo: OGeo, kpW: Float) = coroutineScope {
@@ -639,12 +643,13 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     cards.removeAll { it.warm || it.leaving }
     merging.forEach { cd -> cd.from = cd.rect(geo, kpW); cd.mode = CardMode.Merge; cd.merge.snapTo(0f) }
     coroutineScope {
-        merging.forEach { cd ->
-            // Like ColorOS: the card starts shrinking at once (nearly linearly) while its content
-            // blurs out and its colour drains to black over ~100 ms; merges at ~150 ms.
-            launch { cd.content.animateTo(0f, tween(90)) }
-            launch { cd.tint.animateTo(0f, tween(120, easing = LinearEasing)) }
+        merging.forEachIndexed { i, cd ->
+            // Like ColorOS: content dims and the material turns back to black, top card first;
+            // then the cards narrow and rise into the island one after another and merge.
+            launch { delay(i * 15L); cd.content.animateTo(0f, tween(90)) }
+            launch { delay(i * 15L); cd.tint.animateTo(0f, tween(100, easing = LinearEasing)) }
             launch {
+                delay(i * 18L)
                 cd.merge.animateTo(1f, tween(150, easing = LinearEasing))
                 cd.merge.animateTo(2f, tween(100, easing = LinearOutSlowInEasing))
             }
@@ -675,6 +680,13 @@ private const val LAND_FADE_MS = 50
 /** Settled cards: wash opacity over the blur behind them, and that blur's radius (px). */
 private const val WASH_ALPHA = 0.92f
 private const val BLUR_PX = 40f
+/** Compact cards: ColorOS smoky material ≈ rgb(62,62,57) at ~74 %, corners ≈ 70 px (vs 56 media). */
+private const val SMOKE_ALPHA = 0.74f
+private const val COMPACT_CORNER = 1.25f
+private val SMOKE = Color(0xFF3E3E39)
+private val SMOKE_END = Color(0xFF3A3A37)
+/** ColorOS cascade: each droplet leaves the island this long after the one below it. */
+private const val CASCADE_MS = 12L
 /** Status bar nudge per px of the pill's change on each side (ColorOS ≈ 2 px at 720 for ±22 px). */
 private const val NUDGE = 0.12f
 private const val HIDE_DEBOUNCE_MS = 120L
@@ -717,12 +729,16 @@ private fun CardAnim.rect(geo: OGeo, kpW: Float): R4 {
     val lobeW = geo.hole * 1.1f
     val k0 = centred(cx, lobeW * 0.5f, geo.cy - geo.h * 0.1f, geo.h * 0.4f)
     val k1 = centred(cx, lobeW, geo.cy, geo.h / 2 + geo.hole * 0.9f)
-    val blobTop = max(f.t - 6 * geo.density, geo.pillBottom + 6 * geo.density)
-    val k2 = centred(cx, f.w * 0.44f, blobTop, f.h * 0.49f)
+    // ColorOS: a separate black droplet pinches off the island and falls to its slot, widening
+    // as it falls (width trails the fall, then overshoots a little).
+    val k2 = centred(cx, lobeW * 1.5f, geo.pillBottom - geo.h * 0.1f, geo.h * 0.8f)
     val a = lobe.value
     val pre = if (a < 0.6f) lerpR(k0, k1, a / 0.6f) else lerpR(k1, k2, (a - 0.6f) / 0.4f)
     val b = inflate.value
-    return if (b <= 0f) pre else lerpR(k2, f, b, b.coerceAtMost(1f))
+    if (b <= 0f) return pre
+    val bv = b.coerceAtMost(1f)
+    val bw = if (b < 1f) b * b * (1.6f - 0.6f * b) else b
+    return lerpR(k2, f, bw, bv)
 }
 
 /** How "settled" (card-like rather than blob-like) a card is: drives its corner radius. */
@@ -759,12 +775,13 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
             r0.l + r0.w * (1 - ps) / 2, r0.t + r0.h * (1 - ps) / 2, r0.r - r0.w * (1 - ps) / 2, r0.b - r0.h * (1 - ps) / 2)
         if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
         val alpha = cd.fade.value.coerceIn(0f, 1f)
-        val corner = lerpF(min(r.w, r.h) / 2, min(geo.cardCorner, min(r.w, r.h) / 2), cd.settle())
+        val cc = if (cd.media) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
+        val corner = lerpF(min(r.w, r.h) / 2, min(cc, min(r.w, r.h) / 2), cd.settle())
         val tint = cd.tint.value.coerceIn(0f, 1f)
         // Black while it drips out of the pill; the colour comes in as it detaches. Settled, the
         // card is a translucent wash (ColorOS media card) over a soft blur of what's behind it.
         val glass = st.blurOn
-        val wash = if (glass) WASH_ALPHA else 1f
+        val wash = if (!glass) 1f else if (cd.media) WASH_ALPHA else SMOKE_ALPHA
         drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha * (if (glass) 1f - tint else 1f))
         if (glass && tint > 0f) st.blur?.draw(this, cd, r.l, r.t, r.r, r.b, corner, BLUR_PX.roundToInt(), alpha * tint)
         if (tint > 0f) {
@@ -778,7 +795,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
                 // The art's colour bleeding softly out from behind it (top left).
                 val gx = r.l + 58 * geo.density; val gy = r.t + 58 * geo.density
                 val gr = r.w * 0.5f
-                drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.45f), 1f to Color.Transparent,
+                if (cd.media) drawCircle(Brush.radialGradient(0f to cd.glow.copy(alpha = 0.45f), 1f to Color.Transparent,
                     center = Offset(gx, gy), radius = gr), gr, Offset(gx, gy), alpha = alpha * tint)
             }
         }
@@ -970,6 +987,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                     cd.color2 = tint2
                     cd.glow = glow
                     cd.backdrop = bd
+                    cd.media = a.kind == ActivityKind.MEDIA
                     LaunchedEffect(cd) { st.blur?.prepare(cd) }
                     // Slide up when a card above goes away (after it has faded).
                     LaunchedEffect(cd) {
@@ -1107,14 +1125,16 @@ private fun lookFrom(c: Color, accent: Color? = null): CardLook {
 private fun cardLook(a: LiveActivity, c: IslandController, s: androidx.compose.material3.ColorScheme): CardLook {
     val p = a.media?.palette
     if (a.kind == ActivityKind.MEDIA && p != null) return lookFrom(Color(p.container), Color(p.accent))
+    fun smoke(accent: Color) = CardLook(SMOKE, SMOKE_END, accent, Color.Transparent, null)
     return when (a.kind) {
-        ActivityKind.CALL -> lookFrom(Color(0xFF34C46A), Color(0xFF4ADE80))
-        ActivityKind.FLASHLIGHT -> lookFrom(Color(0xFFFFB238), Color(0xFFFFC46B))
-        ActivityKind.HOTSPOT -> lookFrom(Color(0xFF22C7B6), Color(0xFF3EE6D3))
-        ActivityKind.SCREEN_RECORD -> lookFrom(Color(0xFFE23B45), Color(0xFFFF5A5F))
+        ActivityKind.CALL -> smoke(Color(0xFF34C759))
+        ActivityKind.FLASHLIGHT -> smoke(Color(0xFFFFB238))
+        ActivityKind.HOTSPOT -> smoke(Color(0xFF2FD3C0))
+        ActivityKind.SCREEN_RECORD -> smoke(Color(0xFFF2473A))
+        ActivityKind.TIMER -> smoke(Color(0xFF3D8BFF))
         else -> {
             val appColor = a.pkg?.let { c.appPalette(it) }?.vibrant?.let { Color(it) }
-            lookFrom(appColor ?: s.primary)
+            smoke(appColor?.let { lookFrom(it).accent } ?: s.primary)
         }
     }
 }
