@@ -140,15 +140,6 @@ object StatusBarBridge {
         // Only something that stays (the clock, chips) clashing pushes the side off; notification
         // icons are faded one by one above, nearest the island first.
         val clashing = leaves(start, skip = notif).filter { it.alpha > 0f && drawnLeft(it, start) + it.width * it.scaleX > left }
-        Hooks.status["startTree"] = run {
-            val out = StringBuilder()
-            fun walk(v: View, d: Int) {
-                if (d > 7) return
-                out.append("${"  ".repeat(d)}${v.javaClass.simpleName}#${desc(v)} x=${layoutLeft(v).toInt()} w=${v.width} v=${v.visibility}; ")
-                (v as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) walk(g.getChildAt(i), d + 1) }
-            }
-            walk(start, 0); out.toString().take(1500)
-        }
         Hooks.status["statusBarStart"] = "clash=" + clashing.joinToString { desc(it) + "@" + drawnLeft(it, start).toInt() }
         if (clashing.isNotEmpty()) pushSide(statusBar, start, toLeft = true) else unpushSide(start)
         // The start side may swing out as far as the left corner's curve allows (not the padding).
@@ -568,8 +559,7 @@ object StatusBarBridge {
             if (base + l + v.width * v.scaleX > limit) { if (clipAt == null) clipAt = l; hidden++ }
         }
         clipIconsRight(icons, clipAt)
-        Hooks.status["notifIcons"] = "${icons.childCount} icons, ${islandGone.size} island (gone), $hidden under the island (limit ${limit.toInt()}, clip ${clipAt?.toInt()}) w=${icons.width} kids=" +
-            (0 until icons.childCount).joinToString(" ") { i -> icons.getChildAt(i).let { v -> "${v.left}+${v.translationX.toInt()}/${v.width}/v${v.visibility}/a${"%.1f".format(v.alpha)}" } }
+        Hooks.status["notifIcons"] = "${icons.childCount} icons, ${islandGone.size} island (gone), $hidden under the island (limit ${limit.toInt()}, clip ${clipAt?.toInt()})"
     }
 
     /** Island activities changed: re-apply the icon filter now (not at SystemUI's next rebuild). */
@@ -778,6 +768,12 @@ object StatusBarBridge {
         RtAnim.cancel(start, RtAnim.TRANSLATION_X); RtAnim.cancel(end, RtAnim.TRANSLATION_X)
         start.animate().cancel(); end.animate().cancel()
         spring(start).also { it.maxX = Float.MAX_VALUE }.snap(0f); spring(end).also { it.maxX = Float.MAX_VALUE }.snap(0f)
+        // Leaving the OPPO room logic (e.g. switching to Classic): no clip may stay behind.
+        clipState.keys.toList().forEach { v -> clipState.remove(v)?.cancel(); v.clipBounds = null }
+        clipNow.clear()
+        iconClip.keys.toList().forEach { v -> iconClip.remove(v)?.cancel(); v.clipBounds = null }
+        iconClipNow.clear()
+        endHiddenNames = emptyList()
     }
 
     private fun clearSpacer(statusBar: View) {
