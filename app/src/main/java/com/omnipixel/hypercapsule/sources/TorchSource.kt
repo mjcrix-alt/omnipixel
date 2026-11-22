@@ -22,13 +22,25 @@ class TorchSource(private val c: IslandController) {
         runCatching {
             cm.registerTorchCallback(object : CameraManager.TorchCallback() {
                 override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                    val was = cameraId in on
                     if (enabled) on += cameraId else on -= cameraId
+                    if (enabled && !was) restoreLevel(cameraId)
                     update()
                 }
 
                 override fun onTorchStrengthLevelChanged(cameraId: String, newStrengthLevel: Int) = update()
             }, c.main)
         }.onFailure { c.log("torch: $it") }
+    }
+
+    private val prefs by lazy { c.ctx.getSharedPreferences("omnipixel_torch", android.content.Context.MODE_PRIVATE) }
+
+    /** The torch comes on at the level you last chose on the card. */
+    private fun restoreLevel(id: String) {
+        runCatching {
+            val saved = prefs.getInt("level", 0)
+            if (saved > 0 && cm.getTorchStrengthLevel(id) != saved) cm.turnOnTorchWithStrengthLevel(id, saved)
+        }.onFailure { c.log("torch level: $it") }
     }
 
     private fun update() {
@@ -52,7 +64,7 @@ class TorchSource(private val c: IslandController) {
                     }
                 ),
                 strength = if (max > 1) Triple(level, max) { lv: Int ->
-                    runCatching { cm.turnOnTorchWithStrengthLevel(id, lv) }
+                    runCatching { cm.turnOnTorchWithStrengthLevel(id, lv); prefs.edit().putInt("level", lv).apply() }
                     Unit
                 } else null,
             )

@@ -34,6 +34,10 @@ class HotspotSource(private val c: IslandController) {
     private var enabled = false
     /** Connected devices, or null if unknown. */
     private var clients: Int? = null
+    /** Connected devices' MACs (null = unknown), host names by MAC, MACs we blocked this session. */
+    private var clientMacs: List<String>? = null
+    private val hostnames = mutableMapOf<String, String>()
+    private val blockedHere = linkedSetOf<String>()
 
     fun start() {
         enabled = runCatching { WifiManager::class.java.getMethod("isWifiApEnabled").invoke(wm) as Boolean }
@@ -44,13 +48,14 @@ class HotspotSource(private val c: IslandController) {
             }
         }, IntentFilter(WIFI_AP_STATE_CHANGED), Context.RECEIVER_EXPORTED)
         runCatching { registerClientCallback() }.onFailure { c.log("hotspot clients: $it") }
+        runCatching { registerTetheringCallback() }.onFailure { c.log("hotspot names: $it") }
         update()
     }
 
     private fun onState(state: Int) {
         when (state) {
             AP_ENABLED -> enabled = true
-            AP_DISABLED, AP_FAILED -> { enabled = false; clients = null }
+            AP_DISABLED, AP_FAILED -> { enabled = false; clients = null; clientMacs = null }
             else -> return
         }
         update()
@@ -79,7 +84,9 @@ class HotspotSource(private val c: IslandController) {
         when (name) {
             // Total over all bands. (The two-argument form is per band; ignore it.)
             "onConnectedClientsChanged" -> if (args?.size == 1) {
-                clients = (args[0] as? List<*>)?.size ?: return
+                val list = args[0] as? List<*> ?: return
+                clients = list.size
+                clientMacs = list.mapNotNull { cl -> runCatching { cl!!.javaClass.getMethod("getMacAddress").invoke(cl).toString() }.getOrNull() }
                 update()
             }
             "onStateChanged" -> {
@@ -94,6 +101,78 @@ class HotspotSource(private val c: IslandController) {
         }
     }
 
+    /** TetheringManager.TetheringEventCallback.onClientsChanged: host names of tethered clients. */
+    private fun registerTetheringCallback() {
+        val tm = ctx.getSystemService("tethering") ?: return
+        val cbClass = Class.forName("android.net.TetheringManager\$TetheringEventCallback")
+        val proxy = Proxy.newProxyInstance(cbClass.classLoader, arrayOf(cbClass)) { self, method, args ->
+            when (method.name) {
+                "equals" -> self === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(self)
+                "toString" -> "OmniPixelTetheringCallback"
+                "onClientsChanged" -> {
+                    runCatching {
+                        (args?.getOrNull(0) as? Collection<*>)?.forEach { cl ->
+                            cl ?: return@forEach
+                            val mac = cl.javaClass.getMethod("getMacAddress").invoke(cl).toString()
+                            val name = (cl.javaClass.getMethod("getAddresses").invoke(cl) as? List<*>)?.firstNotNullOfOrNull { ai ->
+                                runCatching { ai!!.javaClass.getMethod("getHostname").invoke(ai) as? String }.getOrNull()?.takeIf { it.isNotBlank() }
+                            }
+                            if (name != null) hostnames[mac] = name
+                        }
+                        update()
+                    }.onFailure { c.log("hotspot names cb: $it") }
+                    null
+                }
+                else -> null
+            }
+        }
+        tm.javaClass.getMethod("registerTetheringEventCallback", Executor::class.java, cbClass)
+            .invoke(tm, Executor { r -> c.main.post(r) }, proxy)
+    }
+
+    private fun softApConfig(): Any? = runCatching { WifiManager::class.java.getMethod("getSoftApConfiguration").invoke(wm) }.getOrNull()
+
+    private fun ssid(cfg: Any?): String? = cfg?.let {
+        runCatching { it.javaClass.getMethod("getWifiSsid").invoke(it)?.toString()?.trim('"') }.getOrNull()
+            ?: runCatching { it.javaClass.getMethod("getSsid").invoke(it) as? String }.getOrNull()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun blockedList(cfg: Any?): List<android.net.MacAddress> = cfg?.let {
+        runCatching { it.javaClass.getMethod("getBlockedClientList").invoke(it) as List<android.net.MacAddress> }.getOrNull()
+    } ?: emptyList()
+
+    /**
+     * "Disconnect": there's no public kick, so the device goes on the hotspot's blocked list
+     * (SoftApConfiguration, applied with setSoftApConfiguration, as Settings' client control does),
+     * which drops it. Undo takes it off again.
+     */
+    private fun setBlocked(mac: String, blocked: Boolean) {
+        runCatching {
+            val cfg = softApConfig() ?: error("no config")
+            val list = blockedList(cfg).toMutableList()
+            val m = android.net.MacAddress.fromString(mac)
+            if (blocked) { if (m !in list) list += m } else list.remove(m)
+            val bcls = Class.forName("android.net.wifi.SoftApConfiguration\$Builder")
+            val b = bcls.getConstructor(cfg.javaClass).newInstance(cfg)
+            bcls.getMethod("setBlockedClientList", List::class.java).invoke(b, list)
+            val built = bcls.getMethod("build").invoke(b)
+            WifiManager::class.java.getMethod("setSoftApConfiguration", cfg.javaClass).invoke(wm, built)
+            if (blocked) blockedHere += mac else blockedHere -= mac
+            c.log("hotspot: ${if (blocked) "blocked" else "unblocked"} $mac")
+        }.onFailure { c.log("hotspot block: $it") }
+        update()
+    }
+
+    private fun devices(cfg: Any?): List<com.omnipixel.hypercapsule.HotspotDevice>? {
+        val macs = clientMacs ?: return null
+        val blocked = blockedList(cfg).map { it.toString() }.toSet()
+        val connected = macs.filter { it !in blocked }.map { com.omnipixel.hypercapsule.HotspotDevice(hostnames[it] ?: it, it, false) }
+        val held = blockedHere.filter { it in blocked }.map { com.omnipixel.hypercapsule.HotspotDevice(hostnames[it] ?: it, it, true) }
+        return connected + held
+    }
+
     private fun update() {
         if (!enabled) { c.remove(ID); return }
         val n = clients
@@ -105,6 +184,8 @@ class HotspotSource(private val c: IslandController) {
                 trailing = if (n != null) Trailing.Icon(Icons.Rounded.Devices, Tone.Muted, n.toString())
                 else Trailing.Text("On"),
                 title = "Hotspot",
+                hotspot = runCatching { softApConfig().let { cfg -> com.omnipixel.hypercapsule.HotspotInfo(ssid(cfg), devices(cfg), ::setBlocked) } }
+                    .onFailure { c.log("hotspot info: $it") }.getOrNull(),
                 subtitle = when (n) {
                     null -> "On"
                     0 -> "No devices connected"

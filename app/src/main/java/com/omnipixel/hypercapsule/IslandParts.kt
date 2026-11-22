@@ -53,6 +53,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -431,7 +434,8 @@ private fun IconButtonX(icon: ImageVector, size: Dp, tone: Tone, filled: Boolean
 }
 
 @Composable
-private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController) {
+private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController, fillColor: Color? = null,
+                        trackColor: Color? = null, iconColor: Color? = null, height: Dp = 52.dp) {
     val (level, max, set) = s
     val haptics = LocalHaptics.current
     val sliderTick = LocalSliderHaptic.current
@@ -468,9 +472,9 @@ private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(scheme.surfaceContainerHighest)
+            .height(height)
+            .clip(RoundedCornerShape(height / 2))
+            .background(trackColor ?: scheme.surfaceContainerHighest)
             .pointerInput(steps) {
                 detectTapGestures(
                     onPress = { o -> lastLevel = level; atEdge = false },
@@ -488,7 +492,7 @@ private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController)
                 }
             },
     ) {
-        val fill = scheme.tertiary
+        val fill = fillColor ?: scheme.tertiary
         Canvas(Modifier.matchParentSize()) {
             // Fill never shrinks below a circle, so the icon always sits on it.
             val w = size.height + (size.width - size.height) * shown
@@ -496,7 +500,7 @@ private fun StrengthRow(s: Triple<Int, Int, (Int) -> Unit>, c: IslandController)
         }
         Image(
             rememberVectorPainter(Icons.Rounded.FlashlightOn), null,
-            colorFilter = ColorFilter.tint(scheme.onTertiary),
+            colorFilter = ColorFilter.tint(iconColor ?: scheme.onTertiary),
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 14.dp).size(24.dp),
         )
     }
@@ -586,6 +590,8 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
         else -> null
     }
     val acts = a.actions.take(if (a.kind == ActivityKind.SCREEN_RECORD) 4 else 2)
+    if (a.kind == ActivityKind.FLASHLIGHT) { TorchCard(a, c, accent); return }
+    a.hotspot?.let { HotspotCard(a, it, c, accent); return }
     if (a.kind == ActivityKind.SCREEN_RECORD) {
         // Row 1: ● Recording…            01:26
         Row(Modifier.fillMaxWidth().reveal(1).padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -623,6 +629,83 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
     when {
         a.strength != null -> Box(Modifier.reveal(3)) { StrengthRow(a.strength, c) }
         a.progress != null -> Box(Modifier.reveal(3).padding(bottom = 4.dp)) { ThinBar(a.progress) }
+    }
+}
+
+/**
+ * Torch: a glowing amber bulb (the glow grows with the strength), "On / Flashlight", the round
+ * power button; then a thick amber strength slider with a tick per level (hidden when the torch
+ * has no strength control).
+ */
+@Composable
+private fun TorchCard(a: LiveActivity, c: IslandController, accent: Color) {
+    val st = a.strength
+    val frac = st?.let { (it.first - 1f) / (it.second - 1).coerceAtLeast(1) } ?: 1f
+    val glow by animateFloatAsState(frac, Expressive.spatial(), label = "bulb")
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.reveal(0).size(44.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(44.dp)) {
+                val r = size.minDimension / 2 * (0.55f + 0.45f * glow)
+                drawCircle(Brush.radialGradient(0f to accent.copy(alpha = 0.75f), 0.55f to accent.copy(alpha = 0.3f), 1f to Color.Transparent,
+                    center = center, radius = r), r)
+            }
+            Image(rememberVectorPainter(Icons.Rounded.FlashlightOn), null, colorFilter = ColorFilter.tint(Color(0xFFFFF1D6)), modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).reveal(1)) {
+            BasicText("On", style = Expressive.text(30.sp, androidx.compose.ui.text.font.FontWeight.Bold, Color.White))
+            BasicText(a.title, style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1)
+        }
+        a.actions.firstOrNull()?.let { act -> Box(Modifier.reveal(2)) { CircleAction(act.copy(icon = Icons.Rounded.PowerSettingsNew), accent, primary = true) { c.runAction(act) } } }
+    }
+    if (st != null) Box(Modifier.reveal(3)) {
+        StrengthRow(st, c, fillColor = accent, trackColor = Color.White.copy(alpha = 0.14f), iconColor = Color(0xFF3A2606), height = 44.dp)
+    }
+}
+
+/**
+ * Hotspot: teal icon, network name, "N devices", round off button; then the connected devices
+ * (name or MAC, Disconnect = put on the hotspot's blocked list, "Blocked · Undo" to take it off),
+ * scrolling past four. When the device list isn't available, just the count.
+ */
+@Composable
+private fun HotspotCard(a: LiveActivity, h: HotspotInfo, c: IslandController, accent: Color) {
+    val devs = h.devices
+    val connected = devs?.count { !it.blocked }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.reveal(0).size(40.dp), contentAlignment = Alignment.Center) { LeadIcon(a.leading, accent) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).reveal(1)) {
+            BasicText(h.ssid ?: a.title, style = Expressive.text(19.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(when (connected) { null -> a.subtitle ?: "On"; 0 -> "No devices"; 1 -> "1 device"; else -> "$connected devices" },
+                style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1)
+        }
+        a.actions.firstOrNull()?.let { act -> Box(Modifier.reveal(2)) { CircleAction(act.copy(icon = Icons.Rounded.PowerSettingsNew), accent, primary = true) { c.runAction(act) } } }
+    }
+    if (!devs.isNullOrEmpty()) {
+        Column(
+            Modifier.fillMaxWidth().reveal(3).heightIn(max = (4 * 50).dp)
+                .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+        ) {
+            devs.forEach { d -> DeviceRow(d, accent) { b -> c.onInteraction(); h.setBlocked(d.mac, b) } }
+        }
+    }
+}
+
+@Composable
+private fun DeviceRow(d: HotspotDevice, accent: Color, setBlocked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
+        Image(rememberVectorPainter(Icons.Rounded.Smartphone), null, colorFilter = ColorFilter.tint(Color.White.copy(alpha = if (d.blocked) 0.35f else 0.8f)),
+            modifier = Modifier.padding(start = 8.dp).size(22.dp))
+        Spacer(Modifier.width(18.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(d.name, style = Expressive.text(15.sp, androidx.compose.ui.text.font.FontWeight.Medium, Color.White.copy(alpha = if (d.blocked) 0.5f else 1f)),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (d.name != d.mac) BasicText(d.mac, style = Expressive.text(12.sp, FontWeightNormal, Secondary), maxLines = 1)
+        }
+        if (d.blocked) TextGlyph("Blocked · Undo", accent) { setBlocked(false) }
+        else TextGlyph("Disconnect") { setBlocked(true) }
     }
 }
 
@@ -671,7 +754,7 @@ private fun CircleAction(act: IslandAction, accent: Color, primary: Boolean, onC
 
 /** An action without an icon: its label in plain white, like a glyph. */
 @Composable
-private fun TextGlyph(label: String, onClick: () -> Unit) {
+private fun TextGlyph(label: String, color: Color = Color.White, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
@@ -679,7 +762,7 @@ private fun TextGlyph(label: String, onClick: () -> Unit) {
         Modifier.height(48.dp).widthIn(min = 48.dp).clickable(interactionSource = src, indication = null) { haptics(Haptic.Button); onClick() }
             .graphicsLayer { alpha = if (pressed) 0.6f else 1f },
         contentAlignment = Alignment.Center,
-    ) { BasicText(label.take(12), style = Expressive.text(15.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, Color.White), maxLines = 1) }
+    ) { BasicText(label.take(16), style = Expressive.text(15.sp, androidx.compose.ui.text.font.FontWeight.SemiBold, color), maxLines = 1) }
 }
 
 /** ColorOS thin bar: fully rounded, white on white 20 %; indeterminate slides a segment. */

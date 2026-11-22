@@ -119,7 +119,14 @@ data class LiveActivity(
     val strength: Triple<Int, Int, (Int) -> Unit>? = null,
     /** When it last became active (uptime ms), to order otherwise equal activities (newest first). */
     val activeAt: Long = 0L,
+    /** Hotspot: network name and connected devices (null when unknown). */
+    val hotspot: HotspotInfo? = null,
 )
+
+/** A device on the hotspot; [blocked] = on the hotspot's blocked list (disconnected by us). */
+data class HotspotDevice(val name: String, val mac: String, val blocked: Boolean)
+
+class HotspotInfo(val ssid: String?, val devices: List<HotspotDevice>?, val setBlocked: (mac: String, blocked: Boolean) -> Unit)
 
 /** A brief pop-up that shows, then shrinks back. */
 data class IslandEvent(
