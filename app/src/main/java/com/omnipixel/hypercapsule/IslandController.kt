@@ -994,8 +994,8 @@ class IslandController(val ctx: Context) {
     }
 
     companion object {
-        /** The shade media overlay (ShadeMediaOverlay) is not reliable yet: off. */
-        const val OVERLAY_READY = true
+        /** Shade media overlay (ShadeMediaOverlay): dropped, the shade will become our own Control Centre. Off: stock player with our colours. */
+        const val OVERLAY_READY = false
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
         private const val LEFT_GRACE_MS = 1500L
