@@ -152,6 +152,10 @@ object IslandLaunch {
     /** SystemUI's ActivityStarterImpl (captured when SystemUI builds it). */
     @Volatile var starter: Any? = null
     @Volatile var lastPath: String = "none"
+    /** Uptime until which a launch from the island is animating. */
+    @Volatile var activeUntil = 0L
+    /** true: SystemUI's ActivityTransitionAnimator; false: Shell scale-up from the rect. */
+    const val USE_ANIMATOR = false
     /** Our launch controllers: the app window animates above the island's shape (see Hooks). */
     val ours: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
@@ -204,6 +208,7 @@ object IslandLaunch {
                         st.javaClass.getMethod("startPendingIntentDismissingKeyguard", PendingIntent::class.java,
                             Runnable::class.java, ctrlCls).invoke(st, pi, null, ctrl)
                     }
+                    if (ok.isSuccess) activeUntil = android.os.SystemClock.uptimeMillis() + 1200
                     lastPath = if (ok.isSuccess) "ActivityStarter(view)" else "fallback: ${ok.exceptionOrNull()?.cause ?: ok.exceptionOrNull()}"
                     com.omnipixel.xposed.Hooks.status["launchPath"] = lastPath
                     if (ok.isFailure) runCatching { pi.send(null, 0, null, null, null, null, ActivityOptions.makeBasic().apply {
@@ -234,7 +239,7 @@ object IslandLaunch {
             // reveal for launches SystemUI starts). Coordinates are relative to [v] (the
             // island window, full width at the top of the screen).
             val loc = IntArray(2); v.getLocationOnScreen(loc)
-            runCatching { return ActivityOptions.makeClipRevealAnimation(v, r.left - loc[0], r.top - loc[1], r.width(), r.height()) }
+            runCatching { return ActivityOptions.makeScaleUpAnimation(v, r.left - loc[0], r.top - loc[1], r.width(), r.height()) }
         }
         return ActivityOptions.makeBasic()
     }
@@ -242,7 +247,7 @@ object IslandLaunch {
 
 /** SystemUI may start activities from the background; opt in so taps on the island work. */
 fun PendingIntent.sendFromIsland() {
-    if (IslandLaunch.launchAnimated(this)) return
+    if (IslandLaunch.USE_ANIMATOR && IslandLaunch.launchAnimated(this)) return
     val opts = IslandLaunch.options()
     @Suppress("DEPRECATION")
     runCatching { opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED) }

@@ -146,6 +146,13 @@ object Hooks {
                 .sumOf { c -> runCatching { XposedBridge.hookAllMethods(c, "isBelowAnimatingWindow", after { p ->
                     if (p.thisObject in com.omnipixel.hypercapsule.IslandLaunch.ours) p.result = true }).size }.getOrDefault(0) }
             status["launchBelow"] = "hooks=$hooked"
+            // Our launches: no opaque window-background layer over the growing window (it read
+            // as an empty dark rectangle until the app's content faded in).
+            val ta = XposedHelpers.findClass("com.android.systemui.animation.TransitionAnimator", cl)
+            XposedBridge.hookAllMethods(ta, "applyStateToWindowBackgroundLayer", after { p ->
+                if (android.os.SystemClock.uptimeMillis() < com.omnipixel.hypercapsule.IslandLaunch.activeUntil)
+                    (p.args[0] as? android.graphics.drawable.Drawable)?.alpha = 0
+            })
         }
 
         hook("stockChips") {

@@ -656,7 +656,7 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     // island at the same time read as a second animation).
     if (android.os.SystemClock.uptimeMillis() - c.launchAt < 600) {
         val going = cards.filter { it.shown }
-        coroutineScope { going.forEach { cd -> launch { cd.fade.animateTo(0f, tween(200, delayMillis = 60)) } } }
+        coroutineScope { going.forEach { cd -> launch { cd.fade.animateTo(0f, tween(110)) } } }
         cards.removeAll(going)
         cards.removeAll { it.warm || it.leaving }
         if (toPill) { setPill(c); content.snapTo(0f) }
