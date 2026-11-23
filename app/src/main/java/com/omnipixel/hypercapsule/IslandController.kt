@@ -180,6 +180,10 @@ class IslandController(val ctx: Context) {
 
     fun liveById(id: String): LiveActivity? = activities[id]
 
+    /** A media activity by its track title (the shade player shows the same session). */
+    fun mediaByTitle(title: String): LiveActivity? =
+        activities.values.firstOrNull { it.kind == com.omnipixel.shared.ActivityKind.MEDIA && it.media != null && it.title == title }
+
     val display: Display
         get() {
             if (!systemAllows) return Display.Hidden
@@ -851,6 +855,7 @@ class IslandController(val ctx: Context) {
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
         this.shadeOpen = shadeOpen
         this.keyguard = keyguard
+        runCatching { ShadeMediaOverlay.enabled = config.shadeMediaOppo; ShadeMediaOverlay.onShade(shadeOpen) }
         this.dozing = dozing
         this.bouncer = bouncer
         if (!systemAllows) {

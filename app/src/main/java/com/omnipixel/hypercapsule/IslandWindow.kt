@@ -462,7 +462,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
      * view's context. Hand it a context whose Resources are the module's, while everything
      * else (window manager, display, theme) still comes from SystemUI.
      */
-    private fun moduleContext(base: Context): Context {
+    internal fun moduleContext(base: Context): Context {
         val res = runCatching {
             base.createPackageContext(Ipc.MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY).resources
         }.getOrNull() ?: return base
@@ -471,7 +471,7 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         }
     }
 
-    private class IslandOwner : LifecycleOwner, SavedStateRegistryOwner {
+    internal class IslandOwner : LifecycleOwner, SavedStateRegistryOwner {
         private val registry = LifecycleRegistry(this)
         private val saved = SavedStateRegistryController.create(this)
         override val lifecycle: Lifecycle get() = registry
