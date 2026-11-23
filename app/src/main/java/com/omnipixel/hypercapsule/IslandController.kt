@@ -855,7 +855,8 @@ class IslandController(val ctx: Context) {
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
         this.shadeOpen = shadeOpen
         this.keyguard = keyguard
-        runCatching { ShadeMediaOverlay.enabled = config.shadeMediaOppo; ShadeMediaOverlay.onShade(shadeOpen) }
+        // Overlay off until paging and z-order are reliable (see ShadeMediaOverlay): stock + our colours.
+        runCatching { ShadeMediaOverlay.enabled = OVERLAY_READY && config.shadeMediaOppo; ShadeMediaOverlay.onShade(shadeOpen) }
         this.dozing = dozing
         this.bouncer = bouncer
         if (!systemAllows) {
@@ -981,6 +982,8 @@ class IslandController(val ctx: Context) {
     }
 
     companion object {
+        /** The shade media overlay (ShadeMediaOverlay) is not reliable yet: off. */
+        const val OVERLAY_READY = false
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
         private const val LEFT_GRACE_MS = 1500L

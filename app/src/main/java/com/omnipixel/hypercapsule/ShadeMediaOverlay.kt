@@ -169,7 +169,7 @@ object ShadeMediaOverlay {
         // Never more often than every 400 ms (1.5 s while nothing is found): it ran every frame
         // on the lock screen once and froze SystemUI.
         val every = if (cached.isEmpty()) 1500L else 2000L
-        if (now - scanAt > every || lost) {
+        if (now - scanAt > every || (lost && now - scanAt > 32)) {
             lost = false
             scanAt = now
             val t0 = SystemClock.elapsedRealtimeNanos()
@@ -179,6 +179,14 @@ object ShadeMediaOverlay {
             if (ms > 60) { slow++; if (slow >= 3) { fail("scan too slow (${ms} ms)", IllegalStateException("slow")); return } } else slow = 0
         }
         val c = Island.controller ?: return
+        // Several sessions (a paging carousel): stock for now. Following the stock pages through a
+        // swipe isn't reliable yet (pages came out blank after the settle).
+        if (titles.values.distinct().size > 1 || cached.size > 2) {
+            if (pages.isNotEmpty()) pages.clear()
+            host?.cardRects = emptyList()
+            com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "stock (${titles.values.distinct().size} sessions)"
+            return
+        }
         val out = ArrayList<PageState>()
         val loc = IntArray(2); host?.getLocationOnScreen(loc)
         for (id in cached) {
@@ -187,7 +195,8 @@ object ShadeMediaOverlay {
             val b = Rect(); n.getBoundsInScreen(b)
             if (b.width() < 50 || b.height() < 100) continue
             fullW = maxOf(fullW, b.width())
-            val title = titles[id] ?: continue
+            // A page sliding in that we haven't read yet: rescan now (cheap: carousel only).
+            val title = titles[id] ?: run { lost = true; null } ?: continue
             val a = c.mediaByTitle(title) ?: continue
             // Clipped while paging: keep the full width, anchored to the edge that's still in view.
             val w = fullW
