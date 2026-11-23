@@ -576,6 +576,8 @@ class IslandController(val ctx: Context) {
         val primary = list.firstOrNull() ?: return
         if (!config.oppo) haptic(Haptic.Switch)
         if (list.size == 1) {
+            // Default: it just springs back (a hidden island read as a bug). Hiding is opt-in.
+            if (!config.swipeToHide) { haptic(Haptic.Tick); return }
             dismissed[primary.id] = DismissSig(primary.title, primary.media?.playing, primary.incoming)
             if (pinnedId == primary.id) pinnedId = null
             return

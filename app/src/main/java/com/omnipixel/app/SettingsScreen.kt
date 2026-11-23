@@ -145,6 +145,8 @@ fun SettingsScreen(
                         cfg.replaceChargingAnimation) { update(cfg.copy(replaceChargingAnimation = it)) }
                     SwitchRow("Hide duplicate status bar chips", "Hide stock call/Live Update chips the island already shows",
                         cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
+                    if (cfg.oppo) SwitchRow("Swipe sideways to hide an activity", "With one activity, a sideways swipe hides it until it changes. Off: it springs back",
+                        cfg.swipeToHide) { update(cfg.copy(swipeToHide = it)) }
                     SwitchRow("Go into the island instead of picture-in-picture", "Google Maps navigation shrinks into the island when you go home, instead of a floating window",
                         "com.google.android.apps.maps" in cfg.noPipApps) { on ->
                         update(cfg.copy(noPipApps = if (on) cfg.noPipApps + "com.google.android.apps.maps" else cfg.noPipApps - "com.google.android.apps.maps"))
