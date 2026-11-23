@@ -139,6 +139,13 @@ object Hooks {
             val n = XposedBridge.hookAllConstructors(XposedHelpers.findClass("com.android.systemui.statusbar.phone.ActivityStarterImpl", cl),
                 after { p -> com.omnipixel.hypercapsule.IslandLaunch.starter = p.thisObject }).size
             check(n > 0) { "ActivityStarterImpl has no constructors" }
+            // Our launches: the real window is drawn above the growing shape (visible as it grows,
+            // like ColorOS), not hidden under it until the end.
+            val ctrl = XposedHelpers.findClass("com.android.systemui.animation.ActivityTransitionAnimator\$Controller", cl)
+            val hooked = listOf(ctrl, XposedHelpers.findClass("com.android.systemui.animation.ViewActivityTransitionController", cl))
+                .sumOf { c -> runCatching { XposedBridge.hookAllMethods(c, "isBelowAnimatingWindow", after { p ->
+                    if (p.thisObject in com.omnipixel.hypercapsule.IslandLaunch.ours) p.result = true }).size }.getOrDefault(0) }
+            status["launchBelow"] = "hooks=$hooked"
         }
 
         hook("stockChips") {

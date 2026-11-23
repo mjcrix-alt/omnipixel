@@ -652,6 +652,16 @@ private suspend fun CardAnim.regrowFrom(geo: OGeo, kpW: Float) = coroutineScope 
 
 /** Cards darken, shrink up into the camera and merge; then the pill comes back (or not). */
 private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Boolean) {
+    // An app is growing out of a card: the cards just fade in place (a merge back into the
+    // island at the same time read as a second animation).
+    if (android.os.SystemClock.uptimeMillis() - c.launchAt < 600) {
+        val going = cards.filter { it.shown }
+        coroutineScope { going.forEach { cd -> launch { cd.fade.animateTo(0f, tween(200, delayMillis = 60)) } } }
+        cards.removeAll(going)
+        cards.removeAll { it.warm || it.leaving }
+        if (toPill) { setPill(c); content.snapTo(0f) }
+        return
+    }
     var restW = geo.holeW * 2.6f
     if (toPill) {
         val same = pill?.key == keyOf(c.display)
@@ -936,6 +946,7 @@ private fun PillTouch(c: IslandController, st: OState, geo: OGeo, w: Float, scop
                         !inTime -> {
                             release()
                             IslandLaunch.source = pillRect(geo, st)
+                            IslandLaunch.sourceRadius = 0f
                             IslandLaunch.sourceColor = 0xFF000000.toInt()
                             c.onLongPress()
                             do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
@@ -1061,6 +1072,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                                 val r = cd.rect(geo, st.kpW)
                                                 IslandLaunch.source = Rect(r.l.roundToInt(), r.t.roundToInt(), r.r.roundToInt(), r.b.roundToInt())
                                                 IslandLaunch.sourceColor = cd.color.toArgb()
+                                                IslandLaunch.sourceRadius = if (cd.media) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
                                                 c.onCardTap(cd.id)
                                             }
                                             break

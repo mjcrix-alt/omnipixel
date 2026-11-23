@@ -602,6 +602,7 @@ class IslandController(val ctx: Context) {
         val a = activities[id] ?: return
         val open = a.open ?: return
         haptic(Haptic.Threshold)
+        launchAt = SystemClock.uptimeMillis()
         collapse()
         launch(a, open)
     }
@@ -611,6 +612,7 @@ class IslandController(val ctx: Context) {
         val activity = if (showingEvent) null else ordered().firstOrNull()
         val target = if (showingEvent) event?.open else activity?.open
         haptic(Haptic.Long)
+        launchAt = SystemClock.uptimeMillis()
         collapse()
         if (showingEvent) advanceEvent()
         if (target != null) launch(activity, target)
@@ -639,6 +641,8 @@ class IslandController(val ctx: Context) {
         IslandLaunch.source = null
     }
 
+    /** When a launch from the island started: the cards get out of its way instead of merging. */
+    var launchAt = 0L
     private var launchedPkg: String? = null
     private var launchedAt = 0L
     private var lastChargingAt = 0L

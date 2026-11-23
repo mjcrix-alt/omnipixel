@@ -152,6 +152,8 @@ object IslandLaunch {
     /** SystemUI's ActivityStarterImpl (captured when SystemUI builds it). */
     @Volatile var starter: Any? = null
     @Volatile var lastPath: String = "none"
+    /** Our launch controllers: the app window animates above the island's shape (see Hooks). */
+    val ours: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
     /**
      * Launch [pi] through SystemUI's ActivityStarter from a stand-in view placed exactly on the
@@ -172,8 +174,14 @@ object IslandLaunch {
                     .getConstructor(android.content.Context::class.java).newInstance(root.context) as android.view.View
             }.getOrElse { android.view.View(root.context) }
             stand.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(sourceColor)
-                cornerRadius = minOf(r.width(), r.height()) / 2f
+                // Transparent: the animator draws this as an opaque "background" over the app
+                // window until late in the launch (an empty black rect). Clear, the real window
+                // shows inside the growing rounded crop from the start.
+                setColor(android.graphics.Color.TRANSPARENT)
+                // The animator reads the start radius from cornerRadii (null for a plain
+                // cornerRadius, which made the shape start square).
+                val rad = sourceRadius.takeIf { it > 0f } ?: (minOf(r.width(), r.height()) / 2f)
+                cornerRadii = FloatArray(8) { rad }
             }
             val lp = android.widget.FrameLayout.LayoutParams(r.width(), r.height())
             lp.leftMargin = r.left - loc[0]; lp.topMargin = r.top - loc[1]
@@ -192,6 +200,7 @@ object IslandLaunch {
                         val ctrl = (if (java.lang.reflect.Modifier.isStatic(m.modifiers)) m.invoke(null, stand, null)
                             else m.invoke(m.declaringClass.getDeclaredField("\$\$INSTANCE").get(null), stand, null)) ?: error("fromView returned null")
                         check(ctrlCls.isInstance(ctrl)) { "not a Controller" }
+                        ours.add(ctrl)
                         st.javaClass.getMethod("startPendingIntentDismissingKeyguard", PendingIntent::class.java,
                             Runnable::class.java, ctrlCls).invoke(st, pi, null, ctrl)
                     }
@@ -211,6 +220,8 @@ object IslandLaunch {
     @Volatile var source: android.graphics.Rect? = null
     /** Colour of what the launch grows out of (the pill's black, or a card's colour). */
     @Volatile var sourceColor: Int = 0xFF000000.toInt()
+    /** Corner radius of what the launch grows out of (px; 0 = half the height, a pill). */
+    @Volatile var sourceRadius: Float = 0f
     @Volatile var view: android.view.View? = null
 
     /** Options for an app launch from the island: grows out of [source] when one is set. */
