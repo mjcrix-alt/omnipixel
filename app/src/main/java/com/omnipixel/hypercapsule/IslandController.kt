@@ -601,6 +601,13 @@ class IslandController(val ctx: Context) {
     }
 
     /** OPPO style, swipe down on the pill: falls through to the notification shade. */
+    fun closeShade() {
+        runCatching {
+            val sb = ctx.getSystemService("statusbar") ?: return
+            sb.javaClass.getMethod("collapsePanels").invoke(sb)
+        }.onFailure { log("closeShade: $it") }
+    }
+
     fun openShade() {
         runCatching {
             val sb = ctx.getSystemService("statusbar") ?: return

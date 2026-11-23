@@ -230,7 +230,12 @@ object ShadeMediaOverlay {
                     Box(
                         Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp))
                             .background(Brush.horizontalGradient(listOf(wash.first, wash.second)))
-                            .clickable(remember { MutableInteractionSource() }, null) { a.open?.invoke() },
+                            .clickable(remember { MutableInteractionSource() }, null) {
+                                // The island's reveal: the app grows out of this card.
+                                IslandLaunch.source = Rect(rect); IslandLaunch.sourceRadius = 28 * d.density
+                                IslandLaunch.view = win
+                                c.collapse(); a.open?.invoke(); c.closeShade()
+                            },
                     ) {
                         ExpandedCard(a, c, width = with(d) { rect.width().toDp() }, topPad = 18.dp, oppo = true)
                     }
