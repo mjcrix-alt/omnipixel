@@ -54,7 +54,7 @@ val LocalHaptics = androidx.compose.runtime.staticCompositionLocalOf<(Haptic) ->
 /** Slider detent haptic; the argument is the slider's position 0..1. */
 val LocalSliderHaptic = androidx.compose.runtime.staticCompositionLocalOf<(Float) -> Unit> { {} }
 
-enum class Tone { Primary, Secondary, Tertiary, Positive, Negative, Muted, OnSurface, /** ColorOS clock blue (timers, stopwatch). */ ClockBlue }
+enum class Tone { Primary, Secondary, Tertiary, Positive, Negative, Muted, OnSurface, /** ColorOS clock blue (timers, stopwatch). */ ClockBlue, /** Navigation green (Maps). */ NavGreen }
 
 data class IslandAction(
     val label: String,

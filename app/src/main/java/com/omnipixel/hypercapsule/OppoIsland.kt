@@ -1193,6 +1193,7 @@ private fun toneColor(t: Tone, s: androidx.compose.material3.ColorScheme): Color
     Tone.Muted -> s.onSurfaceVariant
     Tone.OnSurface -> s.onSurface
     Tone.ClockBlue -> Color(0xFF4A86FF)
+    Tone.NavGreen -> Color(0xFF4ADE80)
 }
 
 // ---------------------------------------------------------------- pill content

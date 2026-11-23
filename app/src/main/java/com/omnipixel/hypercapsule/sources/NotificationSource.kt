@@ -269,10 +269,10 @@ class NotificationSource(private val c: IslandController) {
         return LiveActivity(
             id = sbn.key,
             kind = ActivityKind.LIVE_UPDATE,
-            leading = arrow?.let { Glyph.Mono(it, null) } ?: Glyph.Vector(Icons.Rounded.Timer),
+            leading = arrow?.let { Glyph.Mono(it, 0xFF4ADE80.toInt()) } ?: Glyph.Vector(Icons.Rounded.Timer, Tone.NavGreen),
             // No distance ("Walk north-east on …"): the pill keeps to the arrival time / a short
             // word, never the whole sentence (it pushed the clock off the status bar).
-            trailing = Trailing.Text(dist ?: eta?.removePrefix("Arrive ")?.take(8) ?: "Go", Tone.OnSurface),
+            trailing = Trailing.Text(dist ?: eta?.removePrefix("Arrive ")?.take(8) ?: "Go", Tone.NavGreen),
             title = dist ?: instruction,
             subtitle = listOfNotNull(if (dist != null) instruction else null, eta).joinToString(" · ").ifBlank { null },
             actions = (n.actions ?: emptyArray()).filter { it.actionIntent != null && !it.title.isNullOrBlank() }.take(2)
