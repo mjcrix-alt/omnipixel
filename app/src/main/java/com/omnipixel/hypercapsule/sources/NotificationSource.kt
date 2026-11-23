@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Close
 import com.omnipixel.hypercapsule.Glyph
 import com.omnipixel.hypercapsule.Island
 import com.omnipixel.hypercapsule.IslandAction
@@ -224,6 +225,7 @@ class NotificationSource(private val c: IslandController) {
     }
 
     private fun liveUpdate(sbn: StatusBarNotification, n: Notification, x: Bundle): LiveActivity {
+        if (n.category == Notification.CATEGORY_NAVIGATION) navigation(sbn, n, x)?.let { return it }
         val title = x.text(Notification.EXTRA_TITLE) ?: appLabel(sbn.packageName)
         val text = x.text(Notification.EXTRA_TEXT) ?: x.text(Notification.EXTRA_SUB_TEXT)
         val progress = progressOf(x)
@@ -249,6 +251,34 @@ class NotificationSource(private val c: IslandController) {
             progress = progress,
             actions = notificationActions(n, limit = 3),
             open = n.contentIntent?.let { pi -> { pi.sendFromIsland() } },
+        )
+    }
+
+    /**
+     * Turn-by-turn navigation (Google Maps): "120 m · Turn left onto Rahoon Rd" → pill: the
+     * manoeuvre arrow + "120 m"; card: the arrow big, "120 m" bold, the instruction as the label,
+     * the arrival time, End as a red stop button. The route progress isn't shown (it barely moves).
+     */
+    private fun navigation(sbn: StatusBarNotification, n: Notification, x: Bundle): LiveActivity? {
+        val title = x.text(Notification.EXTRA_TITLE) ?: return null
+        val parts = title.split(" · ", " • ", limit = 2)
+        val dist = parts.getOrNull(0)?.trim()?.takeIf { parts.size == 2 && it.length <= 10 }
+        val instruction = if (dist != null) parts[1].trim() else title
+        val eta = x.text(Notification.EXTRA_SUB_TEXT) ?: x.text(Notification.EXTRA_TEXT)
+        val arrow = (n.getLargeIcon() ?: n.smallIcon)?.let(::bitmap)
+        return LiveActivity(
+            id = sbn.key,
+            kind = ActivityKind.LIVE_UPDATE,
+            leading = arrow?.let { Glyph.Mono(it, null) } ?: Glyph.Vector(Icons.Rounded.Timer),
+            // No distance ("Walk north-east on …"): the pill keeps to the arrival time / a short
+            // word, never the whole sentence (it pushed the clock off the status bar).
+            trailing = Trailing.Text(dist ?: eta?.removePrefix("Arrive ")?.take(8) ?: "Go", Tone.OnSurface),
+            title = dist ?: instruction,
+            subtitle = listOfNotNull(if (dist != null) instruction else null, eta).joinToString(" · ").ifBlank { null },
+            actions = (n.actions ?: emptyArray()).filter { it.actionIntent != null && !it.title.isNullOrBlank() }.take(2)
+                .map { a -> IslandAction(a.title.toString(), Icons.Rounded.Close, Tone.Negative) { a.actionIntent.sendFromIsland() } },
+            open = n.contentIntent?.let { pi -> { pi.sendFromIsland() } },
+            pkg = sbn.packageName,
         )
     }
 

@@ -145,6 +145,10 @@ fun SettingsScreen(
                         cfg.replaceChargingAnimation) { update(cfg.copy(replaceChargingAnimation = it)) }
                     SwitchRow("Hide duplicate status bar chips", "Hide stock call/Live Update chips the island already shows",
                         cfg.hideStockChips) { update(cfg.copy(hideStockChips = it)) }
+                    SwitchRow("Go into the island instead of picture-in-picture", "Google Maps navigation shrinks into the island when you go home, instead of a floating window",
+                        "com.google.android.apps.maps" in cfg.noPipApps) { on ->
+                        update(cfg.copy(noPipApps = if (on) cfg.noPipApps + "com.google.android.apps.maps" else cfg.noPipApps - "com.google.android.apps.maps"))
+                    }
                     SwitchRow("Hide status bar icons for island activities", "No timer, stopwatch, music or Live Update icon next to the clock while the island shows it. The notification stays in the shade",
                         cfg.hideIslandIcons) { update(cfg.copy(hideIslandIcons = it)) }
                     SwitchRow("Make room in the status bar", "Clock and icons slide aside around the island",

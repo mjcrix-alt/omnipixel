@@ -612,7 +612,10 @@ fun OppoActivityCard(a: LiveActivity, c: IslandController) {
         Box(Modifier.reveal(0).size(40.dp), contentAlignment = Alignment.Center) { LeadIcon(a.leading, accent) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).reveal(1)) {
-            if (value != null) {
+            if (value == null && a.title.length <= 8 && a.kind == ActivityKind.LIVE_UPDATE) {
+                BasicText(a.title, style = Expressive.text(30.sp, androidx.compose.ui.text.font.FontWeight.Bold, Color.White), maxLines = 1)
+                a.subtitle?.let { BasicText(it, style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            } else if (value != null) {
                 RollingText(value, Expressive.text(30.sp, androidx.compose.ui.text.font.FontWeight.Bold, Color.White, tabular = true))
                 BasicText(a.title, style = Expressive.text(15.sp, FontWeightNormal, Secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
@@ -725,7 +728,7 @@ private fun LeadIcon(g: Glyph, accent: Color) {
 /** Is this action a stop / end (ColorOS: red)? */
 private fun isStop(label: String): Boolean {
     val l = label.lowercase()
-    return "stop" in l || "end" in l || "hang" in l || "decline" in l
+    return "stop" in l || "end" in l || "hang" in l || "decline" in l || "exit" in l
 }
 
 /** ColorOS round button (≈ 95 px): primary filled in the accent (red for stop), secondary grey. */

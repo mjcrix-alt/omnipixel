@@ -122,6 +122,8 @@ data class Config(
     val shadeMediaOppo: Boolean = true,
     /** Hide a notification's status bar icon while the island shows it (it stays in the shade). */
     val hideIslandIcons: Boolean = true,
+    /** Apps that go into the island instead of picture-in-picture (their PiP app-op is off). */
+    val noPipApps: Set<String> = setOf("com.google.android.apps.maps"),
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
     // Calibration around the punch-hole (dp).
@@ -157,6 +159,7 @@ data class Config(
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
         put("hideIslandIcons", hideIslandIcons)
+        put("noPipApps", org.json.JSONArray(noPipApps.toList()))
         put("pausedHideMs", pausedHideMs)
         put("offsetXDp", offsetXDp.toDouble())
         put("offsetYDp", offsetYDp.toDouble())
@@ -203,6 +206,7 @@ data class Config(
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),
+                    noPipApps = o.optJSONArray("noPipApps")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: d.noPipApps,
                     pausedHideMs = o.optLong("pausedHideMs", d.pausedHideMs),
                     offsetXDp = o.optDouble("offsetXDp", d.offsetXDp.toDouble()).toFloat(),
                     offsetYDp = o.optDouble("offsetYDp", d.offsetYDp.toDouble()).toFloat(),

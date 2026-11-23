@@ -352,9 +352,11 @@ internal fun OppoSurface(c: IslandController) {
             key(pc.key) {
                 Layout(content = { PillRow(c, pc, geo, st) { w ->
                     if (st.measured[pc.key] != w) c.log("oppo: measured ${pc.key} = $w (was ${st.measured[pc.key]})")
-                    st.measured[pc.key] = w
+                    st.measured[pc.key] = w.coerceAtMost((geo.screenW * 0.46f).roundToInt())
                 } }) { m, cons ->
-                    val p = m.first().measure(Constraints())
+                    // Never wider than ~46 % of the screen (long text ellipsizes / fades): the
+                    // clock and battery always keep their place.
+                    val p = m.first().measure(Constraints(maxWidth = (geo.screenW * 0.46f).roundToInt()))
                     layout(cons.maxWidth, cons.maxHeight) {
                         p.placeWithLayer((geo.cx - p.width / 2f).roundToInt(), geo.top.roundToInt()) {
                             val v = st.content.value

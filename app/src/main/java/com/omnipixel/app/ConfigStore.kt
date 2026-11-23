@@ -54,6 +54,17 @@ class ConfigProvider : ContentProvider() {
 /** Root helpers (the phone is rooted; LSPosed needs it anyway). */
 object Root {
     /**
+     * Picture-in-picture off (app-op ignore) for [off], back to default for [on]. Blocking, root.
+     * Used for "Go into the island instead of picture-in-picture".
+     */
+    fun setPip(off: Collection<String>, on: Collection<String>): String? = runCatching {
+        val cmd = (off.map { "appops set $it PICTURE_IN_PICTURE ignore" } + on.map { "appops set $it PICTURE_IN_PICTURE default" })
+            .joinToString("; ").ifBlank { return null }
+        val (code, out) = exec(cmd)
+        if (code == 0) null else "PiP setting failed (exit $code) ${out.take(120)}"
+    }.getOrElse { "PiP setting failed: ${it.message}" }
+
+    /**
      * Kills SystemUI so the system restarts it (it's a persistent process). Blocking — call off
      * the main thread. Returns null on success, otherwise a message to show the user.
      */
