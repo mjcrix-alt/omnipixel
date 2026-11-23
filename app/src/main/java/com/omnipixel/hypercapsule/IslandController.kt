@@ -180,6 +180,11 @@ class IslandController(val ctx: Context) {
 
     fun liveById(id: String): LiveActivity? = activities[id]
 
+    /** Media sessions for the shade pager: playing first, then the most recent. */
+    fun mediaSessions(): List<LiveActivity> = activities.values
+        .filter { it.kind == com.omnipixel.shared.ActivityKind.MEDIA && it.media != null }
+        .sortedWith(compareBy<LiveActivity>({ if (it.media?.playing == true) 0 else 1 }, { -it.activeAt }))
+
     /** A media activity by its track title (the shade player shows the same session). */
     fun mediaByTitle(title: String): LiveActivity? =
         activities.values.firstOrNull { it.kind == com.omnipixel.shared.ActivityKind.MEDIA && it.media != null && it.title == title }
@@ -983,7 +988,7 @@ class IslandController(val ctx: Context) {
 
     companion object {
         /** The shade media overlay (ShadeMediaOverlay) is not reliable yet: off. */
-        const val OVERLAY_READY = false
+        const val OVERLAY_READY = true
         /** Bubbles beside the pill (so up to three activities at once). */
         const val MAX_BUBBLES = 2
         private const val LEFT_GRACE_MS = 1500L

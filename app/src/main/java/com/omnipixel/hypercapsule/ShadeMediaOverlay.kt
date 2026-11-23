@@ -1,33 +1,42 @@
 package com.omnipixel.hypercapsule
 
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
@@ -35,100 +44,101 @@ import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 
 /**
- * The Pixel's shade / QS / lock-screen media player drawn as HyperCapsule's ColorOS media card.
+ * The shade's media player as HyperCapsule's ColorOS media card, in a pager we own.
  *
- * Android 17's player is SystemUI's own Compose ("remedia"), which can't be restyled from
- * outside, and the old View player is compiled out. So our card is drawn in a view on top of the
- * shade window, kept exactly on each visible player page every frame. Pages are found through
- * the shade's accessibility tree (they carry the test id `qs_media_controls`, the title
- * `header_title`), so carousel paging and the shade's own motion are followed as they happen.
- * Taps are ours (buttons, tap → open the app); any drag is handed to the stock carousel / shade.
- * Sessions the island doesn't know stay stock. Any failure: the overlay goes away, stock shows.
+ * Android 17's player is SystemUI's own Compose and the View player is compiled out, so we don't
+ * restyle it: a window of ours (above the shade) covers the stock carousel's slot and shows one
+ * ColorOS card per media session from the island's media source, in our own pager (drag, spring
+ * settle, dots). The slot is found through the shade's accessibility tree (the carousel carries the
+ * test id `media_carousel_scroller`): a full scan once, then the one node's bounds each frame.
+ * The window only shows while that slot holds still (not while the shade moves), so it never lags
+ * behind. Vertical drags go back to the shade. Any failure: window removed, stock shows.
  */
 object ShadeMediaOverlay {
     @Volatile var enabled = true
 
-    private class Page(val virtualId: Int, val rect: Rect, val title: String, val activityId: String?)
-
-    private var root: WeakReference<ViewGroup>? = null
-    private var host: Host? = null
-    private var compose: ComposeView? = null
-    private val pages = mutableStateListOf<PageState>()
+    private var shadeRoot: WeakReference<ViewGroup>? = null
+    private var win: Root? = null
+    private var params: WindowManager.LayoutParams? = null
+    private val slot = mutableStateOf<Rect?>(null)
+    private var carouselId: Int? = null
     private var scanAt = 0L
-    private var cached: List<Int> = emptyList()
-    private var titles = mutableMapOf<Int, String>()
-    private var fullW = 0
     private var running = false
     private var failures = 0
-    private var slow = 0
-    private var lastScanMs = 0L
-    private var nodes = 0
-    private var lost = false
-    private var carouselId: Int? = null
+    private var stableFrames = 0
+    private var lastRect: Rect? = null
 
-    /** What the card composable draws: where, and which island activity. */
-    class PageState(val left: Int, val top: Int, val w: Int, val h: Int, val clip: Rect, val activityId: String)
-
-    /** Called while the shade is shown (or not); cheap when nothing changes. */
     fun onShade(visible: Boolean) {
         com.omnipixel.xposed.Hooks.status["shadeOverlayCall"] = "visible=$visible enabled=$enabled failures=$failures"
-        if (!enabled || failures > 3) { detach(); return }
-        if (visible) { attach(); start() } else { pages.clear(); host?.visibility = View.GONE }
+        if (!enabled || failures > 3) { remove(); return }
+        if (visible) start() else { hide(); running = false }
     }
 
-    private fun shadeRoot(): ViewGroup? = runCatching {
+    private fun findShade(): ViewGroup? = runCatching {
         val wmg = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
         val roots = wmg.javaClass.getDeclaredField("mRoots").apply { isAccessible = true }.get(wmg) as List<*>
         roots.firstNotNullOfOrNull { vri ->
             val v = vri?.javaClass?.getMethod("getView")?.invoke(vri) as? View ?: return@firstNotNullOfOrNull null
-            val title = (v.layoutParams as? android.view.WindowManager.LayoutParams)?.title?.toString()
-            if (title == "NotificationShade") v as? ViewGroup else null
+            if ((v.layoutParams as? WindowManager.LayoutParams)?.title?.toString() == "NotificationShade") v as? ViewGroup else null
         }
     }.getOrNull()
 
-    private fun windowTitles(): String = runCatching {
-        val wmg = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
-        val roots = wmg.javaClass.getDeclaredField("mRoots").apply { isAccessible = true }.get(wmg) as List<*>
-        roots.joinToString { vri -> ((vri?.javaClass?.getMethod("getView")?.invoke(vri) as? View)?.layoutParams as? android.view.WindowManager.LayoutParams)?.title?.toString() ?: "?" }
-    }.getOrElse { "err $it" }
+    // ------------------------------------------------------------ window
 
-    private fun attach() {
-        val r = root?.get()
-        if (r != null && host?.parent === r) { host?.visibility = View.VISIBLE; return }
-        val shade = shadeRoot() ?: run { com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "no shade window: " + windowTitles(); return }
-        runCatching {
-            val c = Island.controller ?: return
+    private fun ensureWindow(): Root? {
+        win?.let { return it }
+        val c = Island.controller ?: return null
+        val shade = shadeRoot?.get() ?: return null
+        return runCatching {
             val ctx = c.windowRef.moduleContext(shade.context)
             val owner = IslandWindow.IslandOwner().also { it.resume() }
-            val h = Host(ctx)
-            h.setViewTreeLifecycleOwner(owner); h.setViewTreeSavedStateRegistryOwner(owner)
+            val r = Root(ctx)
+            r.setViewTreeLifecycleOwner(owner); r.setViewTreeSavedStateRegistryOwner(owner)
             val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> fail("composition", t) }
             val context = androidx.compose.ui.platform.AndroidUiDispatcher.Main + handler
             val recomposer = androidx.compose.runtime.Recomposer(context)
             kotlinx.coroutines.CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
-            val cv = ComposeView(ctx).apply {
-                setParentCompositionContext(recomposer)
-                setContent { Cards(c) }
-            }
-            h.addView(cv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            shade.addView(h, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            root = WeakReference(shade); host = h; compose = cv
-            com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "attached"
-        }.onFailure { fail("attach", it) }
+            val cv = ComposeView(ctx).apply { setParentCompositionContext(recomposer); setContent { Pager(c) } }
+            r.addView(cv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            val lp = WindowManager.LayoutParams(1, 1, 2024 /* TYPE_NAVIGATION_BAR_PANEL: above the shade */,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.title = "OmniPixelShadeMedia"
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            r.visibility = View.GONE
+            shade.context.getSystemService(WindowManager::class.java).addView(r, lp)
+            win = r; params = lp
+            r
+        }.onFailure { fail("window", it) }.getOrNull()
     }
 
-    private fun detach() {
+    private fun place(rect: Rect) {
+        val r = ensureWindow() ?: return
+        val lp = params ?: return
+        if (lp.x != rect.left || lp.y != rect.top || lp.width != rect.width() || lp.height != rect.height()) {
+            lp.x = rect.left; lp.y = rect.top; lp.width = rect.width(); lp.height = rect.height()
+            runCatching { r.context.getSystemService(WindowManager::class.java).updateViewLayout(r, lp) }
+        }
+        if (r.visibility != View.VISIBLE) r.visibility = View.VISIBLE
+        if (slot.value != rect) slot.value = Rect(rect)
+    }
+
+    private fun hide() { if (win?.visibility == View.VISIBLE) win?.visibility = View.GONE; stableFrames = 0 }
+
+    private fun remove() {
         running = false
-        pages.clear()
-        runCatching { host?.let { (it.parent as? ViewGroup)?.removeView(it) } }
-        host = null; compose = null
+        val r = win ?: return
+        runCatching { r.context.getSystemService(WindowManager::class.java).removeViewImmediate(r) }
+        win = null; params = null; slot.value = null
     }
 
     private fun fail(where: String, t: Throwable) {
         failures++
         com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "failed ($where): $t"
         com.omnipixel.xposed.Hooks.log("shade overlay $where: $t")
-        android.os.Handler(android.os.Looper.getMainLooper()).post { detach() }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { remove() }
     }
 
     // ------------------------------------------------------------ tracking
@@ -143,147 +153,101 @@ object ShadeMediaOverlay {
 
     private fun start() {
         if (running) return
+        if (shadeRoot?.get() == null) shadeRoot = WeakReference(findShade() ?: return)
         running = true
         Choreographer.getInstance().postFrameCallback(frame)
     }
 
-    /** The shade's Compose host with an accessibility provider. */
-    private fun provider(): Pair<View, AccessibilityNodeProvider>? {
-        val r = root?.get() ?: return null
+    private fun provider(): AccessibilityNodeProvider? {
+        val r = shadeRoot?.get() ?: return null
         fun find(v: View): View? {
-            if (v === host) return null
             if (v.javaClass.name.endsWith("AndroidComposeView") && v.isShown) return v
             (v as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) find(g.getChildAt(i))?.let { return it } }
             return null
         }
-        val v = find(r) ?: return null
-        return v to (v.accessibilityNodeProvider ?: return null)
+        return find(r)?.accessibilityNodeProvider
     }
 
     private fun track() {
-        val r = root?.get()
-        if (r == null || !r.isShown) { pages.clear(); running = false; return }
-        val (cv, p) = provider() ?: run { pages.clear(); return }
+        val shade = shadeRoot?.get()
+        val c = Island.controller
+        if (shade == null || !shade.isShown || c == null || c.mediaSessions().isEmpty()) { hide(); return }
+        val p = provider() ?: run { hide(); return }
         val now = SystemClock.uptimeMillis()
-        // Full scan only now and then (it walks the whole tree); bounds every frame.
-        // Never more often than every 400 ms (1.5 s while nothing is found): it ran every frame
-        // on the lock screen once and froze SystemUI.
-        val every = if (cached.isEmpty()) 1500L else 2000L
-        if (now - scanAt > every || (lost && now - scanAt > 32)) {
-            lost = false
+        var n = carouselId?.let { p.createAccessibilityNodeInfo(it) }
+        if (n == null || n.viewIdResourceName?.endsWith("media_carousel_scroller") != true) {
+            // Lost it: full scan, at most every 1.5 s (a scan per frame froze SystemUI once).
+            hide()
+            if (now - scanAt < 1500) return
             scanAt = now
-            val t0 = SystemClock.elapsedRealtimeNanos()
-            scan(p)
-            val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000
-            lastScanMs = ms
-            if (ms > 60) { slow++; if (slow >= 3) { fail("scan too slow (${ms} ms)", IllegalStateException("slow")); return } } else slow = 0
+            carouselId = scan(p)
+            n = carouselId?.let { p.createAccessibilityNodeInfo(it) } ?: return
         }
-        val c = Island.controller ?: return
-        // Several sessions (a paging carousel): stock for now. Following the stock pages through a
-        // swipe isn't reliable yet (pages came out blank after the settle).
-        if (titles.values.distinct().size > 1 || cached.size > 2) {
-            if (pages.isNotEmpty()) pages.clear()
-            host?.cardRects = emptyList()
-            com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "stock (${titles.values.distinct().size} sessions)"
-            return
-        }
-        val out = ArrayList<PageState>()
-        val loc = IntArray(2); host?.getLocationOnScreen(loc)
-        for (id in cached) {
-            val n = p.createAccessibilityNodeInfo(id) ?: run { lost = true; null } ?: continue
-            if (!n.isVisibleToUser) continue
-            val b = Rect(); n.getBoundsInScreen(b)
-            if (b.width() < 50 || b.height() < 100) continue
-            fullW = maxOf(fullW, b.width())
-            // A page sliding in that we haven't read yet: rescan now (cheap: carousel only).
-            val title = titles[id] ?: run { lost = true; null } ?: continue
-            val a = c.mediaByTitle(title) ?: continue
-            // Clipped while paging: keep the full width, anchored to the edge that's still in view.
-            val w = fullW
-            val left = if (b.width() < fullW && b.left <= (r.width - b.right)) b.right - w else b.left
-            // One page per place (the player and a wrapper can both carry the id).
-            if (out.any { o -> kotlin.math.abs(o.clip.left - (b.left - loc[0])) < 8 && kotlin.math.abs(o.clip.top - (b.top - loc[1])) < 8 }) continue
-            out += PageState(left - loc[0], b.top - loc[1], w, b.height(), Rect(b.left - loc[0], b.top - loc[1], b.right - loc[0], b.bottom - loc[1]), a.id)
-        }
-        if (out.map { listOf(it.left, it.top, it.w, it.h, it.activityId) } != pages.map { listOf(it.left, it.top, it.w, it.h, it.activityId) }) {
-            pages.clear(); pages.addAll(out)
-        }
-        host?.cardRects = out.map { it.clip }
-        com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "pages=${out.size} (${cached.size} found, scan ${lastScanMs} ms / $nodes nodes)"
+        if (!n.isVisibleToUser) { hide(); return }
+        val b = Rect(); n.getBoundsInScreen(b)
+        if (b.width() < 100 || b.height() < 100) { hide(); return }
+        // Only while the slot holds still (the shade isn't moving): no lag, no mis-placement.
+        stableFrames = if (b == lastRect) stableFrames + 1 else 0
+        lastRect = b
+        if (stableFrames >= 2) place(b) else if (slot.value != b && win?.visibility == View.VISIBLE) win?.visibility = View.GONE
+        com.omnipixel.xposed.Hooks.status["shadeOverlay"] = "slot=${b.toShortString()} sessions=${c.mediaSessions().size} shown=${win?.visibility == View.VISIBLE} stable=$stableFrames win=${win != null} attached=${win?.isAttachedToWindow}"
     }
 
-    /** Finds the player pages and their titles. */
-    private fun scan(p: AccessibilityNodeProvider) {
-        val ids = ArrayList<Int>()
-        val t = HashMap<Int, String>()
+    /** The carousel node, scanning at most ~900 nodes. */
+    private fun scan(p: AccessibilityNodeProvider): Int? {
+        var count = 0
         fun children(n: AccessibilityNodeInfo): List<Int> = runCatching {
             val arr = n.javaClass.getMethod("getChildNodeIds").invoke(n)
             val size = arr.javaClass.getMethod("size").invoke(arr) as Int
             (0 until size).map { (arr.javaClass.getMethod("get", Int::class.javaPrimitiveType).invoke(arr, it) as Long).let { l -> (l shr 32).toInt() } }
         }.getOrDefault(emptyList())
-        fun titleIn(id: Int, depth: Int): String? {
+        fun walk(id: Int, depth: Int): Int? {
+            if (++count > 900 || depth > 40) return null
             val n = p.createAccessibilityNodeInfo(id) ?: return null
-            if (n.viewIdResourceName?.endsWith("header_title") == true) return n.text?.toString()
-            if (depth > 8) return null
-            return children(n).firstNotNullOfOrNull { titleIn(it, depth + 1) }
+            if (n.viewIdResourceName?.endsWith("media_carousel_scroller") == true) return id
+            return children(n).firstNotNullOfOrNull { walk(it, depth + 1) }
         }
-        nodes = 0
-        var carousel: Int? = null
-        fun walk(id: Int, depth: Int) {
-            if (++nodes > 900) return
-            val n = p.createAccessibilityNodeInfo(id) ?: return
-            val rid = n.viewIdResourceName
-            if (rid?.endsWith("media_carousel_scroller") == true && carousel == null) carousel = id
-            if (rid != null && (rid.endsWith("qs_media_controls") || rid.endsWith("keyguard_media_controls") || rid.endsWith("media_controls"))) {
-                ids += id
-                titleIn(id, 0)?.let { t[id] = it }
-                return
-            }
-            if (depth > 40) return
-            children(n).forEach { walk(it, depth + 1) }
-        }
-        // Rescans only walk the carousel (the whole shade tree cost ~30 ms).
-        val from = carouselId?.takeIf { cid -> p.createAccessibilityNodeInfo(cid)?.viewIdResourceName?.endsWith("media_carousel_scroller") == true }
-        walk(from ?: AccessibilityNodeProvider.HOST_VIEW_ID, 0)
-        if (from == null) carouselId = carousel
-        cached = ids; titles = t
+        return walk(AccessibilityNodeProvider.HOST_VIEW_ID, 0)
     }
 
-    // ------------------------------------------------------------ drawing
+    // ------------------------------------------------------------ pager
 
-    @androidx.compose.runtime.Composable
-    private fun Cards(c: IslandController) {
+    @Composable
+    private fun Pager(c: IslandController) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val scheme = remember { Expressive.scheme(ctx) }
-        CompositionLocalProvider(
-            LocalScheme provides scheme,
-            LocalHaptics provides c::haptic,
-            LocalSliderHaptic provides c::sliderTick,
-        ) {
+        val rect = slot.value ?: return
+        val sessions = c.mediaSessions()
+        if (sessions.isEmpty()) return
+        val d = LocalDensity.current
+        CompositionLocalProvider(LocalScheme provides scheme, LocalHaptics provides c::haptic, LocalSliderHaptic provides c::sliderTick) {
+            val state = rememberPagerState { sessions.size }
             Box(Modifier.fillMaxSize()) {
-                val d = LocalDensity.current
-                pages.forEach { pg ->
-                    val a = c.liveById(pg.activityId) ?: return@forEach
-                    val m = a.media ?: return@forEach
-                    val pal = m.palette
-                    val base = pal?.let { Color(it.container) } ?: Color(0xFF3E3E39)
-                    val wash = washOf(base)
+                HorizontalPager(state, Modifier.fillMaxSize(), pageSpacing = 12.dp, key = { sessions.getOrNull(it)?.id ?: it }) { i ->
+                    val a = sessions.getOrNull(i) ?: return@HorizontalPager
+                    val m = a.media ?: return@HorizontalPager
+                    val wash = washOf(m.palette?.let { Color(it.container) } ?: Color(0xFF3E3E39))
                     Box(
-                        Modifier
-                            .offset { IntOffset(pg.left, pg.top) }
-                            .size(with(d) { pg.w.toDp() }, with(d) { pg.h.toDp() })
-                            .clip(RoundedCornerShape(28.dp))
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp))
                             .background(Brush.horizontalGradient(listOf(wash.first, wash.second)))
                             .clickable(remember { MutableInteractionSource() }, null) { a.open?.invoke() },
                     ) {
-                        ExpandedCard(a, c, width = with(d) { pg.w.toDp() }, topPad = 18.dp, oppo = true)
+                        ExpandedCard(a, c, width = with(d) { rect.width().toDp() }, topPad = 18.dp, oppo = true)
+                    }
+                }
+                if (sessions.size > 1) Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    repeat(sessions.size) { k ->
+                        val on = k == state.currentPage
+                        Box(Modifier.size(if (on) 14.dp else 5.dp, 5.dp).clip(CircleShape).background(Color.White.copy(alpha = if (on) 0.9f else 0.4f)))
                     }
                 }
             }
         }
     }
 
-    /** The island card's dark, desaturated art wash (left → right). */
     private fun washOf(c: Color): Pair<Color, Color> {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(android.graphics.Color.argb(255, (c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
@@ -294,42 +258,40 @@ object ShadeMediaOverlay {
 
     // ------------------------------------------------------------ touch
 
-    /** Takes taps on our cards; hands any drag (paging, shade) to the views underneath. */
-    private class Host(ctx: android.content.Context) : FrameLayout(ctx) {
-        var cardRects: List<Rect> = emptyList()
-        private var mine = false
-        private var forwarding = false
+    /** Our pager gets taps and sideways drags; a vertical drag goes back to the shade. */
+    private class Root(ctx: android.content.Context) : FrameLayout(ctx) {
         private var downX = 0f; private var downY = 0f
         private var down: MotionEvent? = null
+        private var toShade = false
+        private var decided = false
         private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
 
-        private fun below(): View? {
-            val p = parent as? ViewGroup ?: return null
-            val i = p.indexOfChild(this)
-            return (i - 1 downTo 0).map { p.getChildAt(it) }.firstOrNull { it.isShown }
+        private fun shadeEvent(ev: MotionEvent): MotionEvent {
+            val e = MotionEvent.obtain(ev)
+            val lp = params
+            e.offsetLocation((lp?.x ?: 0).toFloat(), (lp?.y ?: 0).toFloat())
+            return e
         }
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    mine = cardRects.any { it.contains(ev.x.toInt(), ev.y.toInt()) }
-                    forwarding = false
-                    if (!mine) return false
-                    downX = ev.x; downY = ev.y
-                    down?.recycle(); down = MotionEvent.obtain(ev)
-                    return super.dispatchTouchEvent(ev)
-                }
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                downX = ev.x; downY = ev.y; toShade = false; decided = false
+                down?.recycle(); down = MotionEvent.obtain(ev)
+                return super.dispatchTouchEvent(ev)
             }
-            if (!mine) return false
-            if (!forwarding && ev.actionMasked == MotionEvent.ACTION_MOVE &&
-                (kotlin.math.abs(ev.x - downX) > slop || kotlin.math.abs(ev.y - downY) > slop)) {
-                // A drag: cancel ours, replay it to the stock carousel / shade.
-                forwarding = true
-                val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
-                super.dispatchTouchEvent(cancel); cancel.recycle()
-                down?.let { below()?.dispatchTouchEvent(it) }
+            if (!decided && ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                val dx = kotlin.math.abs(ev.x - downX); val dy = kotlin.math.abs(ev.y - downY)
+                if (dy > slop && dy > dx) {
+                    decided = true; toShade = true
+                    val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                    super.dispatchTouchEvent(cancel); cancel.recycle()
+                    down?.let { d0 -> val e = shadeEvent(d0); shadeRoot?.get()?.dispatchTouchEvent(e); e.recycle() }
+                } else if (dx > slop) decided = true
             }
-            if (forwarding) { below()?.dispatchTouchEvent(ev); return true }
+            if (toShade) {
+                val e = shadeEvent(ev); shadeRoot?.get()?.dispatchTouchEvent(e); e.recycle()
+                return true
+            }
             return super.dispatchTouchEvent(ev)
         }
     }
