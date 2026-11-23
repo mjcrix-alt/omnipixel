@@ -119,7 +119,7 @@ data class Config(
     /** Show media playing on other devices (Cast sessions from Google Play services). */
     val showRemoteMedia: Boolean = false,
     /** The Pixel's own media player (shade, Quick Settings, lock screen) in the ColorOS card style. */
-    val shadeMediaOppo: Boolean = true,
+    val shadeMediaOppo: Boolean = false,
     /** Hide a notification's status bar icon while the island shows it (it stays in the shade). */
     val hideIslandIcons: Boolean = true,
     /** OPPO: a sideways swipe on a single activity hides it until its next update (else springs back). */

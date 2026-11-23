@@ -20,7 +20,8 @@ import de.robv.android.xposed.XposedHelpers
  * Applies to media data built after the setting changes (the next track / state change).
  */
 object ShadeMedia {
-    @Volatile var enabled = true
+    /** Off until the config says "OPPO" (default Pixel = fully stock): with it off no hook changes anything. */
+    @Volatile var enabled = false
     /** Which SeekBarTrack argument is the squiggle flag (-1 = don't touch). */
     private const val SQUIGGLY_ARG = 1
 
