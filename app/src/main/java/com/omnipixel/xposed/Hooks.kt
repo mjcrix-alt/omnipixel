@@ -146,6 +146,47 @@ object Hooks {
                 .sumOf { c -> runCatching { XposedBridge.hookAllMethods(c, "isBelowAnimatingWindow", after { p ->
                     if (p.thisObject in com.omnipixel.hypercapsule.IslandLaunch.ours) p.result = true }).size }.getOrDefault(0) }
             status["launchBelow"] = "hooks=$hooked"
+            runCatching {
+                // Our clip reveal: OPPO-like length and curve, rounded corners (the crop was square).
+                val ta = XposedHelpers.findClass("com.android.internal.policy.TransitionAnimation", cl)
+                XposedBridge.hookAllMethods(ta, "createClipRevealAnimationLocked", after { p ->
+                    if (android.os.SystemClock.uptimeMillis() >= com.omnipixel.hypercapsule.IslandLaunch.activeUntil) return@after
+                    val anim = p.result as? android.view.animation.Animation ?: return@after
+                    val curve = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                    fun tune(a: android.view.animation.Animation) {
+                        a.duration = 420; a.interpolator = curve
+                        runCatching { android.view.animation.Animation::class.java.getMethod("setHasRoundedCorners", Boolean::class.javaPrimitiveType).invoke(a, true) }
+                    }
+                    tune(anim)
+                    (anim as? android.view.animation.AnimationSet)?.animations?.forEach { child ->
+                        // Keep the alpha short: content visible from the start.
+                        if (child is android.view.animation.AlphaAnimation) { child.duration = 80 } else tune(child)
+                    }
+                    status["launchRevealAnim"] = "tuned ${anim.javaClass.simpleName}"
+                })
+            }.onFailure { log("reveal anim hook: $it") }
+            runCatching {
+                val dth = XposedHelpers.findClass("com.android.wm.shell.transition.DefaultTransitionHandler", cl)
+                XposedBridge.hookAllMethods(dth, "startAnimation", before { p ->
+                    val info = p.args.firstOrNull { it?.javaClass?.name == "android.window.TransitionInfo" } ?: return@before
+                    // WM drops a PendingIntent sender's animation options; for our launches put
+                    // a clip reveal from the pill / card back on the transition here (in Shell).
+                    val r = com.omnipixel.hypercapsule.IslandLaunch.revealRect
+                    if (r != null && android.os.SystemClock.uptimeMillis() < com.omnipixel.hypercapsule.IslandLaunch.activeUntil) {
+                        com.omnipixel.hypercapsule.IslandLaunch.revealRect = null
+                        runCatching {
+                            val ao = XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.window.TransitionInfo\$AnimationOptions", cl),
+                                "makeClipRevealAnimOptions", r.left, r.top, r.width(), r.height())
+                            runCatching { XposedHelpers.callMethod(info, "setAnimationOptions", ao) }
+                            var n = 0
+                            (XposedHelpers.callMethod(info, "getChanges") as List<*>).forEach { c ->
+                                runCatching { XposedHelpers.callMethod(c, "setAnimationOptions", ao); n++ }.onFailure { e -> status["launchRevealErr"] = "$e" }
+                            }
+                            status["launchReveal"] = "set ${r.toShortString()} on $n changes"
+                        }.onFailure { status["launchReveal"] = "failed: $it"; log("reveal: $it") }
+                    }
+                })
+            }.onFailure { log("shellDbg hook: $it") }
             // Our launches: no opaque window-background layer over the growing window (it read
             // as an empty dark rectangle until the app's content faded in).
             val ta = XposedHelpers.findClass("com.android.systemui.animation.TransitionAnimator", cl)

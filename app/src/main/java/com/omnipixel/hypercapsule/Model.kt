@@ -154,6 +154,8 @@ object IslandLaunch {
     @Volatile var lastPath: String = "none"
     /** Uptime until which a launch from the island is animating. */
     @Volatile var activeUntil = 0L
+    /** Screen rect a launch reveals from (picked up by the Shell transition hook). */
+    @Volatile var revealRect: android.graphics.Rect? = null
     /** true: SystemUI's ActivityTransitionAnimator; false: Shell scale-up from the rect. */
     const val USE_ANIMATOR = false
     /** Our launch controllers: the app window animates above the island's shape (see Hooks). */
@@ -234,12 +236,16 @@ object IslandLaunch {
         val r = source
         val v = view
         source = null
+        if (r != null && !r.isEmpty) {
+            revealRect = android.graphics.Rect(r)
+            activeUntil = android.os.SystemClock.uptimeMillis() + 1500
+        }
         if (r != null && v != null && !r.isEmpty) {
             // The window is revealed from the pill / card's rect outwards (Shell honours clip
             // reveal for launches SystemUI starts). Coordinates are relative to [v] (the
             // island window, full width at the top of the screen).
             val loc = IntArray(2); v.getLocationOnScreen(loc)
-            runCatching { return ActivityOptions.makeScaleUpAnimation(v, r.left - loc[0], r.top - loc[1], r.width(), r.height()) }
+            runCatching { return ActivityOptions.makeClipRevealAnimation(v, r.left - loc[0], r.top - loc[1], r.width(), r.height()) }
         }
         return ActivityOptions.makeBasic()
     }
