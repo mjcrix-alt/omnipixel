@@ -503,10 +503,12 @@ class LockLayer(ctx: Context) : View(ctx) {
         }
         if (brackets && lock > 0.003f) {
             rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.55f * lock)
-            val h = 89f * sc; val cy = r.centerY(); val w = 24f * sc
-            val gap = 15f * sc
-            c.drawArc(RectF(r.left - gap - w, cy - h / 2, r.left - gap + w, cy + h / 2), 120f, 120f, false, rimPaint)
-            c.drawArc(RectF(r.right + gap - w, cy - h / 2, r.right + gap + w, cy + h / 2), -60f, 120f, false, rimPaint)
+            // Thin "( )" centred in the 30 px gaps between the bar and the buttons.
+            rimPaint.strokeWidth = 4f * sc
+            val h = 80f * sc; val cy = r.centerY(); val w = 14f * sc
+            val lx = r.left - 15f * sc + 6f * sc; val rx = r.right + 15f * sc - 6f * sc
+            c.drawArc(RectF(lx - w, cy - h / 2, lx + w, cy + h / 2), 125f, 110f, false, rimPaint)
+            c.drawArc(RectF(rx - w, cy - h / 2, rx + w, cy + h / 2), -55f, 110f, false, rimPaint)
         }
     }
 

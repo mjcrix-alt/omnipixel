@@ -363,10 +363,13 @@ object LockScreen {
             if (config.lockBar) { if (Charging.justPlugged()) list.add(0, ch) else list += ch }
         }
         event?.let { if (config.lockBar) list.add(0, BarItem.Ev(it)) }
-        val prev = items.value.getOrNull(barIndex.value)?.id
+        val old = items.value
+        val prev = old.getOrNull(barIndex.value)?.id
         items.value = list
         val keep = list.indexOfFirst { it.id == prev }
-        barIndex.value = if (keep >= 0 && !Charging.justPlugged() && event == null) keep else 0
+        // Like the island: a new activity that ranks first takes the bar; otherwise stay put.
+        val newTop = list.firstOrNull()?.let { top -> old.none { it.id == top.id } } == true
+        barIndex.value = if (keep >= 0 && !newTop && !Charging.justPlugged() && event == null) keep else 0
         chargeState.value = list.firstOrNull { it is BarItem.Charge } as? BarItem.Charge
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
