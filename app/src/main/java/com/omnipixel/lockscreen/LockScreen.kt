@@ -939,7 +939,7 @@ object LockScreen {
     @Volatile var holdersInfo = "none"
 
     private const val MAX_FAILURES = 8
-    const val STACK_IN_MS = 300L
+    const val STACK_IN_MS = 330L
     const val STACK_OUT_MS = 330L
     const val STACK_LAG_MS = 33L
     const val BAR_IN_MS = 320L

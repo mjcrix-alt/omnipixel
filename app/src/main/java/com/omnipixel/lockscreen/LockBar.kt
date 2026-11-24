@@ -607,6 +607,8 @@ private fun cardAccent(item: BarItem): Color? = when (item) {
     else -> null
 }
 
+private fun expOut(p: Float, k: Float): Float = ((1f - kotlin.math.exp(-k * p)) / (1f - kotlin.math.exp(-k))).coerceIn(0f, 1f)
+
 /** Collapse: quick start (the cards react at once), gentle landing in the capsule. */
 private val STACK_CLOSE = android.view.animation.PathInterpolator(0.3f, 0.55f, 0.25f, 1f)
 
@@ -648,9 +650,12 @@ private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF
                 // A close from the fully open stack has its own curve; an interrupted one just runs back.
                 val closing = LockScreen.stackCleanClose.value
                 // Motion: open = spring step (slight overshoot); close = quick start, soft landing.
-                val e = if (closing) 1f - STACK_CLOSE.getInterpolation(1f - p) else SpringCurve.rise(p)
-                // Scale reaches full a little before the rise ends (ColorOS: ~170 of 300 ms).
-                val es = if (closing) e else SpringCurve.open((p * 1.35f).coerceAtMost(1f))
+                // Rise: ColorOS's top card covers 39 / 57 / 69 / 81 / 91 / 96 % of the way at 50 / 100 /
+                // 150 / 200 / 250 / 283 ms (nowbar-1.mp4 28.8 s, 60 fps): a fast start that decelerates
+                // over the whole ~300 ms, no visible overshoot. Normalised exponential, k = 3, 330 ms.
+                val e = if (closing) 1f - STACK_CLOSE.getInterpolation(1f - p) else expOut(p, 3f)
+                // Scale is full by ~150 ms, with the small springy settle.
+                val es = if (closing) e else SpringCurve.open((p * 1.6f).coerceAtMost(1f))
                 val w = pos[2].takeIf { it > 0f } ?: size.width
                 val h = pos[3].takeIf { it > 0f } ?: size.height
                 val s0 = (bar.width() / w).coerceIn(0.2f, 1f)
@@ -663,8 +668,9 @@ private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF
                 translationX = dx * (1f - e)
                 translationY = dy * (1f - e) + shift.value
                 // Blurred while small: sharp by ~45 % opening; blurs at once closing.
-                val blurK = if (closing) ((1f - p) / 0.3f).coerceIn(0f, 1f) else 1f - ((p - 0.05f) / 0.4f).coerceIn(0f, 1f)
-                val blur = blurK * 26f * density / 2.625f
+                // ColorOS collapse: fully blurred within ~2 frames, then shrinks / falls blurred.
+                val blurK = if (closing) ((1f - p) / 0.12f).coerceIn(0f, 1f) else 1f - ((p - 0.05f) / 0.33f).coerceIn(0f, 1f)
+                val blur = blurK * (if (closing) 32f else 26f) * density / 2.625f
                 renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Decal) else null
                 // Closing: fades as it lands, cross-fading with the capsule that re-forms (LockScreen.stackLift).
                 alpha = (if (closing) (p / 0.4f) else (p / 0.15f)).coerceIn(0f, 1f)
