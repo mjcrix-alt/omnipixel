@@ -516,18 +516,16 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
         }
         is BarItem.Act -> {
             val a = item.a
-            Row(Modifier.fillMaxSize().padding(horizontal = px(14f)), verticalAlignment = Alignment.CenterVertically) {
-                if (a.media != null) {
-                    Box(Modifier.size(px(18f), px(16f))) { Waveform(false, with(LocalDensity.current) { px(16f).toPx() }) }
-                    Spacer(Modifier.width(px(8f)))
+            // Same places as the lock-screen content (thumbnail slot, two lines), so wake / sleep is
+            // a colour cross-fade, not two layouts sliding over each other.
+            Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(px(LockScreen.THUMB_U)), contentAlignment = Alignment.Center) {
+                    if (a.media != null) Box(Modifier.size(px(18f), px(16f))) { Waveform(false, with(LocalDensity.current) { px(16f).toPx() }) }
                 }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    val title = if (a.kind == ActivityKind.FLASHLIGHT) "Flashlight on" else a.title
-                    BasicText(title, style = Expressive.text(sp(13f), FontWeight.Medium, dimT), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    // No per-second updates on AOD (low power): the subtitle only.
-                    val sub = a.subtitle
-                    if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, dimS), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Spacer(Modifier.width(px(8f)))
+                val title = if (a.kind == ActivityKind.FLASHLIGHT) "Flashlight on" else a.title
+                // No per-second updates on AOD (low power): the subtitle only.
+                TwoLines(title, a.subtitle, px, sp, Modifier.weight(1f), subColor = dimS, titleColor = dimT)
             }
         }
     }

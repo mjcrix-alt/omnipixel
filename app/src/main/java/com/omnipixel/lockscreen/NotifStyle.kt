@@ -37,13 +37,37 @@ internal object NotifStyle {
             return
         }
         if (!active) { active = true; lastSig = 0; invalidateTree(nssl, 0) }
-        // Re-walk when the rows change (count / heights), at most every 250 ms.
+        // Re-walk at once when the rows change: count, heights, or a row's content views (a re-bind,
+        // e.g. the private content revealed after face unlock, makes new TextViews in stock colours;
+        // a 250 ms throttle here left them dark-on-dark for ~2 s when no further frame came).
         var sig = nssl.childCount
-        for (i in 0 until nssl.childCount) { val v = nssl.getChildAt(i); sig = sig * 31 + v.hashCode() + v.height }
+        for (i in 0 until nssl.childCount) {
+            val v = nssl.getChildAt(i); sig = sig * 31 + v.hashCode() + v.height
+            sig = sig * 31 + deepSig(v, 0)
+        }
         val now = SystemClock.uptimeMillis()
         if (sig == lastSig && now - lastWalk < 2000) return
-        if (now - lastWalk < 250) return
-        lastSig = sig; lastWalk = now; walks++
+        lastSig = sig; lastWalk = now
+        walkAll(nssl)
+        // Inflation finishes asynchronously: check again shortly after (only recolours what changed).
+        nsslRef = java.lang.ref.WeakReference(nssl)
+        handler.removeCallbacks(recheck); handler.removeCallbacks(recheck2); handler.postDelayed(recheck, 120L); handler.postDelayed(recheck2, 500L)
+    }
+
+    /** Identity / visibility of the row's first three levels (content views are re-inflated below the row). */
+    private fun deepSig(v: View, depth: Int): Int {
+        var h = System.identityHashCode(v) * 7 + v.visibility
+        if (v is ViewGroup && depth < 3) for (j in 0 until v.childCount) h = h * 31 + deepSig(v.getChildAt(j), depth + 1)
+        return h
+    }
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var nsslRef: java.lang.ref.WeakReference<ViewGroup>? = null
+    private val recheck = Runnable { runCatching { if (active) nsslRef?.get()?.let { walkAll(it) } } }
+    private val recheck2 = Runnable { runCatching { if (active) nsslRef?.get()?.let { walkAll(it) } } }
+
+    private fun walkAll(nssl: ViewGroup) {
+        walks++
         for (i in 0 until nssl.childCount) {
             val v = nssl.getChildAt(i)
             if (v.javaClass.name.endsWith("ExpandableNotificationRow")) walk(v, 0)
