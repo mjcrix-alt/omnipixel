@@ -44,6 +44,11 @@ class LockLayer(ctx: Context) : View(ctx) {
     var showSheet = true
     var showButtons = true
     var barRect: RectF? = null
+        set(v) { field = v; if (v != null) lastBar.set(v) }
+    /** Bar show progress (LockScreen.barShow); the capsule keeps its last rect while it fades out. */
+    var barShow = 0f
+    private val lastBar = RectF()
+    private val shownBar = RectF()
     var barOnAod = false
     var brackets = false
     var torchOn = false
@@ -53,6 +58,8 @@ class LockLayer(ctx: Context) : View(ctx) {
     var stackT = 0f
     /** Full player (0..1, linear in time) and the album colour it washes the wallpaper with. */
     var playerT = 0f
+    /** The player closes from fully open: its clock phase decelerates into place (LockPlayer.cleanClose). */
+    var playerClosing = false
     var playerTint = Color.argb(255, 60, 80, 120)
 
     /** 0 = lock screen, 1 = AOD. */
@@ -60,11 +67,10 @@ class LockLayer(ctx: Context) : View(ctx) {
     private var dozeFrom = 0f
     private var dozeTo = 0f
     private var dozeStart = 0L
-    /** 0 = big, 1 = compact. */
-    private var compactT = 0f
-    private var compactFrom = 0f
+    /** 0 = big, 1 = compact: a damped spring (retargets keep their velocity, no jumps). */
+    private val compactSpring = Spring(COMPACT_RESPONSE, COMPACT_DAMPING)
+    private val compactT get() = compactSpring.x
     private var compactTo = 0f
-    private var compactStart = 0L
     /** Overall alpha (bouncer, shade, occluded). */
     private var fade = 1f
     private var fadeTo = 1f
@@ -134,7 +140,7 @@ class LockLayer(ctx: Context) : View(ctx) {
         val to = if (compact) 1f else 0f
         if (to == compactTo) return
         compactTo = to
-        if (!animate) { compactT = to; compactStart = 0L } else { compactFrom = compactT; compactStart = SystemClock.uptimeMillis() }
+        if (!animate) compactSpring.snap(to) else compactSpring.to(to)
         invalidate()
     }
 
@@ -182,13 +188,13 @@ class LockLayer(ctx: Context) : View(ctx) {
             dozeT = dozeFrom + (dozeTo - dozeFrom) * EASE.getInterpolation(u)
             if (u >= 1f) { dozeT = dozeTo; dozeStart = 0L } else anim = true
         }
-        if (compactStart != 0L) {
-            val u = ((now - compactStart) / COMPACT_MS.toFloat()).coerceIn(0f, 1f)
-            compactT = compactFrom + (compactTo - compactFrom) * SPRING.getInterpolation(u)
-            if (u >= 1f) { compactT = compactTo; compactStart = 0L } else anim = true
-        }
         val dt = if (lastFrame == 0L) 16f else (now - lastFrame).coerceIn(1, 50).toFloat()
         lastFrame = now
+        if (compactSpring.step(dt)) anim = true
+        val fillTo = if (chargeFill >= 0f) 1f else 0f
+        if (chargeFill >= 0f) fillShown = chargeFill
+        if (gooStart != 0L) fillA = fillTo
+        if (fillA != fillTo) { fillA = if (fillTo > fillA) min(1f, fillA + dt / 300f) else max(0f, fillA - dt / 200f); anim = true }
         if (fade != fadeTo) {
             fade = if (fadeTo > fade) min(fadeTo, fade + dt / 180f) else max(fadeTo, fade - dt / 120f)
             anim = true
@@ -294,7 +300,10 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
 
     /** Clock / tint progress of the player (the date line goes first: 0–0.36, then 0.36–0.8). */
-    private fun playerE(): Float = EASE.getInterpolation(((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f))
+    private fun playerE(): Float {
+        val p = ((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f)
+        return if (playerClosing) 1f - SpringCurve.settle(1f - p) else EASE.getInterpolation(p)
+    }
     private fun playerScrim(): Float = ((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f)
 
     /** The player's one-line date · weather above the small clock (comes in last). */
@@ -381,6 +390,9 @@ class LockLayer(ctx: Context) : View(ctx) {
     /** The charge fill of the item before the swipe (fades out in the goo's first half). */
     private var gooFromFill = -1f
     private var drawnFill = -1f
+    /** Charge fill visibility (cross-fades with the bar content when the item changes without goo). */
+    private var fillA = 0f
+    private var fillShown = -1f
 
     /** The bar capsule as one goo shape (capsule + bud + neck) at time [u] (0..1). */
     private fun gooShape(r: RectF, u: Float): Path {
@@ -445,7 +457,8 @@ class LockLayer(ctx: Context) : View(ctx) {
             if (fade > 0.001f) {
                 val scrim = max(stackT, playerScrim())
                 if (scrim > 0.003f) drawScrim(canvas, scrim)
-                drawGapFill(canvas)
+                // Raised above the notifications (stack / player): the gap fill would cover the rows.
+                if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGapFill(canvas)
                 if (showSheet) drawSheet(canvas)
                 if (showButtons || barRect != null) drawBottom(canvas)
                 if (showClock && digits != null && cur[0] >= 0) {
@@ -687,8 +700,14 @@ class LockLayer(ctx: Context) : View(ctx) {
                 if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * lock); c.drawOval(btnRect, tintPaint) }
             }
         }
-        val r = barRect ?: return
-        val barA = lock * (1f - (stackT / 0.3f).coerceIn(0f, 1f))
+        if (barShow <= 0.001f || lastBar.isEmpty) return
+        val k = LockScreen.barShowScale(barShow)
+        val r = shownBar.apply {
+            set(lastBar)
+            inset(lastBar.width() * (1f - k) / 2f, lastBar.height() * (1f - k) / 2f)
+        }
+        val showA = LockScreen.barShowAlpha(barShow)
+        val barA = lock * (1f - (stackT / 0.3f).coerceIn(0f, 1f)) * showA
         val gu = gooU()
         val gooing = barA > 0.003f && gu > 0f && gu < 1f
         if (gooing) {
@@ -701,21 +720,21 @@ class LockLayer(ctx: Context) : View(ctx) {
             if (chargeFill >= 0f) drawFill(c, r, path, chargeFill, barA * ((gu - 0.5f) / 0.5f).coerceIn(0f, 1f))
         } else if (barA > 0.003f) {
             drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), barA)
-            if (chargeFill >= 0f) {
+            if (fillShown >= 0f && fillA > 0.003f) {
                 tmp.rewind(); tmp.addRoundRect(r, r.height() / 2, r.height() / 2, Path.Direction.CW)
-                drawFill(c, r, tmp, chargeFill, barA)
+                drawFill(c, r, tmp, fillShown, barA * fillA)
             }
         }
         drawnFill = chargeFill
-        if (dozeT > 0.003f && barOnAod) {
+        if (dozeT > 0.003f) {
             // AOD: dim outline capsule (no blur), a thin fill line for charging.
             val o = RectF(r.left - 30f * sc, r.top, r.right + 30f * sc, r.bottom)
             o.offset(burnX * dozeT, burnY * dozeT)
-            rimPaint.strokeWidth = 3.6f * sc; rimPaint.color = Color.rgb(235, 242, 250); rimPaint.alpha = a(0.35f * dozeT)
+            rimPaint.strokeWidth = 3.6f * sc; rimPaint.color = Color.rgb(235, 242, 250); rimPaint.alpha = a(0.35f * dozeT * showA)
             c.drawRoundRect(o, o.height() / 2, o.height() / 2, rimPaint)
             if (chargeFill >= 0f) {
                 c.save(); tmp.rewind(); tmp.addRoundRect(o, o.height() / 2, o.height() / 2, Path.Direction.CW); c.clipPath(tmp)
-                tintPaint.color = if (chargeFast) 0xFF4CC3FF.toInt() else 0xFF4FD17A.toInt(); tintPaint.alpha = a(0.8f * dozeT)
+                tintPaint.color = if (chargeFast) 0xFF4CC3FF.toInt() else 0xFF4FD17A.toInt(); tintPaint.alpha = a(0.8f * dozeT * showA)
                 c.drawRect(o.left, o.bottom - 6f * sc, o.left + o.width() * chargeFill, o.bottom, tintPaint)
                 c.restore()
             }
@@ -733,15 +752,15 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     companion object {
         const val WAKE_MS = 300L
-        const val COMPACT_MS = 620L
+        /** Big <-> compact spring: ~0.55 s period, a little under critical (about 2 % overshoot). */
+        const val COMPACT_RESPONSE = 0.55f
+        const val COMPACT_DAMPING = 0.78f
         const val TICK_MS = 600L
         const val GOO_MS = 270L
         /** Player clock: px per font unit (at 1080) and its baseline. */
         const val PLAYER_K = 0.09f
         const val PLAYER_BASE = 318f
         private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
-        /** The mockup's cubic-bezier(.2, 1.18, .35, 1): a spring with a small overshoot. */
-        private val SPRING = PathInterpolator(0.2f, 1.18f, 0.35f, 1f)
         fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
         fun easeInOut(u: Float) = if (u < 0.5f) 2 * u * u else 1 - (-2 * u + 2) * (-2 * u + 2) / 2
         fun blend(c1: Int, c2: Int, t: Float): Int {
@@ -753,5 +772,60 @@ class LockLayer(ctx: Context) : View(ctx) {
                 (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * f).toInt(),
             )
         }
+    }
+}
+
+/**
+ * Spring step responses as 0..1 curves (zero starting velocity: no first-frame leap, unlike a
+ * steep bezier). [open]: slightly under-damped (about 3 % overshoot), lands at p = 1. [settle]:
+ * critically damped (no overshoot) for closing into a small target such as the bar.
+ */
+object SpringCurve {
+    private fun under(p: Float, zeta: Float, wt: Float): Float {
+        val w = wt * p
+        val wd = kotlin.math.sqrt(1f - zeta * zeta)
+        val x = 1f - kotlin.math.exp(-zeta * w) * (kotlin.math.cos(wd * w) + zeta / wd * kotlin.math.sin(wd * w))
+        return x
+    }
+    private val openEnd = under(1f, 0.72f, 9.5f)
+    fun open(p: Float): Float {
+        val q = p.coerceIn(0f, 1f)
+        return under(q, 0.72f, 9.5f) + (1f - openEnd) * q
+    }
+    private fun crit(p: Float, wt: Float): Float { val w = wt * p; return 1f - kotlin.math.exp(-w) * (1f + w) }
+    private val settleEnd = crit(1f, 7f)
+    fun settle(p: Float): Float {
+        val q = p.coerceIn(0f, 1f)
+        return crit(q, 7f) + (1f - settleEnd) * q
+    }
+    /** Phase curve: open on [open]; a clean close settles into 0 (time runs 1 -> 0). */
+    fun phase(p: Float, closing: Boolean): Float = if (closing) 1f - settle(1f - p) else open(p)
+}
+
+/**
+ * A damped spring toward [target] (response = undamped period in s, damping = ratio). Stepped
+ * with the frame's dt in small fixed sub-steps, so it is frame-rate independent; retargeting
+ * keeps position and velocity (no jump, no velocity snap).
+ */
+class Spring(private val response: Float, private val damping: Float) {
+    var x = 0f; private set
+    private var v = 0f
+    private var target = 0f
+    private var running = false
+    fun snap(to: Float) { x = to; v = 0f; target = to; running = false }
+    fun to(t: Float) { target = t; running = true }
+    /** Advances [dtMs]; true while still moving. */
+    fun step(dtMs: Float): Boolean {
+        if (!running) return false
+        val w = (2.0 * Math.PI / response).toFloat(); val k = w * w; val c = 2f * damping * w
+        var rem = dtMs / 1000f
+        while (rem > 0f) {
+            val h = kotlin.math.min(rem, 0.004f)
+            v += (-k * (x - target) - c * v) * h
+            x += v * h
+            rem -= h
+        }
+        if (kotlin.math.abs(x - target) < 0.0015f && kotlin.math.abs(v) < 0.02f) { x = target; v = 0f; running = false }
+        return running
     }
 }

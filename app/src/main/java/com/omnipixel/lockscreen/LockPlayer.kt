@@ -71,16 +71,26 @@ import kotlin.math.roundToInt
  */
 object LockPlayer {
     val open = mutableStateOf(false)
-    /** 0..1, linear in time (450 ms open, 400 ms close); phases are cut out of it. */
+    /** 0..1, linear in time (550 ms open, 450 ms close); phases are cut out of it. */
     val t = mutableFloatStateOf(0f)
     val act = mutableStateOf<LiveActivity?>(null)
     @Volatile private var mediaId: String? = null
     private var anim: ValueAnimator? = null
-    const val OPEN_MS = 450L
-    const val CLOSE_MS = 400L
+    const val OPEN_MS = 550L
+    const val CLOSE_MS = 450L
+    /** t at which the art lifts off the bar's thumbnail (until then it covers the thumbnail exactly). */
+    const val LIFT = 0.2f
+    /** The media has left the bar: only once the art lifted off its thumbnail (opening), back at once (closing). */
+    @Volatile private var lifted = false
+    /**
+     * This close started from the fully open player: its phases decelerate into the closed state
+     * (time-reversed open curves would end at full speed, i.e. snap into the bar). An interrupted
+     * open reverses on the open curves instead, so nothing jumps.
+     */
+    val cleanClose = mutableStateOf(false)
 
     /** The player's media leaves the bar while the player is open. */
-    fun isOpenFor(a: LiveActivity) = open.value && a.id == mediaId
+    fun isOpenFor(a: LiveActivity) = lifted && a.id == mediaId
 
     fun tryOpen(item: BarItem): Boolean {
         var ok = false
@@ -90,6 +100,7 @@ object LockPlayer {
             LockScreen.collapseStack(animate = false)
             mediaId = a.id; act.value = a
             tint(a)
+            lifted = false; cleanClose.value = false
             open.value = true
             Island.controller?.haptic(Haptic.Long)
             animate(1f)
@@ -103,15 +114,21 @@ object LockPlayer {
         if (!open.value && t.floatValue == 0f) return@guard
         val was = open.value
         open.value = false
+        lifted = false
+        cleanClose.value = animate && was && t.floatValue >= 0.999f
+        val id = mediaId
         if (animate && was) animate(0f) else { anim?.cancel(); setT(0f); mediaId = null; act.value = null }
         LockScreen.onItemsChanged()
+        // The art sinks back into the bar's thumbnail: the bar must show the media again.
+        if (animate && was && id != null) LockScreen.focusBar(id)
     }
 
     /** The bar's activities changed: follow the media (new track, state), close if it went away. */
     fun onItems(acts: List<LiveActivity>) {
         val id = mediaId ?: return
         val a = acts.firstOrNull { it.id == id }
-        if (a?.media == null) { if (open.value || t.floatValue > 0f) close(animate = false); return }
+        // The media ended: close the way a tap does (an animation already closing just runs on).
+        if (a?.media == null) { if (open.value) close(animate = true); return }
         act.value = a
         tint(a)
     }
@@ -138,7 +155,8 @@ object LockPlayer {
 
     private fun setT(v: Float) {
         t.floatValue = v
-        LockScreen.layer()?.let { it.playerT = v; it.invalidate() }
+        if (open.value && !lifted && v >= LIFT) { lifted = true; LockScreen.onItemsChanged() }
+        LockScreen.layer()?.let { it.playerT = v; it.playerClosing = cleanClose.value; it.invalidate() }
         LockScreen.applyFold()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
@@ -146,7 +164,8 @@ object LockPlayer {
     fun debug() = "open=${open.value} t=${"%.2f".format(t.floatValue)} id=${mediaId != null}"
 }
 
-private val OVERSHOOT = PathInterpolator(0.2f, 1.18f, 0.35f, 1f)
+/** Phase curve: a spring with a small overshoot opening; a clean close settles without overshoot. */
+private fun ease(p: Float, closing: Boolean) = SpringCurve.phase(p, closing)
 private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 private fun phase(t: Float, from: Float, len: Float) = ((t - from) / len).coerceIn(0f, 1f)
 
@@ -176,15 +195,16 @@ fun PlayerLayer(c: IslandController) {
                 .offset { IntOffset(artX.roundToInt(), artY.roundToInt()) }
                 .size(dp(artS))
                 .graphicsLayer {
-                    val p = phase(tState.floatValue, 0.33f, 0.47f)
-                    val e = OVERSHOOT.getInterpolation(p)
+                    val p = phase(tState.floatValue, LockPlayer.LIFT, 1f - LockPlayer.LIFT)
+                    val e = ease(p, LockPlayer.cleanClose.value)
                     transformOrigin = TransformOrigin(0f, 0f)
                     val s0 = thumb / artS
                     val s = lerp(s0, 1f, e)
                     scaleX = s; scaleY = s
                     translationX = lerp(thumbX - artX, 0f, e)
                     translationY = lerp(thumbY - artY, 0f, e)
-                    alpha = (p * 5f).coerceIn(0f, 1f)
+                    // Always opaque: it lifts off / sinks into the thumbnail it exactly covers (the
+                    // bar, drawn above, shows the same picture at that spot).
                     val blur = (1f - phase(tState.floatValue, 0.5f, 0.3f)) * 28f * sc
                     renderEffect = if (blur > 0.5f) BlurEffect(blur, blur, TileMode.Decal) else null
                     clip = true
@@ -193,9 +213,10 @@ fun PlayerLayer(c: IslandController) {
                 }
                 .pointerInput(Unit) { detectTapGestures(onLongPress = { LockPlayer.close() }, onTap = { }) },
         ) {
-            when (val g = a.leading) {
-                is Glyph.Picture -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else -> Box(Modifier.fillMaxSize().background(wash), contentAlignment = Alignment.Center) {
+            // A new track cross-fades its art.
+            androidx.compose.animation.Crossfade((a.leading as? Glyph.Picture)?.bitmap, animationSpec = androidx.compose.animation.core.tween(320), label = "art") { bmp ->
+                if (bmp != null) Image(remember(bmp) { bmp.asImageBitmap() }, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize().background(wash), contentAlignment = Alignment.Center) {
                     Image(rememberVectorPainter(Icons.Rounded.MusicNote), null, colorFilter = ColorFilter.tint(Color.White), modifier = Modifier.size(dp(260f * sc)))
                 }
             }
@@ -207,7 +228,7 @@ fun PlayerLayer(c: IslandController) {
                 .width(dp(artS))
                 .graphicsLayer {
                     val p = phase(tState.floatValue, 0.45f, 0.45f)
-                    val e = OVERSHOOT.getInterpolation(p)
+                    val e = ease(p, LockPlayer.cleanClose.value)
                     transformOrigin = TransformOrigin(0.5f, 0f)
                     alpha = p
                     scaleY = lerp(0.82f, 1f, e); scaleX = lerp(0.94f, 1f, e)

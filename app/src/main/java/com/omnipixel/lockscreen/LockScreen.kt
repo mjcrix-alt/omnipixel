@@ -68,6 +68,10 @@ object LockScreen {
     val barDozing = mutableStateOf(false)
     val barVisible = mutableStateOf(false)
     val barRectState = mutableStateOf<RectF?>(null)
+    /** Bar shown (0..1, linear in time): the capsule and its content fade / scale in and out together. */
+    val barShow = androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var barShowAnim: android.animation.ValueAnimator? = null
+    private var barShowTo = 0f
     val chargeState = mutableStateOf<BarItem.Charge?>(null)
     /** AOD burn-in offset (px) for the bar's content. */
     val burnState = mutableStateOf(0f to 0f)
@@ -81,6 +85,8 @@ object LockScreen {
     val stackOpen = mutableStateOf(false)
     val stackT = androidx.compose.runtime.mutableFloatStateOf(0f)
     private var stackAnim: android.animation.ValueAnimator? = null
+    /** This collapse started from the fully open stack: cards decelerate into the bar (see LockPlayer.cleanClose). */
+    val stackCleanClose = mutableStateOf(false)
     /** shared_notification_container: faded (transitionAlpha, which SystemUI doesn't use) while the stack / player shows. */
     private var notifContainerRef: WeakReference<View>? = null
 
@@ -97,7 +103,7 @@ object LockScreen {
         guard("start") {
             Charging.start(ctx) { onItemsChanged() }
             registerTime(ctx)
-            // Testing: `am broadcast -a com.omnipixel.LOCK_DEBUG -p com.android.systemui --es mode off|on`
+            // Testing: `am broadcast -a com.omnipixel.LOCK_DEBUG -p com.android.systemui --es mode off|on|npoffer|npclear|fakemedia|fakemediaoff|big|compact|auto`
             ctx.registerReceiver(object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) = guard("debug") {
                     val mode = i.getStringExtra("mode")
@@ -105,11 +111,21 @@ object LockScreen {
                     // Now Playing test: drive the real AmbientIndicationContainer with a "See what's
                     // playing" offer whose intent only logs (checks the bar item and auto-identify).
                     if (mode == "npoffer" || mode == "npclear") { NowPlaying.debugOffer(c, ambientRef?.get(), mode == "npoffer"); return@guard }
+                    // Player / bar test without sound: a silent MediaSession (no audio at all) that claims to play.
+                    if (mode == "fakemedia" || mode == "fakemediaoff") { TestMedia.set(c, mode == "fakemedia"); return@guard }
+                    // Clock form test: force big / compact (the notifications stay as they are), auto = normal.
+                    if (mode == "big" || mode == "compact" || mode == "auto") {
+                        forceCompact = when (mode) { "big" -> false; "compact" -> true; else -> null }
+                        forceCompact?.let { lastCompact = it; overlay?.layer?.setCompact(it, animate = true) }
+                        overlay?.layer?.invalidate()
+                        return@guard
+                    }
                     debugOff = mode == "off"
                     if (debugOff) detach() else ensureAttached()
                     update()
                 }
-            }, IntentFilter("com.omnipixel.LOCK_DEBUG"), Context.RECEIVER_EXPORTED)
+            // Senders need DUMP (adb shell has it, apps don't): test hooks only.
+            }, IntentFilter("com.omnipixel.LOCK_DEBUG"), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
             Thread { Digits.load(ctx)?.let { d -> main.post { overlay?.layer?.digits = d } } }.start()
             WallBlur.addListener { overlay?.layer?.invalidate() }
         }
@@ -232,7 +248,6 @@ object LockScreen {
         }
         overlay = null
         stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
-        overlay?.translationZ = 0f
         notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f } }
         restoreStock()
     }
@@ -297,6 +312,8 @@ object LockScreen {
     private val shelfRect = RectF()
     private var compactFrames = 0
     private var lastCompact = false
+    /** LOCK_DEBUG big / compact: the clock form, overriding the notifications (null = normal). */
+    @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
@@ -354,6 +371,7 @@ object LockScreen {
         // AOD: compact while the AOD notification icons show (they sit under the compact clock).
         val aodIcons = aodIconsRef?.get()?.let { it.isShown && it.alpha > 0.01f && (it as? ViewGroup)?.let { g -> (0 until g.childCount).any { i -> g.getChildAt(i).visibility == View.VISIBLE } } == true } == true
         if (dozing) lastCompact = aodIcons
+        forceCompact?.let { lastCompact = it }
         l.setCompact(lastCompact, animate = true)
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
         // Bar position / visibility and the stock lines under it.
@@ -402,6 +420,12 @@ object LockScreen {
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
+    /** Show this item in the bar (the player's art sinks back into its thumbnail). */
+    fun focusBar(id: String): Unit = guard("focusBar") {
+        val i = items.value.indexOfFirst { it.id == id }
+        if (i >= 0 && i != barIndex.value) { barIndex.value = i; update() }
+    }
+
     fun swipe(dir: Int): Unit = guard("swipe") {
         val n = items.value.size
         if (n < 2) return@guard
@@ -432,6 +456,7 @@ object LockScreen {
         if (stackOpen.value || dozing || !keyguard || bouncer || shadeOpen || stackItems().isEmpty()) return@guard
         if (LockPlayer.open.value) LockPlayer.close()
         stackOpen.value = true
+        stackCleanClose.value = false
         Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Expand)
         applyFold()
         animateStack(1f)
@@ -442,6 +467,7 @@ object LockScreen {
         if (!stackOpen.value && stackT.floatValue == 0f) return@guard
         val was = stackOpen.value
         stackOpen.value = false
+        stackCleanClose.value = animate && was && stackT.floatValue >= 0.999f
         if (animate) { if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse); animateStack(0f) }
         else { stackAnim?.cancel(); setStackT(0f) }
         update()
@@ -520,6 +546,7 @@ object LockScreen {
         val barOn = c.lockBar && cur != null && show
         if (cur == null && stackOpen.value) collapseStack(animate = false)
         barVisible.value = barOn
+        animateBarShow(barOn, animate = o.isAttachedToWindow && o.isShown)
         barDozing.value = dozing
         val sc = l.width.takeIf { it > 0 }?.let { it / 1080f } ?: 1f
         val r = if (barOn) RectF(198f * sc, 2200f * sc, (1080f - 198f) * sc, 2326f * sc) else null
@@ -542,6 +569,27 @@ object LockScreen {
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
+    private fun animateBarShow(on: Boolean, animate: Boolean) {
+        val to = if (on) 1f else 0f
+        if (to == barShowTo && (barShowAnim?.isRunning == true || barShow.floatValue == to)) return
+        barShowTo = to
+        barShowAnim?.cancel()
+        if (!animate) { setBarShow(to); return }
+        val from = barShow.floatValue
+        barShowAnim = android.animation.ValueAnimator.ofFloat(from, to).apply {
+            duration = ((if (to > from) BAR_IN_MS else BAR_OUT_MS) * kotlin.math.abs(to - from)).toLong().coerceAtLeast(1L)
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("barShow") { setBarShow(a.animatedValue as Float) } }
+            start()
+        }
+    }
+
+    private fun setBarShow(v: Float) {
+        barShow.floatValue = v
+        overlay?.layer?.let { it.barShow = v; it.invalidate() }
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+
     // ---------------------------------------------------------------- notifications
 
     @Volatile var visibilityProvider: Any? = null
@@ -552,6 +600,14 @@ object LockScreen {
     /** Island activities only show in the bar: their notifications leave the lock-screen list. */
     fun hideFromLockscreen(key: String): Boolean =
         active && config.lockBar && runCatching { Island.handlesNotification(key) }.getOrDefault(false)
+
+    /** Last lock-screen filter decisions (debug): package|id -> stock / ours / shown. */
+    private val filterLog = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun noteFilter(key: String, how: String) {
+        val k = key.split('|').let { if (it.size > 2) it[1].substringAfterLast('.') + "#" + it[2] else key }
+        if (filterLog.size > 40) filterLog.clear()
+        filterLog[k] = how + "@" + (SystemClock.uptimeMillis() / 1000 % 10000)
+    }
 
     fun refilterNotifications() {
         val p = visibilityProvider ?: return
@@ -607,7 +663,9 @@ object LockScreen {
             val res = c.resources
             fun dimen(n: String) = res.getIdentifier(n, "dimen", "com.android.systemui").takeIf { it != 0 }?.let { res.getDimensionPixelSize(it) } ?: 0
             val ox = dimen("burn_in_prevention_offset_x"); val oy = dimen("burn_in_prevention_offset_y")
-            l.burnX = ((m.invoke(null, ox * 2, true) as Int) - ox).toFloat()
+            // x at half amplitude: SystemUI's own AOD pieces (notification icons) shift x by half of
+            // this zigzag (measured over 24 min: stock -17 px where the full value was -35), y by all of it.
+            l.burnX = ((m.invoke(null, ox * 2, true) as Int) - ox) / 2f
             l.burnY = ((m.invoke(null, oy * 2, false) as Int) - oy).toFloat()
             burnInfo = "x=${l.burnX} y=${l.burnY} (dimens $ox/$oy)"
             burnState.value = l.burnX to l.burnY
@@ -647,6 +705,8 @@ object LockScreen {
         append(" stack=").append(stackOpen.value).append("/").append(stackT.floatValue)
         append(" player=").append(LockPlayer.debug())
         append(" np=").append(NowPlaying.debug())
+        append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
+        append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
         append(" failures=").append(failures)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }
@@ -655,6 +715,12 @@ object LockScreen {
     const val STACK_IN_MS = 300L
     const val STACK_OUT_MS = 330L
     const val STACK_LAG_MS = 33L
+    const val BAR_IN_MS = 320L
+    const val BAR_OUT_MS = 220L
+
+    /** The bar's show progress as scale / alpha (shared by the canvas capsule and the Compose content). */
+    fun barShowScale(v: Float) = 0.9f + 0.1f * SpringCurve.open(v)
+    fun barShowAlpha(v: Float) = (v * 1.6f).coerceIn(0f, 1f)
 }
 
 /** Something the bar shows. */
@@ -682,4 +748,56 @@ internal object Rows {
     fun clipTop(v: View): Int = field(v.javaClass, "mClipTopAmount")?.getInt(v) ?: 0
     fun clipBottom(v: View): Int = field(v.javaClass, "mClipBottomAmount")?.getInt(v) ?: 0
     fun shelfWidth(v: View): Float = field(v.javaClass, "mActualWidth")?.getFloat(v) ?: -1f
+}
+
+/**
+ * LOCK_DEBUG fakemedia / fakemediaoff: a MediaSession inside SystemUI with a title, generated art
+ * and a PLAYING state, but no audio (nothing is ever played). Play / pause / next only change its
+ * state, so the bar, stack and player can be tested silently. Testing only.
+ */
+internal object TestMedia {
+    private var session: android.media.session.MediaSession? = null
+    private var playing = true
+    private var track = 0
+
+    fun set(ctx: Context, on: Boolean) {
+        session?.let { runCatching { it.isActive = false; it.release() } }
+        session = null
+        if (!on) return
+        val s = android.media.session.MediaSession(ctx, "OmniPixelLockTest")
+        s.setCallback(object : android.media.session.MediaSession.Callback() {
+            override fun onPlay() { playing = true; state(s) }
+            override fun onPause() { playing = false; state(s) }
+            override fun onSkipToNext() { track++; meta(s); state(s) }
+            override fun onSkipToPrevious() { track = (track - 1).coerceAtLeast(0); meta(s); state(s) }
+        })
+        playing = true; track = 0
+        meta(s); state(s)
+        s.isActive = true
+        session = s
+    }
+
+    private fun meta(s: android.media.session.MediaSession) {
+        val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        val cols = listOf(0xFFE0567A.toInt() to 0xFF3B4FD8.toInt(), 0xFF2FB58A.toInt() to 0xFF1D3F8F.toInt())[track % 2]
+        cv.drawPaint(android.graphics.Paint().apply { shader = android.graphics.LinearGradient(0f, 0f, 512f, 512f, cols.first, cols.second, android.graphics.Shader.TileMode.CLAMP) })
+        cv.drawCircle(330f, 190f, 120f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt() })
+        cv.drawRect(60f, 380f, 300f, 440f, android.graphics.Paint().apply { color = 0xCCFFFFFF.toInt() })
+        s.setMetadata(android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Test Track ${track + 1}")
+            .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "OmniPixel")
+            .putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, bmp)
+            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 240_000L)
+            .build())
+    }
+
+    private fun state(s: android.media.session.MediaSession) {
+        val a = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+            android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+            android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        s.setPlaybackState(android.media.session.PlaybackState.Builder().setActions(a)
+            .setState(if (playing) android.media.session.PlaybackState.STATE_PLAYING else android.media.session.PlaybackState.STATE_PAUSED, 30_000L, if (playing) 1f else 0f)
+            .build())
+    }
 }

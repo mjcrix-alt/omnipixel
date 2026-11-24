@@ -118,6 +118,8 @@ object NowPlaying {
     private fun maybeAuto() {
         val c = LockScreen.config
         if (!c.lockScreen || !c.lockNowPlaying || !c.lockAutoIdentify || autoDoneForOffer) return
+        // Only where the offer is shown (lock screen / AOD), never while the phone is in use.
+        if (!LockScreen.keyguard && !LockScreen.dozing) return
         val now = SystemClock.elapsedRealtime()
         if (lastAutoAt != 0L && now - lastAutoAt < 60_000L) return
         autoDoneForOffer = true

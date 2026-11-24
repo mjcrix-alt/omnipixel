@@ -98,9 +98,12 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) mine = false
             return true
         }
-        if (ev.actionMasked == MotionEvent.ACTION_MOVE && !expanded) {
+        if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
             val dx = ev.x - downX; val dy = ev.y - downY
-            if (abs(dy) > slop && abs(dy) > abs(dx) * 1.2f) {
+            // Stack / player open: a clear vertical swipe still unlocks (or pulls the shade); ours closes.
+            val need = if (expanded) slop * 3f else slop.toFloat()
+            if (abs(dy) > need && abs(dy) > abs(dx) * 1.2f) {
+                if (expanded) { LockScreen.collapseStack(); LockPlayer.close() }
                 // Vertical: cancel ours, replay the gesture to the lock screen.
                 val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                 super.dispatchTouchEvent(cancel); cancel.recycle()

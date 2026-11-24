@@ -26,9 +26,11 @@ object LockHooks {
             val cls = XposedHelpers.findClass(VIS_PROVIDER, cl)
             XposedBridge.hookAllConstructors(cls, after { LockScreen.visibilityProvider = it.thisObject })
             val n = XposedBridge.hookAllMethods(cls, "shouldHideNotification", after { p ->
-                if (p.result == true) return@after
-                val key = runCatching { XposedHelpers.callMethod(p.args[0], "getKey") as? String }.getOrNull() ?: return@after
-                if (LockScreen.hideFromLockscreen(key)) p.result = true
+                val key = entryKey(p.args[0]) ?: return@after
+                if (p.result == true) { LockScreen.noteFilter(key, "stock"); return@after }
+                val hide = LockScreen.hideFromLockscreen(key)
+                LockScreen.noteFilter(key, if (hide) "ours" else "shown")
+                if (hide) p.result = true
             }).size
             check(n > 0) { "shouldHideNotification not found" }
         }
@@ -95,6 +97,18 @@ object LockHooks {
                 if (com.omnipixel.lockscreen.CardMaterial.draw(p.thisObject as View, p.args[0] as android.graphics.Canvas)) p.result = null
             })
         }
+    }
+
+    @Volatile var keyErr = "none"
+    /** NotificationEntry's key (the first failure is kept in [keyErr] for the status dump). */
+    private fun entryKey(e: Any?): String? = try {
+        // A17: PipelineEntry.key is a plain field (R8 removed getKey()); older builds have the getter.
+        (runCatching { XposedHelpers.getObjectField(e, "key") as? String }.getOrNull()
+            ?: runCatching { XposedHelpers.callMethod(e, "getKey") as? String }.getOrNull()
+            ?: (XposedHelpers.callMethod(XposedHelpers.callMethod(e, "getSbn"), "getKey") as? String))
+    } catch (t: Throwable) {
+        if (keyErr == "none") keyErr = "${e?.javaClass?.name}: ${t.javaClass.simpleName}: ${t.message} / ${t.cause}"
+        null
     }
 
     private inline fun hook(name: String, report: (String, String) -> Unit, block: () -> Unit) {
