@@ -120,6 +120,7 @@ object LockScreen {
                         overlay?.layer?.invalidate()
                         return@guard
                     }
+                    if (mode == "trace") { traceUntil = SystemClock.uptimeMillis() + 30_000L; return@guard }
                     debugOff = mode == "off"
                     if (debugOff) detach() else ensureAttached()
                     update()
@@ -142,6 +143,7 @@ object LockScreen {
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean): Unit = guard("state") {
         val dozeChanged = dozing != this.dozing
         val kgChanged = keyguard != this.keyguard
+        if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
         if (keyguard || dozing) ensureAttached()
@@ -151,9 +153,19 @@ object LockScreen {
         }
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack / player only live on the awake lock screen.
-        if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false) }
+        if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
         if ((keyguard || dozing) && (dozeChanged || kgChanged)) Charging.schedule()
         update()
+    }
+
+    /** LOCK_DEBUG trace: log every keyguard transition step (and our state) until then. */
+    @Volatile private var traceUntil = 0L
+    @Volatile var transition = "none"; private set
+
+    /** A keyguard transition step (KeyguardTransitionRepositoryImpl.emitTransition). */
+    fun onTransition(from: String, to: String, value: Float, state: String): Unit = guard("transition") {
+        transition = "$from>$to ${"%.3f".format(value)} $state"
+        if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
     }
 
     /** The island controller exists: the bar can be built and fed. */
@@ -566,30 +578,99 @@ object LockScreen {
         if (i >= 0 && i != barIndex.value) { barIndex.value = i; update() }
     }
 
+    /**
+     * Goo hand-off (see [Goo]): [gooM] is the new lobe's share of the capsule (0..1), [gooDir] the
+     * side it grows from (> 0 = right), [gooFrom] the item leaving (set from the commit until the
+     * swap ends). Drag = bud (m follows the finger), release = swap to 1 or absorb back to 0.
+     */
+    val gooM = androidx.compose.runtime.mutableFloatStateOf(0f)
+    val gooDir = androidx.compose.runtime.mutableIntStateOf(1)
+    val gooFrom = mutableStateOf<BarItem?>(null)
+    private var gooAnim: android.animation.ValueAnimator? = null
+    private fun gooEnabled() = config.lockGoo && items.value.size > 1 && !dozing
+
     fun swipe(dir: Int): Unit = guard("swipe") {
         val n = items.value.size
         if (n < 2) return@guard
+        val from = items.value.getOrNull(barIndex.value)
         barIndex.value = ((barIndex.value + dir) % n + n) % n
-        swipedAt = SystemClock.uptimeMillis(); gooStartAt = swipedAt
-        if (config.lockGoo) overlay?.layer?.startGoo(dir, gooStartAt)
+        if (config.lockGoo) {
+            // A hand-off still running ends first; a bud being dragged carries on from where it is.
+            if (gooFrom.value != null) gooFinish()
+            gooDir.intValue = dir
+            gooFrom.value = from
+            gooTo(1f)
+        }
         update()
+    }
+
+    /** Animates [gooM] to [to] (1 = swap done, 0 = bud absorbed); the rest of the way scales the time. */
+    private fun gooTo(to: Float) {
+        gooAnim?.cancel()
+        val from = gooM.floatValue
+        val dist = kotlin.math.abs(to - from)
+        if (dist < 0.001f) { setGoo(to); gooDone(); return }
+        gooAnim = android.animation.ValueAnimator.ofFloat(from, to).apply {
+            // ColorOS: ~270 ms from the bud to the absorbed far bud; a release mid-way keeps its pace.
+            duration = (if (to > from) 60f + 250f * dist else 70f + 230f * dist).toLong()
+            interpolator = if (to > from) GOO_SWAP else GOO_BACK
+            addUpdateListener { a -> guard("goo") { setGoo(a.animatedValue as Float) } }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("gooEnd") { gooDone() } }
+            })
+            start()
+        }
+    }
+
+    /** Ends a running hand-off at once (a new drag / swipe starts from a clean capsule). */
+    private fun gooFinish() {
+        gooAnim?.let { it.cancel(); gooAnim = null }
+        if (gooM.floatValue != 0f || gooFrom.value != null) gooDone()
+    }
+
+    private fun gooDone() {
+        gooAnim = null
+        gooFrom.value = null
+        setGoo(0f)
+    }
+
+    private fun setGoo(v: Float) {
+        gooM.floatValue = v
+        // The button on the growing side is pushed by the lobes' overshoot (a few px), then springs back.
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        nudge.floatValue = if (v > 0f && gooFrom.value != null) Goo.over(BAR_H * sc, v) * 0.22f * gooDir.intValue else 0f
+        overlay?.layer?.invalidate()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
     /** Sideways drag on the bar: the capsule and its content follow the finger with a rubber band (px). */
     val barOffset = androidx.compose.runtime.mutableFloatStateOf(0f)
     private var barOffsetAnim: android.animation.ValueAnimator? = null
 
-    /** Finger moved [x] px sideways on the bar: resistance grows with the distance (max ~36 px). */
+    /**
+     * Finger moved [x] px sideways on the bar. Several items: the bud grows at the end the next
+     * item comes from (the capsule stays put). One item: rubber band (max ~36 px).
+     */
     fun barDrag(x: Float): Unit = guard("barDrag") {
-        barOffsetAnim?.cancel()
         val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        if (gooEnabled()) {
+            if (gooFrom.value != null) gooFinish()
+            gooAnim?.cancel(); gooAnim = null
+            if (x != 0f) gooDir.intValue = if (x < 0) 1 else -1
+            setGoo(GOO_BUD * (1f - kotlin.math.exp(-kotlin.math.abs(x) / (190f * sc))))
+            return@guard
+        }
+        barOffsetAnim?.cancel()
         val max = 36f * sc
         val r = max * (1f - kotlin.math.exp(-kotlin.math.abs(x) / (max * 2.2f)))
         setBarOffset(if (x < 0) -r else r)
     }
 
-    /** Finger lifted: spring back (a small overshoot, ~380 ms), as ColorOS's capsule does. */
+    /** Finger lifted without switching: the bud is absorbed / the rubber band springs back. */
     fun barRelease(): Unit = guard("barRelease") {
+        if (gooFrom.value == null && gooM.floatValue > 0f) gooTo(0f)
         barOffsetAnim?.cancel()
         val from = barOffset.floatValue
         if (from == 0f) return@guard
@@ -607,11 +688,11 @@ object LockScreen {
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
-    private var swipedAt = 0L
-    /** Uptime of the last goo start (LockLayer's shape and the bar's content share this clock). */
-    @Volatile var gooStartAt = 0L; private set
-    /** The bar's item just changed because of a swipe (goo), not a new activity (cross-fade). */
-    fun lastSwipe() = SystemClock.uptimeMillis() - swipedAt < 500
+    /** Largest bud share while dragging (the swap itself needs the release). */
+    private const val GOO_BUD = 0.36f
+    /** Swap: leaves at the finger's pace, decelerates into the absorbed bud. */
+    private val GOO_SWAP = android.view.animation.PathInterpolator(0.3f, 0.35f, 0.25f, 1f)
+    private val GOO_BACK = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
 
     // ---------------------------------------------------------------- stage 2: card stack
 

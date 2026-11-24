@@ -226,7 +226,6 @@ class LockLayer(ctx: Context) : View(ctx) {
         if (compactSpring.step(dt)) anim = true
         val fillTo = if (chargeFill >= 0f) 1f else 0f
         if (chargeFill >= 0f) fillShown = chargeFill
-        if (gooStart != 0L) fillA = fillTo
         if (fillA != fillTo) { fillA = if (fillTo > fillA) min(1f, fillA + dt / 300f) else max(0f, fillA - dt / 200f); anim = true }
         if (fade != fadeTo) {
             fade = if (fadeTo > fade) min(fadeTo, fade + dt / 180f) else max(fadeTo, fade - dt / 120f)
@@ -414,70 +413,31 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     // ---------------------------------------------------------------- goo hand-off (bar swipe)
 
-    private var gooStart = 0L
-    private var gooDir = 1
-    private val gooPath = Path()
-    private val gooTmp = Path()
-
-    /** A swipe switched the bar: bud -> neck -> swap -> absorb (~270 ms, nowbar.md §1). */
-    fun startGoo(dir: Int, at: Long) { gooStart = at; gooDir = dir; gooFromFill = drawnFill; invalidate() }
-    /** The charge fill of the item before the swipe (fades out in the goo's first half). */
-    private var gooFromFill = -1f
+    private val gooLobes = Goo.Lobes()
+    private val gooMat = Matrix()
     private var drawnFill = -1f
-    /** Charge fill visibility (cross-fades with the bar content when the item changes without goo). */
+    /** Charge fill visibility (cross-fades with the bar content when the item changes). */
     private var fillA = 0f
     private var fillShown = -1f
 
-    /** The bar capsule as one goo shape (capsule + bud + neck) at time [u] (0..1). */
-    private fun gooShape(r: RectF, u: Float): Path {
-        val h = r.height()
-        val lead = if (gooDir > 0) r.right else r.left
-        val trail = if (gooDir > 0) r.left else r.right
-        val d = gooDir.toFloat()
-        // Lead blob: grows (0–0.37), swells (0.37–0.74), absorbed (0.74–0.9).
-        val rb = when {
-            u < 0.37f -> 0.30f * h * easeInOut(u / 0.37f)
-            u < 0.74f -> h * (0.30f + 0.14f * easeInOut((u - 0.37f) / 0.37f))
-            u < 0.9f -> 0.44f * h * (1f - easeInOut((u - 0.74f) / 0.16f))
-            else -> 0f
-        }
-        // Trail bud (the old item's mass leaving on the far side): 0.7–1.
-        val rt = if (u in 0.7f..1f) 0.26f * h * kotlin.math.sin(Math.PI.toFloat() * (u - 0.7f) / 0.3f) else 0f
-        // Capsule squash while the mass is outside it.
-        val squash = 1f - 0.035f * kotlin.math.sin(Math.PI.toFloat() * u)
-        val cx = r.centerX(); val hw = r.width() / 2 * squash
-        gooPath.rewind()
-        gooPath.addRoundRect(cx - hw, r.top, cx + hw, r.bottom, h / 2, h / 2, Path.Direction.CW)
-        fun blob(edge: Float, dd: Float, rad: Float, reach: Float) {
-            if (rad < 1f) return
-            val bx = edge + dd * (rad * 0.35f + reach)
-            gooTmp.rewind(); gooTmp.addCircle(bx, r.centerY(), rad, Path.Direction.CW)
-            // Neck: concave sides between the capsule's end and the blob (island goo, sideways).
-            val half = min(h, rad * 2f) * 0.42f
-            val x1 = edge - dd * h * 0.25f; val x2 = bx
-            val waist = half * (0.55f + 0.45f * (1f - reach / (0.25f * h)).coerceIn(0f, 1f))
-            val cy = r.centerY(); val dx = x2 - x1
-            gooTmp.moveTo(x1, cy - half)
-            gooTmp.cubicTo(x1 + dx * 0.3f, cy - half * 0.9f, x1 + dx * 0.45f, cy - waist, x1 + dx * 0.5f, cy - waist)
-            gooTmp.cubicTo(x1 + dx * 0.55f, cy - waist, x1 + dx * 0.7f, cy - half * 0.9f, x2, cy - half)
-            gooTmp.lineTo(x2, cy + half)
-            gooTmp.cubicTo(x1 + dx * 0.7f, cy + half * 0.9f, x1 + dx * 0.55f, cy + waist, x1 + dx * 0.5f, cy + waist)
-            gooTmp.cubicTo(x1 + dx * 0.45f, cy + waist, x1 + dx * 0.3f, cy + half * 0.9f, x1, cy + half)
-            gooTmp.close()
-            gooPath.op(gooTmp, Path.Op.UNION)
-        }
-        val reach = when { u < 0.37f -> 0f; u < 0.74f -> 0.25f * h * easeInOut((u - 0.37f) / 0.37f); else -> 0.25f * h * (1f - ((u - 0.74f) / 0.16f).coerceIn(0f, 1f)) }
-        blob(lead, d, rb, reach)
-        blob(trail, -d, rt, 0f)
-        return gooPath
-    }
-
-    /** Camera / torch push away from the bud (a few px, springy). */
-    private fun gooNudge(u: Float): Float {
-        if (u <= 0f || u >= 1f) return 0f
-        val p = kotlin.math.sin(Math.PI.toFloat() * (u / 0.8f).coerceAtMost(1f))
-        val back = if (u > 0.8f) -0.25f * kotlin.math.sin(Math.PI.toFloat() * (u - 0.8f) / 0.2f) else 0f
-        return 4.5f * s * (p + back)
+    /** The goo (see [Goo]) for bar rect [r]: strong blur + the capsule tint through its mask. */
+    private fun drawGoo(c: Canvas, r: RectF, m: Float, dir: Int, alpha: Float): Boolean {
+        val sh = strongShader ?: return false
+        Goo.lobes(r, m, dir, gooLobes)
+        val bmp = Goo.mask(gooLobes, r.height()) ?: return true
+        val ms = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        gooMat.setTranslate(Goo.maskX, Goo.maskY); ms.setLocalMatrix(gooMat)
+        val x0 = Goo.maskX; val y0 = Goo.maskY; val x1 = x0 + bmp.width; val y1 = y0 + bmp.height
+        blurPaint.shader = android.graphics.ComposeShader(sh, ms, android.graphics.PorterDuff.Mode.DST_IN)
+        blurPaint.alpha = a(alpha)
+        c.drawRect(x0, y0, x1, y1, blurPaint)
+        blurPaint.shader = sh
+        tintPaint.shader = ms
+        tintPaint.colorFilter = android.graphics.PorterDuffColorFilter(Color.argb(117, 20, 34, 54), android.graphics.PorterDuff.Mode.SRC_IN)
+        tintPaint.alpha = a(alpha)
+        c.drawRect(x0, y0, x1, y1, tintPaint)
+        tintPaint.shader = null; tintPaint.colorFilter = null
+        return true
     }
 
     // ---------------------------------------------------------------- draw
@@ -505,7 +465,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                     canvas.restore()
                 }
             }
-            if (animating || gooStart != 0L) postInvalidateOnAnimation() else lastFrame = 0L
+            if (animating) postInvalidateOnAnimation() else lastFrame = 0L
         } catch (t: Throwable) {
             LockScreen.fail("draw", t)
         }
@@ -726,29 +686,20 @@ class LockLayer(ctx: Context) : View(ctx) {
         c.restore()
     }
 
-    private fun gooU(): Float {
-        if (gooStart == 0L) return 0f
-        val u = (SystemClock.uptimeMillis() - gooStart) / GOO_MS.toFloat()
-        if (u >= 1f) { gooStart = 0L; LockScreen.nudge.floatValue = 0f; return 0f }
-        return u
-    }
-
     private fun drawBottom(c: Canvas) {
         ensureShaders()
         val lock = 1f - dozeT
         val sc = s
         if (showButtons && lock > 0.003f) {
             val d = 126f * sc; val top = 2200f * sc
-            val gu = gooU()
-            val nudge = gooNudge(gu)
-            LockScreen.nudge.floatValue = nudge * gooDir
+            val nudge = LockScreen.nudge.floatValue
             for (left in floatArrayOf(42f * sc, width - 42f * sc - d)) {
                 btnRect.set(left, top, left + d, top + d)
                 // Press / hold: follow the stock button's own feedback (it scales; ours covers it).
                 val bk = LockScreen.btnScale[if (left < width / 2) 0 else 1].floatValue
                 if (bk != 1f) btnRect.inset(d * (1f - bk) / 2f, d * (1f - bk) / 2f)
                 // Only the button on the bud's side moves.
-                if ((gooDir > 0) == (left > width / 2)) btnRect.offset(nudge * gooDir, 0f)
+                if ((nudge > 0f) == (left > width / 2)) btnRect.offset(nudge, 0f)
                 val on = torchOn && left < width / 2
                 // 5 px larger than the stock button underneath, so a goo nudge never uncovers its edge.
                 btnRect.inset(-5f * sc, -5f * sc)
@@ -771,15 +722,20 @@ class LockLayer(ctx: Context) : View(ctx) {
         val lift = LockScreen.stackLift(stackT)
         if (lift > 0f) { r.offset(0f, -STACK_LIFT * sc * lift); val g = r.width() * 0.03f * lift; r.inset(-g, -g * r.height() / r.width()) }
         val barA = lock * (1f - lift) * showA
-        val gu = gooU()
-        val gooing = barA > 0.003f && gu > 0f && gu < 1f
-        if (gooing) {
-            val path = gooShape(r, gu)
-            strongShader?.let { sh -> blurPaint.shader = sh; blurPaint.alpha = a(barA); c.drawPath(path, blurPaint) }
-            tintPaint.color = Color.argb(117, 20, 34, 54); tintPaint.alpha = a(barA * 117f / 255f)
-            c.drawPath(path, tintPaint)
-            // The old item's charge fill fades in the first half, the new one's in the second.
-        } else if (barA > 0.003f) {
+        // Brackets under the capsule: the goo's lobes may swell over them (ColorOS).
+        if (brackets && barA > 0.003f) {
+            r.offset(-drag, 0f)
+            rimPaint.strokeWidth = 4f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.42f * barA)
+            // Thin "( )" centred in the 30 px gaps between the bar and the buttons.
+            val h = 84f * sc; val cy = r.centerY(); val w = 14f * sc
+            val lx = r.left - 17f * sc; val rx = r.right + 17f * sc
+            c.drawArc(RectF(lx - w, cy - h / 2, lx + w, cy + h / 2), 125f, 110f, false, rimPaint)
+            c.drawArc(RectF(rx - w, cy - h / 2, rx + w, cy + h / 2), -55f, 110f, false, rimPaint)
+            r.offset(drag, 0f)
+        }
+        val gm = LockScreen.gooM.floatValue
+        val gooing = barA > 0.003f && gm > 0.0005f && dozeT < 0.003f && drawGoo(c, r, gm, LockScreen.gooDir.intValue, barA)
+        if (!gooing && barA > 0.003f) {
             // No charge fill under the text (it cut / recoloured the line): the level is a ring in the content.
             drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), barA)
         }
@@ -798,15 +754,6 @@ class LockLayer(ctx: Context) : View(ctx) {
             }
         }
         r.offset(-drag, 0f)
-        if (brackets && barA > 0.003f) {
-            rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.42f * barA)
-            // Thin "( )" centred in the 30 px gaps between the bar and the buttons.
-            rimPaint.strokeWidth = 4f * sc
-            val h = 84f * sc; val cy = r.centerY(); val w = 14f * sc
-            val lx = r.left - 17f * sc; val rx = r.right + 17f * sc
-            c.drawArc(RectF(lx - w, cy - h / 2, lx + w, cy + h / 2), 125f, 110f, false, rimPaint)
-            c.drawArc(RectF(rx - w, cy - h / 2, rx + w, cy + h / 2), -55f, 110f, false, rimPaint)
-        }
     }
 
     companion object {

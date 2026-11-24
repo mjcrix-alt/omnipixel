@@ -91,6 +91,20 @@ object LockHooks {
             }).size
             check(n > 0) { "toPrivacyItemLocked not found" }
         }
+        hook("lockTransition", report) {
+            // Keyguard transition steps (LOCKSCREEN <-> AOD, -> GONE / UNDEFINED …): our layers follow their value.
+            val cls = XposedHelpers.findClass("com.android.systemui.keyguard.data.repository.KeyguardTransitionRepositoryImpl", cl)
+            val n = XposedBridge.hookAllMethods(cls, "emitTransition", after { p ->
+                val st = p.args[0] ?: return@after
+                LockScreen.onTransition(
+                    XposedHelpers.getObjectField(st, "from")?.toString() ?: "",
+                    XposedHelpers.getObjectField(st, "to")?.toString() ?: "",
+                    XposedHelpers.getFloatField(st, "value"),
+                    XposedHelpers.getObjectField(st, "transitionState")?.toString() ?: "",
+                )
+            }).size
+            check(n > 0) { "emitTransition not found" }
+        }
         hook("lockNotifBg", report) {
             val cls = XposedHelpers.findClass(NOTIF_BG, cl)
             XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->
