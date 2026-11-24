@@ -249,7 +249,8 @@ object LockScreen {
         }
         overlay = null
         stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
-        notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f } }
+        notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f; it.setRenderEffect(null) } }
+        notifBlur = 0f
         restoreStock()
     }
 
@@ -272,8 +273,14 @@ object LockScreen {
             when {
                 ".clocks." in name || ".clocks." in innerName -> if (c.lockClock) {
                     hide(v)
-                    // The small clock (beside the stack): our compact clock is ~140 px shorter.
-                    if (holder.height in 1..700 && holder !in shrunk) { shrunk[holder] = (140f * holder.resources.displayMetrics.widthPixels / 1080f).toInt(); holder.requestLayout() }
+                    // The small clock (above the stack): our compact clock is much shorter, so the stack
+                    // (and the AOD notification icons, which follow the same holder) start right under it.
+                    if (holder.height in 1..900 && holder !in shrunk) {
+                        val sc = holder.resources.displayMetrics.widthPixels / 1080f
+                        shrunk[holder] = (SMALL_CLOCK_SHRINK * sc).toInt().coerceAtMost(holder.height)
+                        clockHolderInfo = "h=${holder.height} top=${IntArray(2).also { holder.getLocationOnScreen(it) }[1]} shrink=${shrunk[holder]}"
+                        holder.requestLayout()
+                    }
                 }
                 name.endsWith("BcSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
                 name.endsWith("DateSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
@@ -292,7 +299,11 @@ object LockScreen {
         return null
     }
 
-    private fun hide(v: View) { hidden[v] = Unit; if (v.alpha != 0f) v.alpha = 0f }
+    private fun hide(v: View) {
+        hidden[v] = Unit
+        if (authenticated && v.javaClass.name.endsWith("DeviceEntryIconView")) return
+        if (v.alpha != 0f) v.alpha = 0f
+    }
 
     private fun restoreStock() {
         hidden.keys.toList().forEach { runCatching { it.alpha = 1f } }
@@ -303,13 +314,16 @@ object LockScreen {
         shrunk.keys.toList().forEach { runCatching { it.requestLayout() } }
         shrunk.clear()
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
-        indicationRef?.get()?.let { it.translationY = 0f; it.alpha = 1f }
+        indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
+        indAlphaTo = -1f
         NotifStyle.restoreAll()
     }
 
     // ---------------------------------------------------------------- per frame
 
     private val sheetRect = RectF()
+    private val rowSpans = ArrayList<Float>()
+    private val gapRects = ArrayList<FloatArray>()
     private val shelfRect = RectF()
     private var compactFrames = 0
     private var lastCompact = false
@@ -317,6 +331,15 @@ object LockScreen {
     @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
     private var dozedAt = 0L
+
+    /** 0..1 over the first ~300 ms after a wake (the stock wallpaper fade-in), 1 otherwise. */
+    fun wakeK(): Float {
+        if (dozing || wokeAt == 0L) return 1f
+        val u = ((SystemClock.uptimeMillis() - wokeAt - WAKE_MATERIAL_DELAY) / WAKE_MATERIAL_MS.toFloat()).coerceIn(0f, 1f)
+        return u * u * (3f - 2f * u)
+    }
+    private const val WAKE_MATERIAL_DELAY = 170L
+    private const val WAKE_MATERIAL_MS = 260L
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         guard("preDraw") { frame() }
@@ -328,7 +351,7 @@ object LockScreen {
         val l = o.layer
         if (!active) return
         // Keep the stock views hidden (their binders sometimes reset alpha).
-        hidden.keys.forEach { if (it.alpha != 0f) it.alpha = 0f }
+        hidden.keys.forEach { if (it.alpha != 0f && !(authenticated && it.javaClass.name.endsWith("DeviceEntryIconView"))) it.alpha = 0f }
         val showing = keyguard || dozing
         if (!showing) return
         scan()
@@ -337,6 +360,7 @@ object LockScreen {
         val nssl = nsslRef?.get()
         var top = Float.MAX_VALUE; var bottom = -1f; var left = 0f; var right = 0f; var rows = 0
         var shelf = false
+        rowSpans.clear()
         if (nssl != null && nssl.isShown && nssl.alpha > 0.01f) {
             for (i in 0 until nssl.childCount) {
                 val v = nssl.getChildAt(i)
@@ -354,6 +378,7 @@ object LockScreen {
                 } else if (cls.endsWith("ExpandableNotificationRow")) {
                     rows++
                     top = minOf(top, t); bottom = maxOf(bottom, b)
+                    if (rowSpans.size < 64) { rowSpans += t; rowSpans += b; rowSpans += v.alpha }
                     left = nssl.left + v.left + v.translationX; right = left + v.width
                 }
             }
@@ -364,12 +389,30 @@ object LockScreen {
         val has = rows > 0
         // Debounce: two frames before the clock changes form.
         if (stackLive && has != lastCompact) { compactFrames++; if (compactFrames >= 2) { lastCompact = has; compactFrames = 0 } } else compactFrames = 0
-        val sheetOn = config.lockNotifSheet && !dozing && keyguard && !shadeOpen && !bouncer
-        // Row restyling stays on through AOD (rows are hidden there), so waking costs nothing.
-        val styleOn = config.lockNotifSheet && keyguard && !shadeOpen && !bouncer
+        val sheetOn = config.lockNotifSheet && !dozing && keyguard && !shadeOpen
+        // Row restyling stays on through AOD (rows are hidden there), so waking costs nothing, and
+        // through the swipe to the bouncer (the rows fade out there: switching them to stock
+        // lavender mid-swipe was a visible flash).
+        val styleOn = config.lockNotifSheet && keyguard && !shadeOpen
         l.showSheet = false // per-card material instead (CardMaterial)
         if (rows > 0 && sheetOn) { sheetRect.set(left, top, right, bottom); l.setSheet(sheetRect, if (shelf) shelfRect else null) }
         else l.setSheet(null, null)
+        // The few-px gaps between attached cards: blurred like the cards (no tint), so they read as
+        // soft hairlines instead of sharp slivers of wallpaper. Only the gaps, nothing else.
+        gapRects.clear()
+        if (rows > 1 && sheetOn && o.translationZ <= 0f) {
+            val n = rowSpans.size / 3
+            val order = (0 until n).sortedBy { rowSpans[it * 3] }
+            val na = nssl?.alpha ?: 0f
+            for (k in 0 until order.size - 1) {
+                val a = order[k]; val b = order[k + 1]
+                val g0 = rowSpans[a * 3 + 1]; val g1 = rowSpans[b * 3]
+                if (g1 - g0 in 0.5f..(24f * l.width / 1080f)) {
+                    gapRects += floatArrayOf(left, g0 - 1f, right, g1 + 1f, minOf(rowSpans[a * 3 + 2], rowSpans[b * 3 + 2]) * na)
+                }
+            }
+        }
+        l.setGaps(gapRects)
         // AOD: compact while the AOD notification icons show (they sit under the compact clock).
         val aodIcons = aodIconsRef?.get()?.let { it.isShown && it.alpha > 0.01f && (it as? ViewGroup)?.let { g -> (0 until g.childCount).any { i -> g.getChildAt(i).visibility == View.VISIBLE } } == true } == true
         // Falling asleep the AOD icons appear only after the stock fold (~1 s): hold the form meanwhile,
@@ -378,6 +421,12 @@ object LockScreen {
         forceCompact?.let { lastCompact = it }
         l.setCompact(lastCompact, animate = true)
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
+        // During the wake-in of the card material, keep the rows redrawing (bounded: ~400 ms).
+        if (!dozing && wokeAt != 0L && SystemClock.uptimeMillis() - wokeAt < WAKE_MATERIAL_DELAY + WAKE_MATERIAL_MS + 40) {
+            // The card backgrounds are the rows' direct children (NotificationBackgroundView).
+            nssl?.let { n -> for (i in 0 until n.childCount) (n.getChildAt(i) as? ViewGroup)?.let { row -> for (j in 0 until row.childCount) row.getChildAt(j).let { if (it.javaClass.name.endsWith("BackgroundView")) it.invalidate() } } }
+            l.invalidate()
+        }
         // Bar position / visibility and the stock lines under it.
         val barOn = barVisible.value
         val amb = ambientRef?.get()
@@ -391,10 +440,55 @@ object LockScreen {
         }
         indicationRef?.get()?.let { ind ->
             // Above the bar with a clear margin; on AOD the bar already shows the charge.
-            val want = if (barOn) -190f * l.width / 1080f else 0f
+            val want = if (barOn) -170f * l.width / 1080f else 0f
             if (ind.translationY != want) ind.translationY = want
-            val a = if (barOn && dozing) 0f else 1f
-            if (ind.alpha != a) ind.alpha = a
+            // Google's "60% • Fully charged by 6:45pm" duplicates the bar's charging item: hidden
+            // while the bar has charging. Every other message (face unlock hints, "Swipe up to
+            // open", trust, owner info) stays visible.
+            val chargingLine = chargeState.value != null && indicationIsCharging(ind)
+            val a = if (barOn && (dozing || chargingLine)) 0f else 1f
+            val now = SystemClock.uptimeMillis()
+            if (indAlphaTo != a) {
+                indAlphaTo = a; indAnimUntil = now + 220L
+                ind.animate().cancel(); ind.animate().alpha(a).setDuration(if (a == 0f) 120L else 200L).start()
+            } else if (now > indAnimUntil && ind.alpha != a) ind.alpha = a
+        }
+        deviceEntry()
+    }
+
+    /** Indication text looks like the charging line ("60% • Fully charged by …", "Charging rapidly", "Charged"). */
+    private fun indicationIsCharging(v: View): Boolean {
+        val t = indicationText(v) ?: return false
+        lastIndication = t
+        return Regex("^\\d{1,3}\\s?%").containsMatchIn(t) || t.contains("harg", ignoreCase = true)
+    }
+    @Volatile private var lastIndication: String? = null
+    private var indAlphaTo = -1f
+    private var indAnimUntil = 0L
+    private fun indicationText(v: View): String? {
+        if (v is android.widget.TextView) return v.text?.toString()?.takeIf { it.isNotBlank() && v.isShown }
+        if (v is ViewGroup) for (i in 0 until v.childCount) indicationText(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    /**
+     * Face unlock: once the face is recognised (the device is no longer "locked" though the
+     * keyguard shows), the stock entry icon turns into the open padlock; we hide that icon (fingerprint
+     * look), so give it back while the keyguard can be dismissed without a credential.
+     */
+    private var lastAuthCheck = 0L
+    @Volatile var authenticated = false; private set
+    private fun deviceEntry() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastAuthCheck < 250) return
+        lastAuthCheck = now
+        val km = ctx?.getSystemService(android.app.KeyguardManager::class.java) ?: return
+        val auth = keyguard && !dozing && runCatching { !km.isDeviceLocked }.getOrDefault(false)
+        if (auth == authenticated) return
+        authenticated = auth
+        Hooks.log("lock: authenticated=$auth")
+        hidden.keys.filter { it.javaClass.name.endsWith("DeviceEntryIconView") }.forEach { v ->
+            v.animate().cancel(); v.animate().alpha(if (auth) 1f else 0f).setDuration(200L).start()
         }
     }
 
@@ -437,6 +531,38 @@ object LockScreen {
         swipedAt = SystemClock.uptimeMillis(); gooStartAt = swipedAt
         if (config.lockGoo) overlay?.layer?.startGoo(dir, gooStartAt)
         update()
+    }
+
+    /** Sideways drag on the bar: the capsule and its content follow the finger with a rubber band (px). */
+    val barOffset = androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var barOffsetAnim: android.animation.ValueAnimator? = null
+
+    /** Finger moved [x] px sideways on the bar: resistance grows with the distance (max ~36 px). */
+    fun barDrag(x: Float): Unit = guard("barDrag") {
+        barOffsetAnim?.cancel()
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        val max = 36f * sc
+        val r = max * (1f - kotlin.math.exp(-kotlin.math.abs(x) / (max * 2.2f)))
+        setBarOffset(if (x < 0) -r else r)
+    }
+
+    /** Finger lifted: spring back (a small overshoot, ~380 ms), as ColorOS's capsule does. */
+    fun barRelease(): Unit = guard("barRelease") {
+        barOffsetAnim?.cancel()
+        val from = barOffset.floatValue
+        if (from == 0f) return@guard
+        barOffsetAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 380L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("barOffset") { setBarOffset(from * (1f - SpringCurve.open(a.animatedValue as Float))) } }
+            start()
+        }
+    }
+
+    private fun setBarOffset(v: Float) {
+        barOffset.floatValue = v
+        overlay?.layer?.invalidate()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
     private var swipedAt = 0L
@@ -503,7 +629,14 @@ object LockScreen {
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
+    /**
+     * How far the capsule has given way to the stack (0 = capsule, 1 = gone): it blurs / lifts out
+     * in the first 30 % of the opening; closing, it re-forms over the last half while the cards land.
+     */
+    fun stackLift(t: Float): Float = (t / (if (stackCleanClose.value) 0.5f else 0.3f)).coerceIn(0f, 1f)
+
     /** Notifications fold away under the stack / player (and come back). */
+    private var notifBlur = 0f
     fun applyFold() {
         val t = maxOf(stackT.floatValue, LockPlayer.t.floatValue)
         // While the stack / player shows, our overlay sits above the (faded) notifications for
@@ -514,8 +647,15 @@ object LockScreen {
             if (o.translationZ != z) { o.outlineProvider = null; o.translationZ = z }
         }
         val v = notifContainerRef?.get() ?: return
-        val a = 1f - (t * 2.2f).coerceIn(0f, 1f)
+        // The notifications blur and fade away under the stack (first ~45 % of its clock), and back.
+        val f = (t * 2.2f).coerceIn(0f, 1f)
+        val a = 1f - f
         if (v.transitionAlpha != a) v.transitionAlpha = a
+        val blur = (f * 40f * v.resources.displayMetrics.widthPixels / 1080f).let { if (it < 0.5f || f >= 1f) 0f else it }
+        if (blur != notifBlur) {
+            notifBlur = blur
+            v.setRenderEffect(if (blur > 0f) android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.DECAL) else null)
+        }
     }
 
     fun open(item: BarItem): Unit = guard("open") {
@@ -553,7 +693,7 @@ object LockScreen {
         animateBarShow(barOn, animate = o.isAttachedToWindow && o.isShown)
         barDozing.value = dozing
         val sc = l.width.takeIf { it > 0 }?.let { it / 1080f } ?: 1f
-        val r = if (barOn) RectF(198f * sc, 2200f * sc, (1080f - 198f) * sc, 2326f * sc) else null
+        val r = if (barOn) barRectFor(sc) else null
         l.barRect = r
         barRectState.value = r
         l.barOnAod = barOn
@@ -704,6 +844,7 @@ object LockScreen {
         append(" wall=").append(WallBlur.info)
         append(" weather=").append(weather?.let { "${it.first}|${it.second}|${it.third != null}" })
         append(" burnIn=").append(burnInfo)
+        append(" clockHolder=").append(clockHolderInfo).append(" auth=").append(authenticated).append(" ind=").append(lastIndication)
         append(" charging=").append(Charging.debug())
         append(" notifStyle=").append(NotifStyle.debug())
         append(" stack=").append(stackOpen.value).append("/").append(stackT.floatValue)
@@ -715,6 +856,23 @@ object LockScreen {
         append(" failures=").append(failures)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }
+
+    /**
+     * The bar capsule (ColorOS proportions, measured in nowbar-1.mp4 at 1080 wide: ~490 x 140,
+     * fully rounded, vertically centred on the shortcut buttons, centred between them).
+     */
+    fun barRectFor(sc: Float) = RectF((540f - BAR_W / 2) * sc, (BTN_CY - BAR_H / 2) * sc, (540f + BAR_W / 2) * sc, (BTN_CY + BAR_H / 2) * sc)
+    const val BAR_W = 490f
+    const val BAR_H = 140f
+    /** Centre y of the stock torch / camera buttons (2200..2326 at 1080 wide). */
+    const val BTN_CY = 2263f
+    /** Bar content metrics in bar units (bar height = 48): the leading thumbnail and its inset. */
+    const val THUMB_U = 29f
+    const val PAD_U = 9.5f
+
+    /** px (at 1080) the stock small clock's holder is measured shorter by (Flexiglass places the stack on its own: no visible effect on A17). */
+    const val SMALL_CLOCK_SHRINK = 140f
+    @Volatile var clockHolderInfo = "none"
 
     private const val MAX_FAILURES = 8
     const val STACK_IN_MS = 300L

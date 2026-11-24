@@ -61,6 +61,10 @@ internal object CardMaterial {
         m.setScale(sw / bmp.width, scr / bmp.height); m.postTranslate(-loc[0].toFloat(), -loc[1].toFloat())
         shader!!.setLocalMatrix(m)
         blur.shader = shader
+        // Waking: the stock wallpaper fades in from black over ~300 ms; the cards' blurred wallpaper
+        // follows it, else translucent blocks showed before the wallpaper and the rows' content.
+        val k = LockScreen.wakeK()
+        blur.alpha = (255 * k).toInt(); tint.alpha = (104 * k).toInt()
         c.drawPath(path, blur)
         c.drawPath(path, tint)
         return true

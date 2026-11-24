@@ -6,7 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -175,6 +176,7 @@ private fun Bar() {
         // (Reads the tick: recomposes each frame, but only during the 270 ms hand-off.)
         val gooOld = st.prev != null && (if (st.prev != null) tick.longValue - st.gooStart < LockLayer.GOO_MS / 2 else false)
         var dir by remember { mutableStateOf(1) }
+        val itemNow = androidx.compose.runtime.rememberUpdatedState(item)
         val stackT = LockScreen.stackT
         val shownItem = if (gooOld) st.prev ?: item else item
         // Captured here (not read from the plain field inside the layer block, which might not re-run).
@@ -186,21 +188,21 @@ private fun Bar() {
         val burnY = LockScreen.burnState.value.second * dozeK
         Box(
             Modifier
-                .offset { IntOffset((r.left + burnX).roundToInt(), (r.top + burnY).roundToInt()) }
+                .offset { IntOffset((r.left + burnX + LockScreen.barOffset.floatValue).roundToInt(), (r.top + burnY).roundToInt()) }
                 .size(wDp, hDp)
-                .pointerInput(items.size) {
-                    var acc = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { acc = 0f },
-                        onDragEnd = {
-                            if (abs(acc) > 40f * u) { dir = if (acc < 0) 1 else -1; LockScreen.swipe(dir) }
+                // One detector for tap / touch & hold / sideways drag: a drag can never end as a tap
+                // (two separate detectors let a sideways swipe open the stack).
+                .pointerInput(Unit) {
+                    barGestures(
+                        onTap = { LockScreen.onBarTap(itemNow.value) },
+                        onLongPress = { val it = itemNow.value; if (!LockPlayer.tryOpen(it)) LockScreen.onBarTap(it) },
+                        onDrag = { x -> LockScreen.barDrag(x) },
+                        onDragEnd = { x, vx ->
+                            val n = LockScreen.items.value.size
+                            val go = n > 1 && (abs(x) > 34f * u || (abs(vx) > 900f && abs(x) > 12f * u))
+                            if (go) { dir = if (x < 0) 1 else -1; LockScreen.swipe(dir) }
+                            LockScreen.barRelease()
                         },
-                    ) { _, dx -> acc += dx }
-                }
-                .pointerInput(item.id) {
-                    detectTapGestures(
-                        onTap = { LockScreen.onBarTap(item) },
-                        onLongPress = { if (!LockPlayer.tryOpen(item)) LockScreen.onBarTap(item) },
                     )
                 }
                 .graphicsLayer {
@@ -208,7 +210,7 @@ private fun Bar() {
                     val g = ((now - st.gooStart) / LockLayer.GOO_MS.toFloat()).coerceIn(0f, 1f)
                     val f = FADE.getInterpolation(((now - st.fadeStart) / FADE_MS.toFloat()).coerceIn(0f, 1f))
                     val show = LockScreen.barShow.floatValue
-                    val stackA = (1f - (stackT.floatValue / 0.3f).coerceIn(0f, 1f)) * LockScreen.barShowAlpha(show)
+                    val stackA = (1f - LockScreen.stackLift(stackT.floatValue)) * LockScreen.barShowAlpha(show)
                     val k = LockScreen.barShowScale(show)
                     if (st.prev != null && g < 1f) {
                         // Goo: out 0–0.5 (dim + blur), in 0.5–1 (sharpen, 1.03 -> 1).
@@ -219,12 +221,16 @@ private fun Bar() {
                         val sc = (if (g < 0.5f) 1f else 1.03f - 0.03f * q) * k
                         scaleX = sc; scaleY = sc
                     } else {
-                        renderEffect = null
+                        val sb = LockScreen.stackLift(stackT.floatValue) * 14f * u / 3f
+                        renderEffect = if (sb > 0.5f) androidx.compose.ui.graphics.BlurEffect(sb, sb, androidx.compose.ui.graphics.TileMode.Decal) else null
                         // A two-layer cross-fade sets its alphas inside; this layer only scales.
                         // A two-layer cross-fade animates its layers inside; this one only follows stack / show.
                         alpha = (if (xActive) 1f else f.coerceIn(0f, 1f)) * stackA
                         translationX = if (!xActive && st.slide) (1f - f) * 18f * u * dir else 0f
-                        val sc = (if (xActive) 1f else 0.96f + 0.04f * f) * k
+                        // Stack: the content lifts with the blurring capsule (LockLayer moves the capsule the same way).
+                        val lift = LockScreen.stackLift(stackT.floatValue)
+                        translationY = -LockLayer.STACK_LIFT * u / 2.917f * lift
+                        val sc = (if (xActive) 1f else 0.96f + 0.04f * f) * k * (1f + 0.06f * lift)
                         scaleX = sc; scaleY = sc
                     }
                 },
@@ -253,6 +259,62 @@ private fun Bar() {
     }
 }
 
+/**
+ * The bar's gestures. Down -> wait: up before the long-press timeout = tap (unless a child button
+ * consumed it); a horizontal move past the slop = drag (reported live, then released with its
+ * velocity); held still = long press. A vertical move is left alone (LockOverlay hands it to the
+ * lock screen: swipe up to unlock).
+ */
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.barGestures(
+    onTap: () -> Unit, onLongPress: () -> Unit, onDrag: (Float) -> Unit, onDragEnd: (Float, Float) -> Unit,
+) = awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    val slop = viewConfiguration.touchSlop
+    var tx = 0f; var ty = 0f
+    val vt = androidx.compose.ui.input.pointer.util.VelocityTracker()
+    vt.addPosition(down.uptimeMillis, down.position)
+    val res = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+        while (true) {
+            val ev = awaitPointerEvent()
+            val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull 0
+            if (!ch.pressed) return@withTimeoutOrNull if (ch.isConsumed) 0 else 1
+            val d = ch.position - ch.previousPosition
+            tx += d.x; ty += d.y
+            vt.addPosition(ch.uptimeMillis, ch.position)
+            if (abs(tx) > slop && abs(tx) > abs(ty)) { ch.consume(); return@withTimeoutOrNull 2 }
+            if (abs(ty) > slop) return@withTimeoutOrNull 0
+        }
+        @Suppress("UNREACHABLE_CODE") 0
+    }
+    when (res) {
+        null -> {
+            onLongPress()
+            while (true) {
+                val ev = awaitPointerEvent()
+                ev.changes.forEach { it.consume() }
+                if (ev.changes.none { it.pressed }) break
+            }
+        }
+        1 -> onTap()
+        2 -> {
+            // Start from the slop crossing (no jump): the drag counts from here.
+            var x = tx - kotlin.math.sign(tx) * slop
+            onDrag(x)
+            while (true) {
+                val ev = awaitPointerEvent()
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!ch.pressed) { vt.addPosition(ch.uptimeMillis, ch.position); break }
+                x += ch.position.x - ch.previousPosition.x
+                vt.addPosition(ch.uptimeMillis, ch.position)
+                ch.consume()
+                onDrag(x)
+            }
+            onDragEnd(x, runCatching { vt.calculateVelocity().x }.getOrDefault(0f))
+        }
+        else -> Unit
+    }
+}
+
 /** Per-bar animation bookkeeping (plain fields: read in composition / layer blocks, driven by a frame tick). */
 private class BarAnim { var rect: android.graphics.RectF? = null; var shown: String? = null; var slide = true; var xprev: BarItem? = null; var xprevAod = false; var lastAod = false; var prev: BarItem? = null; var last: BarItem? = null; var gooStart = 0L; var fadeStart = 0L }
 private const val FADE_MS = 340L
@@ -266,8 +328,8 @@ private val SUB = Color(0xC7FFFFFF)
 private fun TwoLines(title: String, sub: String?, px: (Float) -> Dp, sp: (Float) -> TextUnit, modifier: Modifier, subColor: Color = SUB,
                      titleColor: Color = TEXT) {
     Column(modifier) {
-        BasicText(title, style = Expressive.text(sp(13.5f), FontWeight.Medium, titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(title, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.2f), FontWeight.Normal, subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -285,47 +347,51 @@ private fun CircleIcon(icon: ImageVector, bg: Color, fg: Color, size: Dp, iconSi
 @Composable
 private fun ActContent(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
     val haptic = LocalHaptics.current
-    Row(Modifier.fillMaxSize().padding(start = px(7f), end = px(7f)), verticalAlignment = Alignment.CenterVertically) {
+    // ColorOS capsule layout (nowbar-1.mp4): thumbnail inset equally on all sides, two lines,
+    // a 33-unit round button on the right inset 7.5 units.
+    val th = LockScreen.THUMB_U
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(7.5f)), verticalAlignment = Alignment.CenterVertically) {
         when (val g = a.leading) {
             is Glyph.Picture -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, contentScale = ContentScale.Crop,
-                modifier = Modifier.size(px(34f)).clip(if (g.circle) CircleShape else RoundedCornerShape(px(9f))))
-            is Glyph.Glow -> Box(Modifier.size(px(34f)).clip(CircleShape).background(Color(0xFFFFC56B)), contentAlignment = Alignment.Center) {
-                Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(Color(0xFF3A2400)), modifier = Modifier.size(px(18f)))
+                modifier = Modifier.size(px(th)).clip(if (g.circle) CircleShape else RoundedCornerShape(px(6.5f))))
+            is Glyph.Glow -> Box(Modifier.size(px(th)).clip(CircleShape).background(Color(0xFFFFC56B)), contentAlignment = Alignment.Center) {
+                Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(Color(0xFF3A2400)), modifier = Modifier.size(px(16f)))
             }
-            else -> Box(Modifier.size(px(34f)), contentAlignment = Alignment.Center) { GlyphView(g, px(26f)) }
+            else -> Box(Modifier.size(px(th)), contentAlignment = Alignment.Center) { GlyphView(g, px(22f)) }
         }
-        Spacer(Modifier.width(px(9f)))
+        Spacer(Modifier.width(px(8f)))
         val m = a.media
         val title = when (a.kind) { ActivityKind.FLASHLIGHT -> "On"; else -> a.title }
         val sub = when (a.kind) { ActivityKind.FLASHLIGHT -> "Flashlight"; else -> a.subtitle }
         TwoLines(title, sub, px, sp, Modifier.weight(1f))
-        Spacer(Modifier.width(px(6f)))
+        Spacer(Modifier.width(px(5f)))
+        val btn = 33f
         when {
             a.incoming && a.actions.size >= 2 -> Row {
                 a.actions.take(2).forEachIndexed { i, act ->
-                    if (i > 0) Spacer(Modifier.width(px(8f)))
+                    if (i > 0) Spacer(Modifier.width(px(6f)))
                     val bg = when (act.tone) { com.omnipixel.hypercapsule.Tone.Positive -> Color(0xFF3DDC84); com.omnipixel.hypercapsule.Tone.Negative -> Color(0xFFE5484D); else -> Color(0xEBFFFFFF) }
-                    CircleIcon(act.icon ?: Icons.Rounded.PowerSettingsNew, bg, Color.White, px(34f), px(17f)) {
+                    CircleIcon(act.icon ?: Icons.Rounded.PowerSettingsNew, bg, Color.White, px(29f), px(15f)) {
                         haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { act.run() }
                     }
                 }
             }
-            m != null -> CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, Color(0xEBFFFFFF), Color(0xFF17283C), px(34f), px(16f)) {
+            m != null -> CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, Color(0x33FFFFFF), Color.White, px(btn), px(17f)) {
                 haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { m.playPause() }
             }
-            a.kind == ActivityKind.FLASHLIGHT -> CircleIcon(Icons.Rounded.PowerSettingsNew, Color(0xEBFFFFFF), Color(0xFF17283C), px(34f), px(16f)) {
+            a.kind == ActivityKind.FLASHLIGHT -> CircleIcon(Icons.Rounded.PowerSettingsNew, Color(0xF2FFFFFF), Color(0xFF17283C), px(btn), px(17f)) {
                 haptic(com.omnipixel.hypercapsule.Haptic.Button); a.actions.firstOrNull()?.let { runCatching { it.run() } }
             }
             else -> when (val t = a.trailing) {
                 is Trailing.Chrono -> BasicText(chronoText(t.base, t.countDown),
-                    style = Expressive.text(sp(19f), FontWeight.Bold, t.tone.color(), tabular = true), maxLines = 1,
-                    modifier = Modifier.padding(end = px(9f)))
-                is Trailing.Text -> BasicText(t.text, style = Expressive.text(sp(15f), FontWeight.SemiBold, t.tone.color()), maxLines = 1,
-                    modifier = Modifier.padding(end = px(9f)))
+                    style = Expressive.text(sp(17f), FontWeight.Bold, t.tone.color(), tabular = true), maxLines = 1,
+                    modifier = Modifier.padding(end = px(7f)))
+                is Trailing.Text -> BasicText(t.text, style = Expressive.text(sp(14f), FontWeight.SemiBold, t.tone.color()), maxLines = 1,
+                    modifier = Modifier.padding(end = px(7f)))
                 is Trailing.Progress -> if (t.fraction >= 0f) BasicText("${(t.fraction * 100).roundToInt()}%",
-                    style = Expressive.text(sp(17f), FontWeight.Bold, TEXT, tabular = true), modifier = Modifier.padding(end = px(9f)))
+                    style = Expressive.text(sp(16f), FontWeight.Bold, TEXT, tabular = true), modifier = Modifier.padding(end = px(7f)))
                 // Hotspot: devices icon + count.
-                is Trailing.Icon -> Box(Modifier.padding(end = px(7f))) { com.omnipixel.hypercapsule.TrailingView(t, px(26f)) }
+                is Trailing.Icon -> Box(Modifier.padding(end = px(5f))) { com.omnipixel.hypercapsule.TrailingView(t, px(24f)) }
                 else -> Unit
             }
         }
@@ -335,12 +401,12 @@ private fun ActContent(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUn
 @Composable
 private fun EventContent(ev: BarItem.Ev, px: (Float) -> Dp, sp: (Float) -> TextUnit, aod: Boolean) {
     val e = ev.e
-    Row(Modifier.fillMaxSize().padding(start = px(9f), end = px(14f)), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(px(30f)), contentAlignment = Alignment.Center) { GlyphView(e.leading, px(24f)) }
-        Spacer(Modifier.width(px(10f)))
-        BasicText(e.type.label, style = Expressive.text(sp(13.5f), FontWeight.Medium, if (aod) Color(0xC7EBF2FA) else TEXT),
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(px(LockScreen.THUMB_U)), contentAlignment = Alignment.Center) { GlyphView(e.leading, px(22f)) }
+        Spacer(Modifier.width(px(8f)))
+        BasicText(e.type.label, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, if (aod) Color(0xC7EBF2FA) else TEXT),
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (!aod) com.omnipixel.hypercapsule.TrailingView(e.trailing, px(30f))
+        if (!aod) com.omnipixel.hypercapsule.TrailingView(e.trailing, px(26f))
     }
 }
 
@@ -354,17 +420,44 @@ private fun chargeLines(ch: BarItem.Charge): Pair<String, String> {
     return state to (w + eta)
 }
 
+/** The capsule's short form (it is only 490 px wide): "Fast charging" / "Full in 1 h 3 min". */
+private fun chargeBarLines(ch: BarItem.Charge): Pair<String, String> {
+    val state = when { ch.full -> "Charged"; ch.fast -> "Fast charging"; else -> "Charging" }
+    val sub = when {
+        ch.full -> "Battery full"
+        ch.etaMs > 0 -> (ch.etaMs / 60_000).toInt().let { min -> "Full in " + if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min" }
+        else -> ch.watts?.let { if (it >= 10f) "${it.roundToInt()} W" else "%.1f W".format(it) } ?: "Plugged in"
+    }
+    return state to sub
+}
+
 private val GREEN = Color(0xFF4FD17A)
 private val BLUE = Color(0xFF4CC3FF)
 
+/** The level as a ring around its number (ColorOS keeps the charge inside the capsule's icon, not a fill under the text). */
+@Composable
+private fun ChargeRing(level: Int, accent: Color, size: Dp, stroke: Dp, textSize: TextUnit, track: Color, textColor: Color) {
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val sw = stroke.toPx()
+            val inset = sw / 2f
+            val arcSize = androidx.compose.ui.geometry.Size(this.size.width - sw, this.size.height - sw)
+            val tl = androidx.compose.ui.geometry.Offset(inset, inset)
+            drawArc(track, 0f, 360f, false, tl, arcSize, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+            drawArc(accent, -90f, 360f * level.coerceIn(0, 100) / 100f, false, tl, arcSize,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        }
+        BasicText("$level", style = Expressive.text(textSize, FontWeight.Bold, textColor, tabular = true), maxLines = 1)
+    }
+}
+
 @Composable
 private fun ChargeContent(ch: BarItem.Charge, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
-    val (state, line) = chargeLines(ch)
-    Row(Modifier.fillMaxSize().padding(start = px(9f), end = px(16f)), verticalAlignment = Alignment.CenterVertically) {
-        CircleIcon(Icons.Rounded.Bolt, if (ch.fast) BLUE else GREEN, if (ch.fast) Color(0xFF06243D) else Color(0xFF0B2A16), px(30f), px(18f))
-        Spacer(Modifier.width(px(10f)))
+    val (state, line) = chargeBarLines(ch)
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
+        ChargeRing(ch.level, if (ch.fast) BLUE else GREEN, px(LockScreen.THUMB_U), px(2.6f), sp(10.5f), Color(0x33FFFFFF), TEXT)
+        Spacer(Modifier.width(px(8f)))
         TwoLines(state, line, px, sp, Modifier.weight(1f), titleColor = if (ch.fast) Color(0xFFBFE6FF) else TEXT)
-        BasicText("${ch.level}%", style = Expressive.text(sp(19f), FontWeight.Bold, TEXT, tabular = true), maxLines = 1)
     }
 }
 
@@ -384,14 +477,11 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
             }
         }
         is BarItem.Charge -> {
-            val (state, line) = chargeLines(item)
-            Row(Modifier.fillMaxSize().padding(start = px(9f), end = px(16f)), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(px(30f)).border(px(1.3f), Color(0x73EBF2FA), CircleShape), contentAlignment = Alignment.Center) {
-                    Image(rememberVectorPainter(Icons.Rounded.Bolt), null, colorFilter = ColorFilter.tint(Color(0xBFEBF2FA)), modifier = Modifier.size(px(17f)))
-                }
-                Spacer(Modifier.width(px(10f)))
+            val (state, line) = chargeBarLines(item)
+            Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
+                ChargeRing(item.level, Color(0x99EBF2FA), px(LockScreen.THUMB_U), px(2f), sp(10.5f), Color(0x26EBF2FA), dimT)
+                Spacer(Modifier.width(px(8f)))
                 TwoLines(state, line, px, sp, Modifier.weight(1f), subColor = dimS, titleColor = dimT)
-                BasicText("${item.level}%", style = Expressive.text(sp(19f), FontWeight.Bold, dimT, tabular = true), maxLines = 1)
             }
         }
         is BarItem.Act -> {
@@ -418,9 +508,12 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
 
 
 /**
- * Tap on the bar: the bar's activities inflate out of it as compact island cards stacked above it
- * (top card leads, each lower one trails by 33 ms, small overshoot; content reveals from ~55 %).
- * Tap outside collapses (the reverse). The strong blur behind comes from LockLayer (stackT).
+ * Tap on the bar: the bar's activities inflate out of it as a stack of cards (ColorOS, nowbar-1.mp4
+ * at 28.7 s, measured at 60 fps): each card starts as a blurred copy at the capsule's size and
+ * place, scales up and rises (top card first, each lower one 33 ms later), sharp by ~45 % and
+ * settling with a slight overshoot by ~300 ms. The stack sits under the clock. Collapse is the
+ * reverse with a quick start: the cards blur at once, shrink and fall into the capsule (~330 ms).
+ * Tap outside collapses. The blur behind comes from LockLayer (stackT).
  */
 @Composable
 private fun Stack(c: IslandController) {
@@ -438,10 +531,9 @@ private fun Stack(c: IslandController) {
     if (list.isEmpty()) return
     val d = LocalDensity.current
     val sc = LockScreen.screenW.value / 1080f
-    val bar = LockScreen.barRectState.value ?: android.graphics.RectF(198f * sc, 2200f * sc, 882f * sc, 2326f * sc)
+    val bar = LockScreen.barRectState.value ?: LockScreen.barRectFor(sc)
     val cardW = 996f * sc
     val gap = 22f * sc
-    val bottom = bar.top - 44f * sc
     val n = list.size
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { LockScreen.collapseStack() }) }) {
         androidx.compose.ui.layout.Layout(content = {
@@ -453,12 +545,15 @@ private fun Stack(c: IslandController) {
         }) { ms, cons ->
             val cw = cardW.roundToInt()
             val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints(minWidth = cw, maxWidth = cw)) }
+            val total = ps.sumOf { it.height } + gap * (ps.size - 1)
+            // Under the clock (ColorOS: the top card ~70 px below it); pushed up if it would reach the bar.
+            val top = minOf(LockScreen.layer()?.clockBottom()?.plus(70f * sc) ?: (380f * sc), bar.top - 60f * sc - total)
+                .coerceAtLeast(260f * sc)
             layout(cons.maxWidth, cons.maxHeight) {
-                var y = bottom
-                for (i in ps.indices.reversed()) {
-                    y -= ps[i].height
-                    ps[i].place((cons.maxWidth - cw) / 2, y.roundToInt().coerceAtLeast((300f * sc).roundToInt()))
-                    y -= gap
+                var y = top
+                for (i in ps.indices) {
+                    ps[i].place((cons.maxWidth - cw) / 2, y.roundToInt())
+                    y += ps[i].height + gap
                 }
             }
         }
@@ -484,10 +579,13 @@ private fun cardAccent(item: BarItem): Color? = when (item) {
     else -> null
 }
 
+/** Collapse: quick start (the cards react at once), gentle landing in the capsule. */
+private val STACK_CLOSE = android.view.animation.PathInterpolator(0.3f, 0.55f, 0.25f, 1f)
+
 @Composable
 private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF, width: Dp, c: IslandController,
                       gone: Boolean = false, onGone: () -> Unit = {}) {
-    val pos = remember { FloatArray(2) }
+    val pos = remember { FloatArray(4) }
     val placed = remember { BooleanArray(1) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // FLIP: when another card comes or goes while the stack shows, slide to the new place (spring).
@@ -498,19 +596,19 @@ private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF
         if (gone) { life.animateTo(0f, androidx.compose.animation.core.tween(220)); onGone() }
         else life.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 420f))
     }
-    val d = LocalDensity.current
-    val corner = with(d) { 30.dp.toPx() }
+    val corner = 30.dp
     val wash = cardWash(item)
     val t = LockScreen.stackT
-    val total = LockScreen.STACK_IN_MS + (n - 1) * LockScreen.STACK_LAG_MS
-    fun prog(): Float = ((t.floatValue * total - i * LockScreen.STACK_LAG_MS) / LockScreen.STACK_IN_MS).coerceIn(0f, 1f)
-    val reveal: () -> Float = { ((prog() - 0.55f) / 0.45f).coerceIn(0f, 1f) * life.value.coerceIn(0f, 1f) }
+    val inTotal = LockScreen.STACK_IN_MS + (n - 1) * LockScreen.STACK_LAG_MS
+    // This card's own clock (0..1): lower cards trail the top one by 33 ms.
+    fun prog(): Float = ((t.floatValue * inTotal - i * LockScreen.STACK_LAG_MS) / LockScreen.STACK_IN_MS).coerceIn(0f, 1f)
+    val reveal: () -> Float = { ((prog() - 0.08f) / 0.4f).coerceIn(0f, 1f) * life.value.coerceIn(0f, 1f) }
     Box(
         Modifier
             .onPlaced {
                 val p = it.positionInRoot()
                 val oldY = pos[1]
-                pos[0] = p.x; pos[1] = p.y
+                pos[0] = p.x; pos[1] = p.y; pos[2] = it.size.width.toFloat(); pos[3] = it.size.height.toFloat()
                 if (placed[0] && oldY != p.y && LockScreen.stackT.floatValue >= 0.999f) scope.launch {
                     shift.snapTo(shift.value + oldY - p.y)
                     shift.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 380f))
@@ -518,42 +616,52 @@ private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF
                 placed[0] = true
             }
             .graphicsLayer {
-                translationY = shift.value
+                val p = prog()
+                // A close from the fully open stack has its own curve; an interrupted one just runs back.
+                val closing = LockScreen.stackCleanClose.value
+                // Motion: open = spring step (slight overshoot); close = quick start, soft landing.
+                val e = if (closing) 1f - STACK_CLOSE.getInterpolation(1f - p) else SpringCurve.rise(p)
+                // Scale reaches full a little before the rise ends (ColorOS: ~170 of 300 ms).
+                val es = if (closing) e else SpringCurve.open((p * 1.35f).coerceAtMost(1f))
+                val w = pos[2].takeIf { it > 0f } ?: size.width
+                val h = pos[3].takeIf { it > 0f } ?: size.height
+                val s0 = (bar.width() / w).coerceIn(0.2f, 1f)
+                val k = s0 + (1f - s0) * es
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                scaleX = k; scaleY = k
+                // From the capsule's centre to the card's place.
+                val dx = bar.centerX() - (pos[0] + w / 2f)
+                val dy = bar.centerY() - (pos[1] + h / 2f)
+                translationX = dx * (1f - e)
+                translationY = dy * (1f - e) + shift.value
+                // Blurred while small: sharp by ~45 % opening; blurs at once closing.
+                val blurK = if (closing) ((1f - p) / 0.3f).coerceIn(0f, 1f) else 1f - ((p - 0.05f) / 0.4f).coerceIn(0f, 1f)
+                val blur = blurK * 26f * density / 2.625f
+                renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Decal) else null
+                // Closing: fades as it lands, cross-fading with the capsule that re-forms (LockScreen.stackLift).
+                alpha = (if (closing) (p / 0.4f) else (p / 0.15f)).coerceIn(0f, 1f)
                 val l = life.value
                 if (l < 0.999f) {
-                    val k = 0.9f + 0.1f * l
-                    scaleX = k; scaleY = k
-                    alpha = l.coerceIn(0f, 1f)
-                    translationY = shift.value + (1f - l) * 40f
+                    val lk = 0.9f + 0.1f * l
+                    scaleX *= lk; scaleY *= lk
+                    alpha *= l.coerceIn(0f, 1f)
+                    translationY += (1f - l) * 40f
                 }
+                clip = false
             }
-            .drawBehind {
-                val p = prog()
-                if (p <= 0f) return@drawBehind
-                // Open: overshoot; a collapse from the full stack decelerates into the bar instead.
-                val e = SpringCurve.phase(p, LockScreen.stackCleanClose.value)
-                // The shape grows from the bar's capsule to the card (local coordinates).
-                val l = lerpF(bar.left - pos[0], 0f, e); val tp = lerpF(bar.top - pos[1], 0f, e)
-                val r = lerpF(bar.right - pos[0], size.width, e); val b = lerpF(bar.bottom - pos[1], size.height, e)
-                val w = r - l; val h = b - tp
-                if (w <= 1f || h <= 1f) return@drawBehind
-                val cr = lerpF(bar.height() / 2f, corner, e.coerceIn(0f, 1f)).coerceAtMost(kotlin.math.min(w, h) / 2f)
-                drawRoundRect(wash, androidx.compose.ui.geometry.Offset(l, tp), androidx.compose.ui.geometry.Size(w, h),
-                    androidx.compose.ui.geometry.CornerRadius(cr), alpha = (p * 5f).coerceAtMost(1f))
-            }
+            .clip(RoundedCornerShape(corner))
+            .background(wash)
             .pointerInput(item.id) { detectTapGestures { LockScreen.openFromStack(item) } },
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             com.omnipixel.hypercapsule.LocalReveal provides reveal,
             com.omnipixel.hypercapsule.LocalCardAccent provides cardAccent(item),
         ) {
-            Box(Modifier.graphicsLayer { alpha = reveal() }) {
-                when (item) {
-                    is BarItem.Act -> com.omnipixel.hypercapsule.ExpandedCard(item.a, c, width, 16.dp, oppo = true)
-                    is BarItem.Charge -> ChargeCard(item)
-                    is BarItem.Song -> SongCard(item)
-                    is BarItem.Ev -> Unit
-                }
+            when (item) {
+                is BarItem.Act -> com.omnipixel.hypercapsule.ExpandedCard(item.a, c, width, 16.dp, oppo = true)
+                is BarItem.Charge -> ChargeCard(item)
+                is BarItem.Song -> SongCard(item)
+                is BarItem.Ev -> Unit
             }
         }
     }

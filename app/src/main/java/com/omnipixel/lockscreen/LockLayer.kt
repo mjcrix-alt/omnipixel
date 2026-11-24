@@ -168,6 +168,29 @@ class LockLayer(ctx: Context) : View(ctx) {
         if (changed) invalidate()
     }
 
+    /** Gaps between attached notification cards: [left, top, right, bottom, alpha] each (screen px). */
+    private val gaps = ArrayList<FloatArray>()
+    fun setGaps(g: List<FloatArray>) {
+        // Pre-draw input: invalidate only on a change (never unconditionally, see setSheet).
+        var same = g.size == gaps.size
+        if (same) for (i in g.indices) if (!g[i].contentEquals(gaps[i])) { same = false; break }
+        if (same) return
+        gaps.clear(); g.forEach { gaps += it.copyOf() }
+        invalidate()
+    }
+
+    private fun drawGaps(c: Canvas) {
+        if (gaps.isEmpty() || dozeT > 0.997f) return
+        val sh = strongShader ?: run { ensureShaders(); strongShader } ?: return
+        blurPaint.shader = sh
+        for (g in gaps) {
+            val a = g[4] * (1f - dozeT) * (1f - max(stackT, playerScrim())) * LockScreen.wakeK()
+            if (a <= 0.003f) continue
+            blurPaint.alpha = a(a)
+            c.drawRect(g[0] + 24f * s, g[1], g[2] - 24f * s, g[3], blurPaint)
+        }
+    }
+
     /** Called on every frame of the shade window while we're visible; returns true if a redraw is needed. */
     fun checkTime(): Boolean {
         val c = Calendar.getInstance()
@@ -175,14 +198,15 @@ class LockLayer(ctx: Context) : View(ctx) {
         var h = c.get(Calendar.HOUR_OF_DAY)
         if (!h24) { h %= 12; if (h == 0) h = 12 }
         val m = c.get(Calendar.MINUTE)
-        val nd = intArrayOf(h / 10, h % 10, m / 10, m % 10)
+        // 12 h (the system setting): "5:32", no leading zero; 24 h keeps it ("05:32").
+        val nd = intArrayOf(if (!h24 && h < 10) BLANK else h / 10, h % 10, m / 10, m % 10)
         if (nd.contentEquals(cur)) return false
         val now = SystemClock.uptimeMillis()
-        val first = cur[0] < 0
+        val first = cur[1] < 0
         // On AOD the digits just change: the dozing display only shows SystemUI's AOD tick frame, and
         // the 600 ms pen trace there cost ~25 full redraws (20-35 ms each) every minute for nothing.
         val aod = dozeTo == 1f && dozeStart == 0L
-        for (i in 0..3) if (!first && !aod && nd[i] != cur[i]) { tickOld[i] = cur[i]; tickStart[i] = now }
+        for (i in 0..3) if (!first && !aod && nd[i] != cur[i] && cur[i] != BLANK) { tickOld[i] = cur[i]; tickStart[i] = now }
         cur = nd
         invalidate()
         return true
@@ -242,6 +266,7 @@ class LockLayer(ctx: Context) : View(ctx) {
     private var clockRight = 0f
 
     private fun advOf(i: Int, d: Int, aod: Boolean): Float {
+        if (d == BLANK) return 0f
         val dg = digits ?: return 0f
         return if (i > 1 && aod) dg.thin(d).adv else dg.bold(d).adv
     }
@@ -258,7 +283,7 @@ class LockLayer(ctx: Context) : View(ctx) {
             x = (width - wm) / 2
             for (i in 2..3) { out[i].x = x; out[i].y = bm; out[i].k = km; x += advOf(i, cur[i], aod) * km }
         } else {
-            val k = 0.108f * sc; val base = 282f * sc
+            val k = 0.108f * sc; val base = (282f + COMPACT_DY) * sc
             var x = 72f * sc
             for (i in 0..1) { out[i].x = x; out[i].y = base; out[i].k = k; x += advOf(i, cur[i], aod) * k }
             colonX = x + 3f * sc
@@ -467,11 +492,12 @@ class LockLayer(ctx: Context) : View(ctx) {
             if (fade > 0.001f) {
                 val scrim = max(stackT, playerScrim())
                 if (scrim > 0.003f) drawScrim(canvas, scrim)
-                // Raised above the notifications (stack / player): the gap fill would cover the rows.
-                if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGapFill(canvas)
+                // Not the old whole-sheet gap fill (a big empty blurred panel behind the clock and a
+                // translucent block on wake): only the gaps between attached cards.
+                if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGaps(canvas)
                 if (showSheet) drawSheet(canvas)
                 if (showButtons || barRect != null) drawBottom(canvas)
-                if (showClock && digits != null && cur[0] >= 0) {
+                if (showClock && digits != null && cur[1] >= 0) {
                     canvas.save()
                     canvas.translate(burnX * dozeT, burnY * dozeT)
                     drawClock(canvas, now)
@@ -484,6 +510,9 @@ class LockLayer(ctx: Context) : View(ctx) {
             LockScreen.fail("draw", t)
         }
     }
+
+    /** Bottom of the clock block (date line included) in px, for placing the card stack under it. */
+    fun clockBottom(): Float = lerp(930f * s, (310f + COMPACT_DY) * s, compactT.coerceIn(0f, 1f))
 
     /** Debug (PING): our draws in total and while dozing (the AOD budget is ~1 a minute). */
     var draws = 0L; private set
@@ -523,7 +552,7 @@ class LockLayer(ctx: Context) : View(ctx) {
             val ck = lerp(1f, PLAYER_K / 0.108f, pe)
             textPaint.typeface = sans700; textPaint.textSize = 75f * s * ck
             textPaint.color = Color.argb(a(0.85f * colA), 236, 244, 252)
-            canvas.drawText(":", lerp(colonX, pColonX, pe), lerp(267f * s, PLAYER_BASE * s - 15f * s * ck, pe), textPaint)
+            canvas.drawText(":", lerp(colonX, pColonX, pe), lerp((267f + COMPACT_DY) * s, PLAYER_BASE * s - 15f * s * ck, pe), textPaint)
         }
     }
 
@@ -533,6 +562,7 @@ class LockLayer(ctx: Context) : View(ctx) {
      * thin weight (AOD).
      */
     private fun drawDigit(c: Canvas, dg: Digits, i: Int, d: Int, p: Place, from: Float, to: Float, glassA: Float, lockA: Float) {
+        if (d < 0) return
         val g = dg.bold(d)
         mat.reset(); mat.setScale(p.k, p.k); mat.postTranslate(p.x, p.y)
         val sc = s
@@ -634,11 +664,11 @@ class LockLayer(ctx: Context) : View(ctx) {
             val dy = (1f - cmp) * 24f * sc
             textPaint.typeface = sans500; textPaint.textSize = 45f * sc
             textPaint.color = white; textPaint.alpha = a(cmp * Color.alpha(white) / 255f)
-            c.drawText(date, x0, 192f * sc + 45f * sc * 0.95f + dy, textPaint)
+            c.drawText(date, x0, (192f + COMPACT_DY) * sc + 45f * sc * 0.95f + dy, textPaint)
             if (temp != null) {
                 textPaint.typeface = sans; textPaint.textSize = 39f * sc
                 var x = x0
-                val y = 192f * sc + 45f * sc * 1.3f + 39f * sc * 0.95f + dy
+                val y = (192f + COMPACT_DY) * sc + 45f * sc * 1.3f + 39f * sc * 0.95f + dy
                 weatherIcon?.let { ic ->
                     val isz = (42f * sc).toInt()
                     ic.setBounds(x.toInt(), (y - 39f * sc * 0.75f - isz / 2f + 39f * sc * 0.4f).toInt(), x.toInt() + isz, (y - 39f * sc * 0.75f + isz / 2f + 39f * sc * 0.4f).toInt())
@@ -730,8 +760,14 @@ class LockLayer(ctx: Context) : View(ctx) {
             set(lastBar)
             inset(lastBar.width() * (1f - k) / 2f, lastBar.height() * (1f - k) / 2f)
         }
+        // Sideways drag: the capsule follows the finger (rubber band); the brackets stay put.
+        val drag = LockScreen.barOffset.floatValue
+        r.offset(drag, 0f)
         val showA = LockScreen.barShowAlpha(barShow)
-        val barA = lock * (1f - (stackT / 0.3f).coerceIn(0f, 1f)) * showA
+        // Stack opening: the capsule blurs, lifts and swells a little as the cards leave it (ColorOS).
+        val lift = LockScreen.stackLift(stackT)
+        if (lift > 0f) { r.offset(0f, -STACK_LIFT * sc * lift); val g = r.width() * 0.03f * lift; r.inset(-g, -g * r.height() / r.width()) }
+        val barA = lock * (1f - lift) * showA
         val gu = gooU()
         val gooing = barA > 0.003f && gu > 0f && gu < 1f
         if (gooing) {
@@ -740,14 +776,9 @@ class LockLayer(ctx: Context) : View(ctx) {
             tintPaint.color = Color.argb(117, 20, 34, 54); tintPaint.alpha = a(barA * 117f / 255f)
             c.drawPath(path, tintPaint)
             // The old item's charge fill fades in the first half, the new one's in the second.
-            if (gooFromFill >= 0f) drawFill(c, r, path, gooFromFill, barA * (1f - (gu / 0.5f).coerceIn(0f, 1f)))
-            if (chargeFill >= 0f) drawFill(c, r, path, chargeFill, barA * ((gu - 0.5f) / 0.5f).coerceIn(0f, 1f))
         } else if (barA > 0.003f) {
+            // No charge fill under the text (it cut / recoloured the line): the level is a ring in the content.
             drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), barA)
-            if (fillShown >= 0f && fillA > 0.003f) {
-                tmp.rewind(); tmp.addRoundRect(r, r.height() / 2, r.height() / 2, Path.Direction.CW)
-                drawFill(c, r, tmp, fillShown, barA * fillA)
-            }
         }
         drawnFill = chargeFill
         if (dozeT > 0.003f) {
@@ -763,12 +794,13 @@ class LockLayer(ctx: Context) : View(ctx) {
                 c.restore()
             }
         }
+        r.offset(-drag, 0f)
         if (brackets && barA > 0.003f) {
-            rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.55f * barA)
+            rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.42f * barA)
             // Thin "( )" centred in the 30 px gaps between the bar and the buttons.
             rimPaint.strokeWidth = 4f * sc
-            val h = 80f * sc; val cy = r.centerY(); val w = 14f * sc
-            val lx = r.left - 15f * sc + 6f * sc; val rx = r.right + 15f * sc - 6f * sc
+            val h = 84f * sc; val cy = r.centerY(); val w = 14f * sc
+            val lx = r.left - 17f * sc; val rx = r.right + 17f * sc
             c.drawArc(RectF(lx - w, cy - h / 2, lx + w, cy + h / 2), 125f, 110f, false, rimPaint)
             c.drawArc(RectF(rx - w, cy - h / 2, rx + w, cy + h / 2), -55f, 110f, false, rimPaint)
         }
@@ -781,6 +813,16 @@ class LockLayer(ctx: Context) : View(ctx) {
         const val COMPACT_DAMPING = 0.78f
         const val TICK_MS = 600L
         const val GOO_MS = 270L
+        /** px (at 1080) the capsule rises while the stack lifts out of it. */
+        const val STACK_LIFT = 40f
+        /**
+         * The compact clock sits where the stock small clock is (its bottom ~90 px above the first
+         * notification, which Flexiglass places at ~540 px whatever the clock's holder measures).
+         * At 282 it left a ~250 px hole between the clock and the stack.
+         */
+        const val COMPACT_DY = 158f
+        /** No digit (the 12 h hour's leading place). */
+        const val BLANK = -9
         /** Player clock: px per font unit (at 1080) and its baseline. */
         const val PLAYER_K = 0.09f
         const val PLAYER_BASE = 318f
@@ -815,6 +857,12 @@ object SpringCurve {
     fun open(p: Float): Float {
         val q = p.coerceIn(0f, 1f)
         return under(q, 0.72f, 9.5f) + (1f - openEnd) * q
+    }
+    private val riseEnd = under(1f, 0.7f, 7f)
+    /** Softer open (ColorOS stack rise: decelerates over the whole ~300 ms, ~4 % overshoot). */
+    fun rise(p: Float): Float {
+        val q = p.coerceIn(0f, 1f)
+        return under(q, 0.7f, 7f) + (1f - riseEnd) * q
     }
     private fun crit(p: Float, wt: Float): Float { val w = wt * p; return 1f - kotlin.math.exp(-w) * (1f + w) }
     private val settleEnd = crit(1f, 7f)

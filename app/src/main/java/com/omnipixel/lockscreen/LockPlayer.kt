@@ -179,10 +179,10 @@ fun PlayerLayer(c: IslandController) {
     val d = LocalDensity.current
     val sc = LockScreen.screenW.value / 1080f
     val tState = LockPlayer.t
-    // The bar's thumbnail (where the art grows from): bar rect 198..882 x 2200..2326, thumb 34/48 of its height.
-    val bar = RectF(198f * sc, 2200f * sc, 882f * sc, 2326f * sc)
+    // The bar's thumbnail (where the art grows from): LockScreen.barRectFor, thumb THUMB_U of 48 units.
+    val bar = LockScreen.barRectFor(sc)
     val u = bar.height() / 48f
-    val thumbX = bar.left + 7f * u; val thumbY = bar.top + 7f * u; val thumb = 34f * u
+    val thumbX = bar.left + LockScreen.PAD_U * u; val thumbY = bar.top + LockScreen.PAD_U * u; val thumb = LockScreen.THUMB_U * u
     val artX = 100f * sc; val artY = 430f * sc; val artS = 880f * sc
     val ctlY = artY + artS + 34f * sc
     fun dp(px: Float) = with(d) { px.toDp() }
