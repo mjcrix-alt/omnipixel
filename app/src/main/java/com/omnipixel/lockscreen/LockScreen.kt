@@ -166,7 +166,7 @@ object LockScreen {
             if (dozeChanged && !leaving) l.setDozing(dozing, animate = true)
             l.checkTime()
         }
-        if (dozeChanged && dozing) setAway(0f)
+        // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack / player only live on the awake lock screen.
         if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
@@ -209,7 +209,13 @@ object LockScreen {
         // Leaving the shade / bouncer some other way (screen off straight from the shade: UNDEFINED>AOD /
         // DOZING, an occluding app…): the lock screen comes back whole. Without this, away stayed 1 and
         // our clock, bar and discs were missing on the next AOD and lock screen until a later return.
-        if (from == "UNDEFINED" && to != "LOCKSCREEN" && to != "UNDEFINED" && to != "GONE" && state == "STARTED") { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+        // Straight to AOD: we come in with the sleep transition (not at its first frame over the dimming shade).
+        if (from == "UNDEFINED" && (to == "AOD" || to == "DOZING")) when (state) {
+            "RUNNING" -> setAway(minOf(away, 1f - value))
+            "FINISHED", "CANCELED" -> { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+        } else if (from == "UNDEFINED" && to != "LOCKSCREEN" && to != "UNDEFINED" && to != "GONE" && state == "STARTED") { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+        // Safety: any transition that ends on the lock screen or AOD leaves nothing of a scene fade behind.
+        if (state == "FINISHED" && (to == "LOCKSCREEN" || to == "AOD" || to == "DOZING") && away != 0f) setAway(0f)
         if (scene && state != "RUNNING") update()
         val goingAway = to == "GONE" && from != "UNDEFINED" && from != "GONE" && from != "OCCLUDED"
         when (state) {
