@@ -27,10 +27,13 @@ object Island {
         registerControlReceiver(app, guard)
         main.postDelayed({ guard.markStable() }, SafeMode.STABLE_MS)
         if (safe) return
+        // The lock screen takes over before the first keyguard frame.
+        runCatching { com.omnipixel.lockscreen.LockScreen.start(app) }.onFailure { Hooks.status["lockScreen"] = "failed: $it" }
         // Let SystemUI finish bringing up the status bar before adding our window.
         main.postDelayed({
             try {
                 controller = IslandController(app).also { it.start() }
+                com.omnipixel.lockscreen.LockScreen.onIslandReady()
             } catch (t: Throwable) {
                 Hooks.status["island"] = "failed: $t"
                 XposedBridge.log("OmniPixel: island start failed: $t")
@@ -42,8 +45,10 @@ object Island {
     fun onChargingStarted(level: Int): Boolean =
         runCatching { controller?.onChargingStarted(level) ?: false }.getOrDefault(false)
 
-    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) =
+    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
         post { it.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
+        main.post { com.omnipixel.lockscreen.LockScreen.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
+    }
 
     /** Called on a binder thread; only the built-in display matters. */
     fun onSystemBars(displayId: Int, requestedVisibleTypes: Int) {
@@ -92,6 +97,7 @@ object Island {
                             controller?.let { c ->
                                 appendLine("island: running")
                                 appendLine("state: " + runCatching { c.debugState() }.getOrElse { "error: $it" })
+                                runCatching { com.omnipixel.lockscreen.LockScreen.debug().chunked(900).forEachIndexed { i, part -> appendLine("lock$i: $part") } }
                             }
                         }
                         report.lines().forEach { Hooks.log("status: $it") }

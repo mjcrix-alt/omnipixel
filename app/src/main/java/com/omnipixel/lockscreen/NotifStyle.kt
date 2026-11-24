@@ -1,0 +1,107 @@
+package com.omnipixel.lockscreen
+
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
+import java.util.WeakHashMap
+
+/**
+ * Lock-screen notifications on the blur sheet: row backgrounds are skipped (hook on
+ * NotificationBackgroundView.onDraw, see LockHooks) and the rows' text / chevrons turn white.
+ * Original colours are remembered per view and put back as soon as the sheet is off (unlock,
+ * shade, AOD), so the shade always shows the stock rows. Re-applied only when the stack's
+ * layout changes (rebinds), never per frame.
+ */
+internal object NotifStyle {
+    /** Read by the background hook. */
+    @Volatile var active = false; private set
+    private val texts = WeakHashMap<TextView, ColorStateList>()
+    private val tints = WeakHashMap<ImageView, Pair<ColorStateList?, android.graphics.ColorFilter?>>()
+    private val pills = WeakHashMap<View, ColorStateList?>()
+    private var lastWalk = 0L
+    private var lastSig = 0
+    private var walks = 0
+    private val idNames = HashMap<Int, String>()
+
+    private val WHITE = ColorStateList.valueOf(Color.argb(240, 255, 255, 255))
+    private val SOFT = ColorStateList.valueOf(Color.argb(190, 255, 255, 255))
+    private val PILL = ColorStateList.valueOf(Color.argb(36, 255, 255, 255))
+
+    fun update(nssl: ViewGroup?, on: Boolean) {
+        if (!on || nssl == null) {
+            if (active) { active = false; restoreAll(); nssl?.invalidate() }
+            return
+        }
+        if (!active) { active = true; lastSig = 0; nssl.invalidate() }
+        // Re-walk when the rows change (count / heights), at most every 250 ms.
+        var sig = nssl.childCount
+        for (i in 0 until nssl.childCount) { val v = nssl.getChildAt(i); sig = sig * 31 + v.hashCode() + v.height }
+        val now = SystemClock.uptimeMillis()
+        if (sig == lastSig && now - lastWalk < 2000) return
+        if (now - lastWalk < 250) return
+        lastSig = sig; lastWalk = now; walks++
+        for (i in 0 until nssl.childCount) {
+            val v = nssl.getChildAt(i)
+            if (v.javaClass.name.endsWith("ExpandableNotificationRow")) walk(v, 0)
+            else if (v.javaClass.name.endsWith("NotificationShelf")) shelfIcons(v)
+        }
+    }
+
+    private fun name(v: View): String {
+        if (v.id == View.NO_ID) return ""
+        return idNames.getOrPut(v.id) { runCatching { v.resources.getResourceEntryName(v.id) }.getOrDefault("") }
+    }
+
+    private fun walk(v: View, depth: Int) {
+        if (depth > 14) return
+        when (v) {
+            is TextView -> {
+                if (v !in texts) texts[v] = v.textColors
+                val n = name(v)
+                val c = if (n == "time" || n == "time_divider" || n == "header_text" || n == "header_text_divider" || n == "text") SOFT else WHITE
+                if (v.textColors != c) v.setTextColor(c)
+            }
+            is ImageView -> {
+                val n = name(v)
+                if (n == "expand_button_icon" || n == "expand_button" ) {
+                    if (v !in tints) tints[v] = v.imageTintList to v.colorFilter
+                    if (v.imageTintList != WHITE) v.imageTintList = WHITE
+                }
+            }
+        }
+        if (v is ViewGroup) {
+            if (name(v) == "expand_button_pill") {
+                if (v !in pills) pills[v] = v.backgroundTintList
+                if (v.backgroundTintList != PILL) v.backgroundTintList = PILL
+            }
+            for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
+        }
+    }
+
+    /** The overflow pill's icons: white on the sheet material. */
+    private val icons = WeakHashMap<ImageView, android.graphics.ColorFilter?>()
+    private val WHITE_FILTER = android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN)
+    private fun shelfIcons(v: View) {
+        if (v is ViewGroup) for (i in 0 until v.childCount) shelfIcons(v.getChildAt(i))
+        if (v is ImageView && v.javaClass.name.endsWith("StatusBarIconView")) {
+            if (v !in icons) icons[v] = v.colorFilter
+            if (v.colorFilter !== WHITE_FILTER) v.colorFilter = WHITE_FILTER
+        }
+    }
+
+    fun restoreAll() {
+        active = false
+        icons.forEach { (v, f) -> runCatching { v.colorFilter = f } }
+        icons.clear()
+        texts.forEach { (v, c) -> runCatching { v.setTextColor(c) } }
+        tints.forEach { (v, p) -> runCatching { v.imageTintList = p.first; v.colorFilter = p.second } }
+        pills.forEach { (v, c) -> runCatching { v.backgroundTintList = c } }
+        texts.clear(); tints.clear(); pills.clear()
+    }
+
+    fun debug() = "active=$active walks=$walks texts=${texts.size}"
+}

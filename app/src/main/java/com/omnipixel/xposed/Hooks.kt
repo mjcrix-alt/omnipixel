@@ -43,6 +43,7 @@ object Hooks {
         if (safe) return
 
         ShadeMedia.install(cl) { name, result -> status[name] = result }
+        LockHooks.install(cl) { name, result -> status[name] = result }
 
         hook("statusBarLayout") {
             XposedHelpers.findAndHookMethod(PHONE_STATUS_BAR_VIEW, cl, "onAttachedToWindow", after {

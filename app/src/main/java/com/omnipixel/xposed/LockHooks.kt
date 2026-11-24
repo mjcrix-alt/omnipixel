@@ -1,0 +1,99 @@
+package com.omnipixel.xposed
+
+import android.view.View
+import com.omnipixel.lockscreen.LockScreen
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+
+/**
+ * SystemUI hooks for OmniPixel's lock screen (feature "Lock screen"). Each is installed on its
+ * own and every callback is wrapped; all of them do nothing unless the feature is on.
+ * Mapped against Pixel 10 Pro, Android 17, DP11.261002.005 (see docs/HOOKS.md).
+ */
+object LockHooks {
+    private const val VIS_PROVIDER = "com.android.systemui.statusbar.notification.interruption.KeyguardNotificationVisibilityProviderImpl"
+    private const val WEATHER_VIEW = "com.google.android.systemui.smartspace.WeatherSmartspaceView"
+    private const val VIEW_HOLDER = "androidx.compose.ui.viewinterop.AndroidViewHolder"
+    private const val NOTIF_BG = "com.android.systemui.statusbar.notification.row.NotificationBackgroundView"
+
+    private val setMeasured by lazy {
+        View::class.java.getDeclaredMethod("setMeasuredDimension", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).apply { isAccessible = true }
+    }
+
+    fun install(cl: ClassLoader, report: (String, String) -> Unit) {
+        hook("lockNotifFilter", report) {
+            val cls = XposedHelpers.findClass(VIS_PROVIDER, cl)
+            XposedBridge.hookAllConstructors(cls, after { LockScreen.visibilityProvider = it.thisObject })
+            val n = XposedBridge.hookAllMethods(cls, "shouldHideNotification", after { p ->
+                if (p.result == true) return@after
+                val key = runCatching { XposedHelpers.callMethod(p.args[0], "getKey") as? String }.getOrNull() ?: return@after
+                if (LockScreen.hideFromLockscreen(key)) p.result = true
+            }).size
+            check(n > 0) { "shouldHideNotification not found" }
+        }
+        hook("lockWeather", report) {
+            val cls = XposedHelpers.findClass(WEATHER_VIEW, cl)
+            fun read(v: Any) {
+                val tv = runCatching { XposedHelpers.getObjectField(v, "mView") as? android.widget.TextView }.getOrNull()
+                val text = tv?.text?.toString()?.takeIf { it.isNotBlank() }
+                val desc = (tv?.contentDescription ?: (v as? View)?.contentDescription)?.toString()
+                // DoubleShadowIconDrawable draws through its own RenderNode; take the plain icon inside it.
+                val dsid = runCatching { XposedHelpers.getObjectField(v, "mIconDrawable") }.getOrNull()
+                val icon = runCatching { (XposedHelpers.getObjectField(dsid, "mIconDrawable") as? android.graphics.drawable.InsetDrawable)?.drawable }.getOrNull()
+                    ?: (dsid as? android.graphics.drawable.Drawable)
+                // The condition: the description without the temperature ("Rain, 8°C" -> "Rain").
+                val cond = desc?.replace(text ?: "\u0000", "")?.trim(' ', ',', '.', ';')?.takeIf { it.isNotBlank() && it.length < 30 }
+                Hooks.status["lockWeatherRaw"] = "text=$text desc=$desc icon=${icon != null}"
+                LockScreen.onWeather(text?.replace("C", "")?.replace("F", "")?.trim(), cond, icon?.constantState?.newDrawable()?.mutate() ?: icon)
+            }
+            val n = XposedBridge.hookAllMethods(cls, "onSmartspaceTargetsUpdated", after { p -> (p.thisObject as? View)?.post { runCatching { read(p.thisObject) } } }).size
+            XposedBridge.hookAllMethods(cls, "onAttachedToWindow", after { p -> (p.thisObject as? View)?.post { runCatching { read(p.thisObject) } } })
+            check(n > 0) { "onSmartspaceTargetsUpdated not found" }
+        }
+        hook("lockWallOffset", report) {
+            val cls = XposedHelpers.findClass("com.android.systemui.wallpapers.ImageWallpaper\$CanvasEngine", cl)
+            val n = XposedBridge.hookAllMethods(cls, "onOffsetsChanged", after { p ->
+                val x = p.args.getOrNull(0) as? Float ?: return@after
+                android.os.Handler(android.os.Looper.getMainLooper()).post { com.omnipixel.lockscreen.WallBlur.onOffset(x) }
+            }).size
+            check(n > 0) { "onOffsetsChanged not found" }
+        }
+        hook("lockNoCustomize", report) {
+            // Long-press on an empty lock screen area opens "Customize lock screen": off while ours is on.
+            val ia = XposedHelpers.findClass("com.android.systemui.keyguard.domain.interactor.KeyguardTouchHandlingInteractor", cl)
+            val n = XposedBridge.hookAllMethods(ia, "onLongPress", before { p -> if (LockScreen.active) p.result = null }).size
+            check(n > 0) { "onLongPress not found" }
+        }
+        hook("lockMeasure", report) {
+            val cls = XposedHelpers.findClass(VIEW_HOLDER, cl)
+            XposedHelpers.findAndHookMethod(cls, "onMeasure", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, after { p ->
+                val v = p.thisObject as View
+                if (!LockScreen.active) return@after
+                LockScreen.onHolderMeasured(v as android.view.ViewGroup)
+                if (v in LockScreen.collapsed) setMeasured.invoke(v, v.measuredWidth, 0)
+                else LockScreen.shrunk[v]?.let { d -> setMeasured.invoke(v, v.measuredWidth, (v.measuredHeight - d).coerceAtLeast(0)) }
+            })
+        }
+        hook("lockNotifBg", report) {
+            val cls = XposedHelpers.findClass(NOTIF_BG, cl)
+            XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->
+                if (com.omnipixel.lockscreen.CardMaterial.draw(p.thisObject as View, p.args[0] as android.graphics.Canvas)) p.result = null
+            })
+        }
+    }
+
+    private inline fun hook(name: String, report: (String, String) -> Unit, block: () -> Unit) {
+        report(name, try { block(); "ok" } catch (t: Throwable) {
+            Hooks.log("hook '$name' failed: $t"); "failed: ${t.javaClass.simpleName}: ${t.message}"
+        })
+    }
+
+    private fun before(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) { try { fn(param) } catch (t: Throwable) { Hooks.log("lock hook: $t") } }
+    }
+
+    private fun after(fn: (XC_MethodHook.MethodHookParam) -> Unit) = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) { try { fn(param) } catch (t: Throwable) { Hooks.log("lock hook: $t") } }
+    }
+}

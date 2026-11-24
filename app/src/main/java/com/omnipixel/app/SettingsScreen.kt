@@ -93,6 +93,24 @@ fun SettingsScreen(
                         cfg.appMotion) { update(cfg.copy(appMotion = it)) }
                 }
             }
+            item { FeatureHeader("Lock screen", "Your xMorph clock with glass hours, a bottom bar for live activities, blurred buttons and a blurred notification sheet. Lock screen and always-on display.") }
+            item {
+                SettingCard {
+                    SwitchRow("Lock screen", "Turn OmniPixel's lock screen on or off", cfg.lockScreen) { update(cfg.copy(lockScreen = it)) }
+                    if (cfg.lockScreen) {
+                        SwitchRow("Clock", "Glass hours and outline minutes (Unbounded), date and weather; shrinks to one line when notifications arrive. Replaces the stock clock and At a Glance",
+                            cfg.lockClock) { update(cfg.copy(lockClock = it)) }
+                        SwitchRow("Bottom bar", "Music, timers, torch, charging and other activities in a blurred bar between the buttons, only there (not in the lock-screen notifications). Swipe sideways to switch, tap to open",
+                            cfg.lockBar) { update(cfg.copy(lockBar = it)) }
+                        SwitchRow("Blurred buttons", "Torch and camera as blurred tinted circles (touch & hold as before)",
+                            cfg.lockButtons) { update(cfg.copy(lockButtons = it)) }
+                        SwitchRow("Notification sheet", "Lock-screen notifications sit on one blurred sheet as borderless rows",
+                            cfg.lockNotifSheet) { update(cfg.copy(lockNotifSheet = it)) }
+                        SwitchRow("Hide fingerprint icon", "The sensor still unlocks; only the icon is hidden",
+                            cfg.lockHideFingerprint) { update(cfg.copy(lockHideFingerprint = it)) }
+                    }
+                }
+            }
             item { FeatureHeader("HyperCapsule", "Dynamic island around the camera: live activities, pop-ups and swipe-home into the island.") }
             item {
                 SettingCard {

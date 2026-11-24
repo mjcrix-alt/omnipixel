@@ -156,6 +156,17 @@ object IslandLaunch {
     @Volatile var activeUntil = 0L
     /** Screen rect a launch reveals from (picked up by the Shell transition hook). */
     @Volatile var revealRect: android.graphics.Rect? = null
+    /** Set while the lock screen's bar opens an activity (main thread). */
+    @JvmField @Volatile var viaKeyguard = false
+
+    /** Starts [intent] (an app's launch intent), through the keyguard when opened from the bar. */
+    fun startIntent(ctx: android.content.Context, intent: android.content.Intent) {
+        val st = starter
+        if (viaKeyguard && st != null && runCatching {
+                st.javaClass.getMethod("postStartActivityDismissingKeyguard", android.content.Intent::class.java, Int::class.javaPrimitiveType).invoke(st, intent, 0)
+            }.isSuccess) return
+        runCatching { ctx.startActivity(intent) }
+    }
     /** true: SystemUI's ActivityTransitionAnimator; false: Shell scale-up from the rect. */
     const val USE_ANIMATOR = false
     /** Our launch controllers: the app window animates above the island's shape (see Hooks). */
@@ -253,6 +264,14 @@ object IslandLaunch {
 
 /** SystemUI may start activities from the background; opt in so taps on the island work. */
 fun PendingIntent.sendFromIsland() {
+    // From the lock screen's bar: through SystemUI's ActivityStarter, which asks for the
+    // PIN / fingerprint first and then opens the app (like a notification tap).
+    if (IslandLaunch.viaKeyguard) {
+        val st = IslandLaunch.starter
+        if (st != null && runCatching {
+                st.javaClass.getMethod("startPendingIntentDismissingKeyguard", PendingIntent::class.java).invoke(st, this)
+            }.isSuccess) return
+    }
     if (IslandLaunch.USE_ANIMATOR && IslandLaunch.launchAnimated(this)) return
     val opts = IslandLaunch.options()
     @Suppress("DEPRECATION")

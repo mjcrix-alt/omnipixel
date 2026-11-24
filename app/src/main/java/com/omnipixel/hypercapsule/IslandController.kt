@@ -213,7 +213,24 @@ class IslandController(val ctx: Context) {
     fun handlesNotification(key: String) = key in shownKeys
 
     /** The island's set of notifications changed: the status bar re-filters its icons now. */
-    private fun iconsDirty() { main.post { com.omnipixel.xposed.StatusBarBridge.refreshIcons() } }
+    private fun iconsDirty() {
+        main.post { com.omnipixel.xposed.StatusBarBridge.refreshIcons() }
+        com.omnipixel.lockscreen.LockScreen.refilterNotifications()
+    }
+
+    /** Activities for the lock screen's bar: enabled kinds by priority, playing media before paused. */
+    fun barActivities(): List<LiveActivity> {
+        val c = config
+        val prio = c.priority
+        return activities.values
+            .filter { it.kind in c.activities }
+            .sortedWith(compareBy<LiveActivity>(
+                { if (it.incoming) 0 else 1 },
+                { if (it.media?.playing == false) 1 else 0 },
+                { prio.indexOf(it.kind).let { i -> if (i < 0) 99 else i } },
+                { -it.activeAt },
+            ))
+    }
 
     /** True while the island is showing a screen recording (so the stock chip can go). */
     fun handlesScreenRecord() = ActivityKind.SCREEN_RECORD in config.activities &&
@@ -457,6 +474,7 @@ class IslandController(val ctx: Context) {
             if (SystemClock.uptimeMillis() - pendingEmergeAt < PENDING_EMERGE_MS) emergeSeq++
         }
         syncLauncher()
+        com.omnipixel.lockscreen.LockScreen.onItemsChanged()
     }
 
     /** A dismissed activity comes back once it shows something new (next track, play, new call…). */
@@ -515,6 +533,7 @@ class IslandController(val ctx: Context) {
         if (expandedId == id) expandedId = null
         if (expanded && ordered().isEmpty()) collapse()
         syncLauncher()
+        com.omnipixel.lockscreen.LockScreen.onItemsChanged()
     }
 
     /** Tracks media notification keys so the stock media chip is hidden too. */
@@ -526,7 +545,10 @@ class IslandController(val ctx: Context) {
 
     fun postEvent(e: IslandEvent) {
         val c = config
-        if (!c.enabled || e.type !in c.events || !systemAllows) return
+        if (!c.enabled || e.type !in c.events) return
+        // On the lock screen / AOD the bar shows it as a brief message instead.
+        if (keyguard || dozing) { com.omnipixel.lockscreen.LockScreen.onEvent(e); return }
+        if (!systemAllows) return
         // Newer state of the same thing replaces anything still waiting.
         eventQueue.removeAll { it.type.group == e.type.group }
         if (event?.type?.group == e.type.group) {
@@ -912,6 +934,7 @@ class IslandController(val ctx: Context) {
     private fun applyConfig(c: Config) {
         val styleChanged = c.style != config.style
         config = c
+        runCatching { com.omnipixel.lockscreen.LockScreen.onConfig(c) }
         StatusBarBridge.translateMode = c.oppo
         com.omnipixel.xposed.ShadeMedia.enabled = c.shadeMediaOppo
         if (styleChanged) {

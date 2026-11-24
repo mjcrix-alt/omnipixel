@@ -128,6 +128,18 @@ data class Config(
     val noPipApps: Set<String> = setOf("com.google.android.apps.maps"),
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
+    /** OmniPixel "Lock screen": master switch for our keyguard (clock, bar, buttons, notification sheet). */
+    val lockScreen: Boolean = true,
+    /** Our xMorph-style clock and date / weather replace the stock clock and At a Glance. */
+    val lockClock: Boolean = true,
+    /** Hide the under-display fingerprint icon (the sensor still works). */
+    val lockHideFingerprint: Boolean = true,
+    /** Torch / camera shortcuts drawn as blurred tinted circles. */
+    val lockButtons: Boolean = true,
+    /** Bottom bar ("Now Bar") with the top activity; activities leave the lock-screen notification list. */
+    val lockBar: Boolean = true,
+    /** Lock-screen notifications on one blurred sheet with borderless rows. */
+    val lockNotifSheet: Boolean = true,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -158,6 +170,12 @@ data class Config(
         put("hideForegroundApp", hideForegroundApp)
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
+        put("lockScreen", lockScreen)
+        put("lockClock", lockClock)
+        put("lockHideFingerprint", lockHideFingerprint)
+        put("lockButtons", lockButtons)
+        put("lockBar", lockBar)
+        put("lockNotifSheet", lockNotifSheet)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
         put("hideIslandIcons", hideIslandIcons)
@@ -206,6 +224,12 @@ data class Config(
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
+                    lockScreen = o.optBoolean("lockScreen", d.lockScreen),
+                    lockClock = o.optBoolean("lockClock", d.lockClock),
+                    lockHideFingerprint = o.optBoolean("lockHideFingerprint", d.lockHideFingerprint),
+                    lockButtons = o.optBoolean("lockButtons", d.lockButtons),
+                    lockBar = o.optBoolean("lockBar", d.lockBar),
+                    lockNotifSheet = o.optBoolean("lockNotifSheet", d.lockNotifSheet),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),

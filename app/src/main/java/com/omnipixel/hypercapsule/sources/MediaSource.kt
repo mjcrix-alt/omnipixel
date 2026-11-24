@@ -219,7 +219,7 @@ class MediaSource(private val c: IslandController) {
                     current.sessionActivity?.sendFromIsland() ?: run {
                         c.ctx.packageManager.getLaunchIntentForPackage(current.packageName)
                             ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            ?.let { runCatching { c.ctx.startActivity(it) } }
+                            ?.let { com.omnipixel.hypercapsule.IslandLaunch.startIntent(c.ctx, it) }
                     }
                 },
                 media = MediaState(
