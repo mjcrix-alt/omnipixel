@@ -546,7 +546,8 @@ object LockScreen {
             for (k in 0 until order.size - 1) {
                 val a = order[k]; val b = order[k + 1]
                 val g0 = rowSpans[a * 3 + 1]; val g1 = rowSpans[b * 3]
-                if (g1 - g0 in 0.5f..(24f * l.width / 1080f)) {
+                // Attached cards only (stock: 5 px); a section gap (16 px, big rounded corners) stays wallpaper.
+                if (g1 - g0 in 0.5f..(9f * l.width / 1080f)) {
                     gapRects += floatArrayOf(left, g0, right, g1, minOf(rowSpans[a * 3 + 2], rowSpans[b * 3 + 2]) * na)
                 }
             }
