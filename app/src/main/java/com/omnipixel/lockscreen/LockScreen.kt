@@ -228,7 +228,8 @@ object LockScreen {
         val notif = root.getChildAt(notifIdx + 1) as? ViewGroup
         notifContainerRef = notif?.let { WeakReference(it) }
         nsslRef = notif?.let { n -> (0 until n.childCount).map { n.getChildAt(it) }.firstOrNull { idName(it) == "notification_stack_scroller" } as? ViewGroup }?.let { WeakReference(it) }
-        Digits.load(root.context)?.let { o.layer.digits = it } // cached after the first load
+        // Never build the glyphs here (main thread, ~20 Path.op unions): start()'s thread sets them when ready.
+        Digits.loaded()?.let { o.layer.digits = it }
         WallBlur.start(root.context, root.width.takeIf { it > 0 } ?: 1080, root.height.takeIf { it > 0 } ?: 2410)
         o.layer.setDozing(dozing, animate = false)
         weather?.let { w -> o.layer.weatherTemp = w.first; o.layer.weatherCond = w.second; o.layer.weatherIcon = w.third }
@@ -710,6 +711,7 @@ object LockScreen {
         append(" np=").append(NowPlaying.debug())
         append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
         append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
+        append(" draws=").append(overlay?.layer?.draws).append(" dozeDraws=").append(overlay?.layer?.dozeDraws)
         append(" failures=").append(failures)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }

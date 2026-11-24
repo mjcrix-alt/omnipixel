@@ -66,6 +66,9 @@ class Digits private constructor(private val bold: Array<Glyph>, private val thi
         const val ROUND = 34f
         @Volatile private var cached: Digits? = null
 
+        /** The digits if already loaded (never blocks: safe on the main thread). */
+        fun loaded(): Digits? = cached
+
         /** Loads the font from our APK's assets (SystemUI's process). Call off the main thread. */
         fun load(ctx: Context): Digits? {
             cached?.let { return it }

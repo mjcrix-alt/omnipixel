@@ -154,12 +154,18 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     /** Rows of the lock-screen stack, union (screen px), or null when there are none. */
     fun setSheet(r: RectF?, shelf: RectF?) {
+        // Called from every pre-draw: invalidate only on a change. An unconditional invalidate()
+        // there scheduled the next traversal itself, i.e. a redraw loop at the display rate
+        // (seen on AOD: ~30 full redraws a second for minutes).
+        var changed = false
         if (r != null) {
-            if (sheetVisTo == 0f && sheetVis < 0.01f) { sheet.set(r); sheetVel = 0f; sheetVelB = 0f }
+            if (sheetVisTo == 0f && sheetVis < 0.01f) { sheet.set(r); sheetVel = 0f; sheetVelB = 0f; changed = true }
+            if (sheetVisTo != 1f || sheetTarget != r) changed = true
             sheetTarget.set(r); sheetVisTo = 1f
-        } else sheetVisTo = 0f
-        if (shelf != null) { pill.set(shelf); pillVis = 1f } else pillVis = 0f
-        invalidate()
+        } else if (sheetVisTo != 0f) { sheetVisTo = 0f; changed = true }
+        if (shelf != null) { if (pillVis != 1f || pill != shelf) changed = true; pill.set(shelf); pillVis = 1f }
+        else if (pillVis != 0f) { pillVis = 0f; changed = true }
+        if (changed) invalidate()
     }
 
     /** Called on every frame of the shade window while we're visible; returns true if a redraw is needed. */
@@ -173,7 +179,10 @@ class LockLayer(ctx: Context) : View(ctx) {
         if (nd.contentEquals(cur)) return false
         val now = SystemClock.uptimeMillis()
         val first = cur[0] < 0
-        for (i in 0..3) if (!first && nd[i] != cur[i]) { tickOld[i] = cur[i]; tickStart[i] = now }
+        // On AOD the digits just change: the dozing display only shows SystemUI's AOD tick frame, and
+        // the 600 ms pen trace there cost ~25 full redraws (20-35 ms each) every minute for nothing.
+        val aod = dozeTo == 1f && dozeStart == 0L
+        for (i in 0..3) if (!first && !aod && nd[i] != cur[i]) { tickOld[i] = cur[i]; tickStart[i] = now }
         cur = nd
         invalidate()
         return true
@@ -454,6 +463,7 @@ class LockLayer(ctx: Context) : View(ctx) {
             val animating = step(now)
             // Never on top of apps: only while the keyguard or AOD is up.
             if (!LockScreen.keyguard && !LockScreen.dozing) { lastFrame = 0L; return }
+            draws++; if (LockScreen.dozing) dozeDraws++
             if (fade > 0.001f) {
                 val scrim = max(stackT, playerScrim())
                 if (scrim > 0.003f) drawScrim(canvas, scrim)
@@ -474,6 +484,10 @@ class LockLayer(ctx: Context) : View(ctx) {
             LockScreen.fail("draw", t)
         }
     }
+
+    /** Debug (PING): our draws in total and while dozing (the AOD budget is ~1 a minute). */
+    var draws = 0L; private set
+    var dozeDraws = 0L; private set
 
     private fun ensureShaders() {
         val g = WallBlur.glass
@@ -563,9 +577,19 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     // ---------------------------------------------------------------- date / weather
 
+    private var dateCache = ""
+    private var dateCacheMin = -1L
+    private var dateCacheLocale: Locale? = null
+    /** "Mon 23 Nov", formatted once a minute (the ICU pattern lookup was a large part of each frame). */
     private fun dateText(): String {
-        val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEdMMM")
-        return DateFormat.format(pattern, System.currentTimeMillis()).toString().replace(",", "")
+        val now = System.currentTimeMillis()
+        val loc = Locale.getDefault()
+        if (now / 60_000 != dateCacheMin || loc != dateCacheLocale) {
+            val pattern = DateFormat.getBestDateTimePattern(loc, "EEEdMMM")
+            dateCache = DateFormat.format(pattern, now).toString().replace(",", "")
+            dateCacheMin = now / 60_000; dateCacheLocale = loc
+        }
+        return dateCache
     }
 
     private fun drawDateLine(c: Canvas) {

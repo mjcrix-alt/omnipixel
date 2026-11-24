@@ -279,8 +279,11 @@ internal fun OppoSurface(c: IslandController) {
         }
     }
     // Self-check: never left tucked (invisible on the RenderThread) while meant to show.
-    LaunchedEffect(Unit) {
-        while (true) { delay(2000); c.windowRef.healTuck(st.tucked) }
+    // Only while the island may show: idle, each 2 s resume asked Choreographer for a vsync, which
+    // woke the display pipeline (DPU) every 2 s on AOD.
+    val healOn = c.systemAllows
+    LaunchedEffect(healOn) {
+        while (healOn) { delay(2000); c.windowRef.healTuck(st.tucked) }
     }
     // The status bar dips and dims while the cards are out.
     LaunchedEffect(Unit) {
