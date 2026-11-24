@@ -146,9 +146,10 @@ object LockScreen {
         if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
+        if (kgChanged && keyguard && leaving) endLeave()
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
-            if (dozeChanged) l.setDozing(dozing, animate = true)
+            if (dozeChanged && !leaving) l.setDozing(dozing, animate = true)
             l.checkTime()
         }
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
@@ -166,6 +167,89 @@ object LockScreen {
     fun onTransition(from: String, to: String, value: Float, state: String): Unit = guard("transition") {
         transition = "$from>$to ${"%.3f".format(value)} $state"
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
+        if (!active) return@guard
+        val goingAway = (to == "UNDEFINED" || to == "GONE") && from != "UNDEFINED" && from != "GONE" && from != "OCCLUDED"
+        when (state) {
+            "STARTED" -> when {
+                goingAway -> startLeave("$from>$to")
+                // Sleep / wake: our clock, bar and card material start with the stock transition (the
+                // shade's dozing flag comes ~75 ms into a sleep), so the morph runs alongside its fades.
+                // (In a dark room the Pixel pauses AOD: the screen just goes off and the shade's dozing
+                // flag never changes, so these transitions are the only sleep / wake signal there.)
+                from == "LOCKSCREEN" && (to == "AOD" || to == "DOZING") -> { overlay?.layer?.setDozing(true, animate = true); dozedAt = SystemClock.uptimeMillis(); update() }
+                (from == "AOD" || from == "DOZING") && to == "LOCKSCREEN" && !leaving -> { overlay?.layer?.setDozing(false, animate = true); wokeAt = SystemClock.uptimeMillis(); update() }
+            }
+            "CANCELED" -> if (goingAway) endLeave()
+        }
+    }
+
+    // ---------------------------------------------------------------- leaving (unlock)
+
+    /** Unlock in progress: the whole overlay fades / shrinks with the keyguard, then goes away. */
+    @Volatile var leaving = false; private set
+    private var leaveDone = false
+    private var leaveAt = 0L
+    private const val LEAVE_MS = 240L
+
+    /** The keyguard is going away (fingerprint / face wake-and-unlock, unlock collapsing, bouncer done). */
+    private fun startLeave(why: String) {
+        if (leaving) return
+        val o = overlay ?: return
+        if (o.visibility != View.VISIBLE) return
+        leaving = true; leaveDone = false; leaveAt = SystemClock.uptimeMillis()
+        if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: leave ($why) t=${SystemClock.uptimeMillis() % 100000}")
+        collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish()
+        leaveAnim?.cancel()
+        leaveAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = LEAVE_MS
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("leave") { setLeave(a.animatedValue as Float) } }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("leaveEnd") { leaveDone = true; update() } }
+            })
+            start()
+        }
+    }
+    private var leaveAnim: android.animation.ValueAnimator? = null
+    /** Leaving: clock / date / bar alpha (gone in ~170 ms, like the stock lock-screen content). */
+    val leaveMain = androidx.compose.runtime.mutableFloatStateOf(1f)
+    /**
+     * Leaving: our torch / camera discs. Stock's own shortcut buttons (Compose, under ours) fade
+     * and slide away over ~130 ms: ours cover them until then, then go (else they peek through).
+     */
+    val leaveDisc = androidx.compose.runtime.mutableFloatStateOf(1f)
+    private fun setLeave(t: Float) {
+        val m = (t / 0.7f).coerceIn(0f, 1f)
+        leaveMain.floatValue = 1f - (1f - (1f - m) * (1f - m) * (1f - m))
+        val d = ((t - 0.3f) / 0.4f).coerceIn(0f, 1f)
+        leaveDisc.floatValue = 1f - d * d * (3f - 2f * d)
+        overlay?.layer?.invalidate()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+
+    /** Back on the keyguard (relocked / unlock cancelled): the overlay is whole again. */
+    private fun endLeave() {
+        if (!leaving) return
+        leaving = false; leaveDone = false
+        leaveAnim?.cancel(); leaveAnim = null
+        setLeave(0f)
+        overlay?.layer?.setDozing(dozing, animate = false)
+        update()
+    }
+
+    @Volatile var bioController: Any? = null
+
+    /**
+     * BiometricUnlockController.startWakeAndUnlock(mode, source): 1 = wake and unlock (AOD / screen
+     * off), 2 = … while pulsing, 5 = unlock collapsing (awake lock screen), 6 = from a dream,
+     * 3 = show the bouncer, 7 = dismiss the bouncer.
+     */
+    fun onBioUnlock(mode: Int, source: String): Unit = guard("bioUnlock") {
+        Hooks.log("lock: bio unlock mode=$mode source=$source kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
+        // 1 wake-and-unlock, 2 … pulsing, 5 unlock collapsing, 6 from a dream: the keyguard leaves now.
+        if (active && mode in intArrayOf(1, 2, 5, 6)) startLeave("bio mode $mode")
     }
 
     /** The island controller exists: the bar can be built and fed. */
@@ -301,7 +385,12 @@ object LockScreen {
                 name.endsWith("AmbientIndicationContainer") -> ambientRef = WeakReference(v)
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
                 name.endsWith("NotificationIconContainer") -> aodIconsRef = WeakReference(v)
-                name.endsWith("LaunchableLinearLayout") -> if (v !in shortcutViews) shortcutViews += v
+                name.endsWith("LaunchableLinearLayout") -> {
+                    if (v !in shortcutViews) shortcutViews += v
+                    // Our discs replace them (their press / hold scale is mirrored): hidden, so they never
+                    // show through our discs while those fade in on a wake, nor peek around them on a hold.
+                    if (c.lockButtons) hide(v)
+                }
             }
         }
         if (force || holdersInfo == "none") holdersInfo = (0 until handler.childCount).joinToString(",") { i ->
@@ -374,10 +463,12 @@ object LockScreen {
     @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
     private var dozedAt = 0L
+    /** Showing the AOD look: dozing, or asleep / falling asleep per the keyguard transition (AOD paused in the dark). */
+    fun dozeLook(): Boolean = dozing || overlay?.layer?.dozeTarget == true
 
     /** 0..1 over the first ~300 ms after a wake (the stock wallpaper fade-in), 1 otherwise. */
     fun wakeK(): Float {
-        if (dozing || wokeAt == 0L) return 1f
+        if (dozeLook() || wokeAt == 0L) return 1f
         val u = ((SystemClock.uptimeMillis() - wokeAt - WAKE_MATERIAL_DELAY) / WAKE_MATERIAL_MS.toFloat()).coerceIn(0f, 1f)
         return u * u * (3f - 2f * u)
     }
@@ -395,6 +486,8 @@ object LockScreen {
         if (!active) return
         // Keep the stock views hidden (their binders sometimes reset alpha).
         hidden.keys.forEach { if (it.alpha != 0f && !(authenticated && it.javaClass.name.endsWith("DeviceEntryIconView"))) it.alpha = 0f }
+        // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
+        if (leaving && keyguard && SystemClock.uptimeMillis() - leaveAt > 2500L) endLeave()
         val showing = keyguard || dozing
         if (!showing) return
         scan()
@@ -428,7 +521,7 @@ object LockScreen {
         }
         // Only a visible stack on the lock screen decides (on AOD and while waking the stack is
         // hidden: keep the last answer, so the clock doesn't jump big for a moment on wake).
-        val stackLive = !dozing && nssl != null && nssl.isShown && nssl.alpha > 0.5f && SystemClock.uptimeMillis() - wokeAt > 700
+        val stackLive = !dozeLook() && nssl != null && nssl.isShown && nssl.alpha > 0.5f && SystemClock.uptimeMillis() - wokeAt > 700
         val has = rows > 0
         // Debounce: two frames before the clock changes form.
         if (stackLive && has != lastCompact) { compactFrames++; if (compactFrames >= 2) { lastCompact = has; compactFrames = 0 } } else compactFrames = 0
@@ -440,8 +533,11 @@ object LockScreen {
         l.showSheet = false // per-card material instead (CardMaterial)
         if (rows > 0 && sheetOn) { sheetRect.set(left, top, right, bottom); l.setSheet(sheetRect, if (shelf) shelfRect else null) }
         else l.setSheet(null, null)
-        // The few-px gaps between attached cards: blurred like the cards (no tint), so they read as
-        // soft hairlines instead of sharp slivers of wallpaper. Only the gaps, nothing else.
+        // The few-px gaps between attached cards: in stock a crisp separator darker than its (light)
+        // cards. With our dark translucent cards the bare wallpaper there read as a light line that
+        // changed along its length (sharp where the wallpaper does), and pass 5's untinted blur fill
+        // as a light hairline. So: the cards' blur with a darker tint, exactly the gap (no overlap),
+        // the full width but the joint's small corners (those notches stay wallpaper, as in stock).
         gapRects.clear()
         if (rows > 1 && sheetOn && o.translationZ <= 0f) {
             val n = rowSpans.size / 3
@@ -451,7 +547,7 @@ object LockScreen {
                 val a = order[k]; val b = order[k + 1]
                 val g0 = rowSpans[a * 3 + 1]; val g1 = rowSpans[b * 3]
                 if (g1 - g0 in 0.5f..(24f * l.width / 1080f)) {
-                    gapRects += floatArrayOf(left, g0 - 1f, right, g1 + 1f, minOf(rowSpans[a * 3 + 2], rowSpans[b * 3 + 2]) * na)
+                    gapRects += floatArrayOf(left, g0, right, g1, minOf(rowSpans[a * 3 + 2], rowSpans[b * 3 + 2]) * na)
                 }
             }
         }
@@ -476,7 +572,7 @@ object LockScreen {
         l.setCompact(lastCompact, animate = true)
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
         // During the wake-in of the card material, keep the rows redrawing (bounded: ~400 ms).
-        if (!dozing && wokeAt != 0L && SystemClock.uptimeMillis() - wokeAt < WAKE_MATERIAL_DELAY + WAKE_MATERIAL_MS + 40) {
+        if (!dozeLook() && wokeAt != 0L && SystemClock.uptimeMillis() - wokeAt < WAKE_MATERIAL_DELAY + WAKE_MATERIAL_MS + 40) {
             // The card backgrounds are the rows' direct children (NotificationBackgroundView).
             nssl?.let { n -> for (i in 0 until n.childCount) (n.getChildAt(i) as? ViewGroup)?.let { row -> for (j in 0 until row.childCount) row.getChildAt(j).let { if (it.javaClass.name.endsWith("BackgroundView")) it.invalidate() } } }
             l.invalidate()
@@ -804,7 +900,8 @@ object LockScreen {
         val show = active && (keyguard || dozing) && !bouncer && !shadeOpen
         l.setFade(show, animate = true)
         // Off the keyguard the whole overlay is gone (no drawing, no touches over apps).
-        val vis = if (active && (keyguard || dozing)) View.VISIBLE else View.GONE
+        // Leaving (unlock): stays until its fade is over, even after the keyguard flag dropped.
+        val vis = if (active && (keyguard || dozing || (leaving && !leaveDone))) View.VISIBLE else View.GONE
         if (o.visibility != vis) o.visibility = vis
         l.showClock = c.lockClock
         l.showButtons = c.lockButtons
@@ -815,7 +912,7 @@ object LockScreen {
         if (cur == null && stackOpen.value) collapseStack(animate = false)
         barVisible.value = barOn
         animateBarShow(barOn, animate = o.isAttachedToWindow && o.isShown)
-        barDozing.value = dozing
+        barDozing.value = dozeLook()
         val sc = l.width.takeIf { it > 0 }?.let { it / 1080f } ?: 1f
         val r = if (barOn) barRectFor(sc) else null
         l.barRect = r
@@ -824,7 +921,7 @@ object LockScreen {
         l.brackets = barOn && list.size > 1
         l.torchOn = Island.controller?.barActivities()?.any { it.kind == ActivityKind.FLASHLIGHT } == true
         torchState.value = l.torchOn
-        buttonsShown.value = show && c.lockButtons && !dozing
+        buttonsShown.value = show && c.lockButtons && !dozeLook()
         if (l.width > 0) screenW.value = l.width
         val ch = cur as? BarItem.Charge
         l.chargeFill = ch?.let { it.level / 100f } ?: -1f

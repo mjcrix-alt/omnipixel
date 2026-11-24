@@ -105,6 +105,18 @@ object LockHooks {
             }).size
             check(n > 0) { "emitTransition not found" }
         }
+        hook("lockBioUnlock", report) {
+            // Fingerprint / face unlock without the bouncer: wake-and-unlock (from AOD / screen off) or
+            // unlock-collapsing (awake lock screen). Our layers leave in step with the keyguard.
+            val cls = XposedHelpers.findClass("com.android.systemui.statusbar.phone.BiometricUnlockController", cl)
+            XposedBridge.hookAllConstructors(cls, after { LockScreen.bioController = it.thisObject })
+            val n = XposedBridge.hookAllMethods(cls, "startWakeAndUnlock", before { p ->
+                val src = p.args.getOrNull(1) ?: return@before
+                if (!src.javaClass.name.endsWith("BiometricUnlockSource")) return@before
+                LockScreen.onBioUnlock(p.args[0] as Int, src.toString())
+            }).size
+            check(n > 0) { "startWakeAndUnlock not found" }
+        }
         hook("lockNotifBg", report) {
             val cls = XposedHelpers.findClass(NOTIF_BG, cl)
             XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->

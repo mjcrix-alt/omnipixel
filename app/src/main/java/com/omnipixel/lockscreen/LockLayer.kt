@@ -67,6 +67,7 @@ class LockLayer(ctx: Context) : View(ctx) {
     private var dozeFrom = 0f
     private var dozeTo = 0f
     private var dozeStart = 0L
+    private var dozeEndAt = 0L
     /** 0 = big, 1 = compact: a damped spring (retargets keep their velocity, no jumps). */
     private val compactSpring = Spring(COMPACT_RESPONSE, COMPACT_DAMPING)
     private val compactT get() = compactSpring.x
@@ -145,6 +146,8 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
 
     val compactTarget get() = compactTo == 1f
+    /** Heading to / at the AOD look. */
+    val dozeTarget get() = dozeTo == 1f
 
     fun setFade(visible: Boolean, animate: Boolean) {
         fadeTo = if (visible) 1f else 0f
@@ -179,15 +182,19 @@ class LockLayer(ctx: Context) : View(ctx) {
         invalidate()
     }
 
+    /** The separators between attached cards: card blur, darker tint (see LockScreen.frame). */
     private fun drawGaps(c: Canvas) {
         if (gaps.isEmpty() || dozeT > 0.997f) return
         val sh = strongShader ?: run { ensureShaders(); strongShader } ?: return
-        blurPaint.shader = sh
+        // The joint's corners (stock rounds attached cards a little there): left as notches.
+        val jr = 12f * s
         for (g in gaps) {
             val a = g[4] * (1f - dozeT) * (1f - max(stackT, playerScrim())) * LockScreen.wakeK()
             if (a <= 0.003f) continue
-            blurPaint.alpha = a(a)
-            c.drawRect(g[0] + 24f * s, g[1], g[2] - 24f * s, g[3], blurPaint)
+            blurPaint.shader = sh; blurPaint.alpha = a(a)
+            c.drawRect(g[0] + jr, g[1], g[2] - jr, g[3], blurPaint)
+            tintPaint.shader = null; tintPaint.color = GAP_TINT; tintPaint.alpha = a(a * Color.alpha(GAP_TINT) / 255f)
+            c.drawRect(g[0] + jr, g[1], g[2] - jr, g[3], tintPaint)
         }
     }
 
@@ -217,9 +224,12 @@ class LockLayer(ctx: Context) : View(ctx) {
     private fun step(now: Long): Boolean {
         var anim = false
         if (dozeStart != 0L) {
-            val u = ((now - dozeStart) / WAKE_MS.toFloat()).coerceIn(0f, 1f)
-            dozeT = dozeFrom + (dozeTo - dozeFrom) * EASE.getInterpolation(u)
-            if (u >= 1f) { dozeT = dozeTo; dozeStart = 0L } else anim = true
+            // Wake: fill first, fast (xMorph: glass in ~150 ms, done by ~330). Sleep: drains alongside
+            // the stock fade to AOD (its transition runs 500 ms), no pop at the start.
+            val sleep = dozeTo > dozeFrom
+            val u = ((now - dozeStart) / (if (sleep) SLEEP_MS else WAKE_MS).toFloat()).coerceIn(0f, 1f)
+            dozeT = dozeFrom + (dozeTo - dozeFrom) * (if (sleep) SLEEP_EASE else EASE).getInterpolation(u)
+            if (u >= 1f) { dozeT = dozeTo; dozeStart = 0L; dozeEndAt = now } else anim = true
         }
         val dt = if (lastFrame == 0L) 16f else (now - lastFrame).coerceIn(1, 50).toFloat()
         lastFrame = now
@@ -447,13 +457,12 @@ class LockLayer(ctx: Context) : View(ctx) {
             val now = SystemClock.uptimeMillis()
             val animating = step(now)
             // Never on top of apps: only while the keyguard or AOD is up.
-            if (!LockScreen.keyguard && !LockScreen.dozing) { lastFrame = 0L; return }
+            if (!LockScreen.keyguard && !LockScreen.dozing && !LockScreen.leaving) { lastFrame = 0L; return }
             draws++; if (LockScreen.dozing) dozeDraws++
             if (fade > 0.001f) {
                 val scrim = max(stackT, playerScrim())
                 if (scrim > 0.003f) drawScrim(canvas, scrim)
-                // Not the old whole-sheet gap fill (a big empty blurred panel behind the clock and a
-                // translucent block on wake): only the gaps between attached cards.
+                // Only the separators between attached cards (no sheet-wide fill behind the stack).
                 if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGaps(canvas)
                 if (showSheet) drawSheet(canvas)
                 if (showButtons || barRect != null) drawBottom(canvas)
@@ -487,7 +496,9 @@ class LockLayer(ctx: Context) : View(ctx) {
         strongShader?.setLocalMatrix(Matrix().apply { setScale(width / (strongBmp!!.width.toFloat()), height / (strongBmp!!.height.toFloat())) })
     }
 
-    private fun a(f: Float) = (f * fade * 255f).toInt().coerceIn(0, 255)
+    /** Leaving (unlock) factor: the discs' own while they draw ([discPass]), the main one otherwise. */
+    private var discPass = false
+    private fun a(f: Float) = (f * fade * (if (discPass) LockScreen.leaveDisc.floatValue else LockScreen.leaveMain.floatValue) * 255f).toInt().coerceIn(0, 255)
 
     private fun drawClock(canvas: Canvas, now: Long) {
         val dg = digits ?: return
@@ -661,6 +672,7 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
 
     private val btnRect = RectF()
+    private val barMorph = RectF()
 
     /** The charging fill (gradient + fast-charge shimmer) inside [clip]. */
     private fun drawFill(c: Canvas, r: RectF, clip: Path, frac: Float, alpha: Float) {
@@ -690,9 +702,15 @@ class LockLayer(ctx: Context) : View(ctx) {
         ensureShaders()
         val lock = 1f - dozeT
         val sc = s
-        if (showButtons && lock > 0.003f) {
+        if (showButtons && (lock > 0.003f || !LockScreen.dozing)) {
             val d = 126f * sc; val top = 2200f * sc
             val nudge = LockScreen.nudge.floatValue
+            discPass = true
+            // Waking, the discs come at once: stock's (Compose) buttons underneath appear within ~2
+            // frames, and a disc still fading in let their lavender show through. Sleeping: they fade.
+            // Not dozing and not in a running sleep morph: whole (also on a screen that AOD-paused off,
+            // so they are there on the first frame of the wake).
+            val discA = if (dozeTo == 0f || (!LockScreen.dozing && dozeStart == 0L && SystemClock.uptimeMillis() - dozeEndAt > 1000L)) 1f else lock
             for (left in floatArrayOf(42f * sc, width - 42f * sc - d)) {
                 btnRect.set(left, top, left + d, top + d)
                 // Press / hold: follow the stock button's own feedback (it scales; ours covers it).
@@ -703,10 +721,11 @@ class LockLayer(ctx: Context) : View(ctx) {
                 val on = torchOn && left < width / 2
                 // 5 px larger than the stock button underneath, so a goo nudge never uncovers its edge.
                 btnRect.inset(-5f * sc, -5f * sc)
-                drawBlurShape(c, btnRect, btnRect.width() / 2, Color.argb(107, 20, 34, 54), lock)
+                drawBlurShape(c, btnRect, btnRect.width() / 2, Color.argb(107, 20, 34, 54), discA)
                 btnRect.inset(5f * sc, 5f * sc)
-                if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * lock); c.drawOval(btnRect, tintPaint) }
+                if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * discA); c.drawOval(btnRect, tintPaint) }
             }
+            discPass = false
         }
         if (barShow <= 0.001f || lastBar.isEmpty) return
         val k = LockScreen.barShowScale(barShow)
@@ -736,14 +755,15 @@ class LockLayer(ctx: Context) : View(ctx) {
         val gm = LockScreen.gooM.floatValue
         val gooing = barA > 0.003f && gm > 0.0005f && dozeT < 0.003f && drawGoo(c, r, gm, LockScreen.gooDir.intValue, barA)
         if (!gooing && barA > 0.003f) {
-            // No charge fill under the text (it cut / recoloured the line): the level is a ring in the content.
-            drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), barA)
+            // One shape between the lock capsule (blurred material) and the AOD outline (30 px wider
+            // each side, burn-in offset): the rect, offset, fill and rim all follow dozeT together.
+            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, burnY * dozeT) }
+            drawBlurShape(c, o, o.height() / 2, Color.argb(117, 20, 34, 54), barA)
         }
         drawnFill = chargeFill
-        if (dozeT > 0.003f) {
+        if (dozeT > 0.003f && showA > 0.003f) {
             // AOD: dim outline capsule (no blur), a thin fill line for charging.
-            val o = RectF(r.left - 30f * sc, r.top, r.right + 30f * sc, r.bottom)
-            o.offset(burnX * dozeT, burnY * dozeT)
+            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, burnY * dozeT) }
             rimPaint.strokeWidth = 3.6f * sc; rimPaint.color = Color.rgb(235, 242, 250); rimPaint.alpha = a(0.35f * dozeT * showA)
             c.drawRoundRect(o, o.height() / 2, o.height() / 2, rimPaint)
             if (chargeFill >= 0f) {
@@ -757,12 +777,15 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
 
     companion object {
-        const val WAKE_MS = 300L
+        const val WAKE_MS = 330L
+        const val SLEEP_MS = 440L
+        private val SLEEP_EASE = PathInterpolator(0.4f, 0f, 0.2f, 1f)
         /** Big <-> compact spring: ~0.55 s period, a little under critical (about 2 % overshoot). */
         const val COMPACT_RESPONSE = 0.55f
         const val COMPACT_DAMPING = 0.78f
         const val TICK_MS = 600L
-        const val GOO_MS = 270L
+        /** Card separators: darker than the cards' own tint (argb(104, 28, 38, 58)), like stock's dark gap. */
+        val GAP_TINT = Color.argb(160, 8, 12, 20)
         /** px (at 1080) the capsule rises while the stack lifts out of it. */
         const val STACK_LIFT = 40f
         /**

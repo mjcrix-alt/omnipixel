@@ -113,7 +113,7 @@ private fun Buttons() {
             // Goo swipe: the button on the bud's side is pushed a few px (LockLayer moves the disc).
             val n = LockScreen.nudge.floatValue
             IntOffset((x + if (n * nudgeSide > 0f) n else 0f).roundToInt(), (2200f * sc).roundToInt())
-        }.size(size).graphicsLayer { alpha = a; val k = LockScreen.btnScale[if (left) 0 else 1].floatValue; scaleX = k; scaleY = k }, contentAlignment = Alignment.Center) {
+        }.size(size).graphicsLayer { alpha = a * LockScreen.leaveDisc.floatValue; val k = LockScreen.btnScale[if (left) 0 else 1].floatValue; scaleX = k; scaleY = k }, contentAlignment = Alignment.Center) {
             val icon = if (left) Icons.Rounded.FlashlightOn else Icons.Rounded.PhotoCamera
             Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(if (left && torch) Color(0xFF17283C) else Color.White),
                 modifier = Modifier.size(size * 0.44f))
@@ -178,7 +178,8 @@ private fun Bar() {
         val xActive = st.xprev != null
         // The AOD burn-in offset eases in / out with the wake / sleep (as LockLayer's dozeT, 300 ms).
         val dozeK by androidx.compose.animation.core.animateFloatAsState(if (aod) 1f else 0f,
-            androidx.compose.animation.core.tween(LockLayer.WAKE_MS.toInt(), easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)), label = "burn")
+            if (aod) androidx.compose.animation.core.tween(LockLayer.SLEEP_MS.toInt(), easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
+            else androidx.compose.animation.core.tween(LockLayer.WAKE_MS.toInt(), easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)), label = "burn")
         val burnX = LockScreen.burnState.value.first * dozeK
         val burnY = LockScreen.burnState.value.second * dozeK
         val lobes = remember { Goo.Lobes() }
@@ -237,7 +238,7 @@ private fun Bar() {
                     val sb = LockScreen.stackLift(stackT.floatValue) * 14f * u / 3f
                     renderEffect = if (sb > 0.5f) androidx.compose.ui.graphics.BlurEffect(sb, sb, androidx.compose.ui.graphics.TileMode.Decal) else null
                     // A two-layer cross-fade animates its layers inside; this one only follows stack / show.
-                    alpha = (if (xActive || st.fadeStart == 0L) 1f else f.coerceIn(0f, 1f)) * stackA
+                    alpha = (if (xActive || st.fadeStart == 0L) 1f else f.coerceIn(0f, 1f)) * stackA * LockScreen.leaveMain.floatValue
                     translationX = if (!xActive && st.slide && st.fadeStart != 0L) (1f - f) * 18f * u else 0f
                     // Stack: the content lifts with the blurring capsule (LockLayer moves the capsule the same way).
                     val lift = LockScreen.stackLift(stackT.floatValue)
@@ -260,11 +261,23 @@ private fun Bar() {
                 // Fraction from the composition's own frame tick (recomposes every frame meanwhile).
                 val fRaw = FADE.getInterpolation(((tick.longValue.coerceAtLeast(st.fadeStart) - st.fadeStart) / FADE_MS.toFloat()).coerceIn(0f, 1f))
                 val fx = fRaw.coerceIn(0f, 1f)
-                androidx.compose.runtime.key("old") { Box(Modifier.fillMaxSize().graphicsLayer(alpha = 1f - fx), contentAlignment = Alignment.CenterStart) { content(xp, st.xprevAod) } }
-                // Slide / scale keep the curve's small overshoot (the springy settle).
-                val slideX = if (st.slide) (1f - fRaw) * 18f * u else 0f
-                val sk = 0.96f + 0.04f * fRaw
-                androidx.compose.runtime.key("new") { Box(Modifier.fillMaxSize().graphicsLayer(alpha = fx, translationX = slideX, scaleX = sk, scaleY = sk), contentAlignment = Alignment.CenterStart) { content(item, aod) } }
+                if (st.slide) {
+                    // A different item (e.g. the AOD song <-> the lock screen's charging): one after the
+                    // other with a blur, never two texts on top of each other.
+                    val lin = ((tick.longValue.coerceAtLeast(st.fadeStart) - st.fadeStart) / FADE_MS.toFloat()).coerceIn(0f, 1f)
+                    val outA = 1f - smooth(lin / 0.45f); val inA = smooth((lin - 0.35f) / 0.65f)
+                    val outB = (1f - outA) * 12f * u / 2.917f; val inB = (1f - inA) * 12f * u / 2.917f
+                    androidx.compose.runtime.key(xp.id + "@x") { Box(Modifier.fillMaxSize().graphicsLayer {
+                        alpha = outA; renderEffect = if (outB > 0.5f) androidx.compose.ui.graphics.BlurEffect(outB, outB, androidx.compose.ui.graphics.TileMode.Decal) else null
+                    }, contentAlignment = Alignment.CenterStart) { content(xp, st.xprevAod) } }
+                    androidx.compose.runtime.key(item.id) { Box(Modifier.fillMaxSize().graphicsLayer {
+                        alpha = inA; renderEffect = if (inB > 0.5f) androidx.compose.ui.graphics.BlurEffect(inB, inB, androidx.compose.ui.graphics.TileMode.Decal) else null
+                    }, contentAlignment = Alignment.CenterStart) { content(item, aod) } }
+                } else {
+                    // Same item, AOD <-> lock layout (same places): a plain cross-fade.
+                    androidx.compose.runtime.key("old") { Box(Modifier.fillMaxSize().graphicsLayer(alpha = 1f - fx), contentAlignment = Alignment.CenterStart) { content(xp, st.xprevAod) } }
+                    androidx.compose.runtime.key(item.id) { Box(Modifier.fillMaxSize().graphicsLayer(alpha = fx), contentAlignment = Alignment.CenterStart) { content(item, aod) } }
+                }
             } else {
                 // Goo hand-off: the leaving item in the old lobe, the new one in the leading lobe.
                 // While dragging (bud) / absorbing back, the one item lives in the old lobe. Keyed by
@@ -362,6 +375,7 @@ internal fun Modifier.strictTap(key: Any?, onTap: () -> Unit): Modifier = pointe
 /** Per-bar animation bookkeeping (plain fields: read in composition / layer blocks, driven by a frame tick). */
 private class BarAnim { var rect: android.graphics.RectF? = null; var shown: String? = null; var slide = true; var xprev: BarItem? = null; var xprevAod = false; var lastAod = false; var last: BarItem? = null; var fadeStart = 0L }
 private const val FADE_MS = 340L
+private fun smooth(x: Float): Float { val t = x.coerceIn(0f, 1f); return t * t * (3f - 2f * t) }
 /** Cross-fade: a spring with a small overshoot (as the old spring(0.75, 420)). */
 private val FADE = android.view.animation.PathInterpolator(0.25f, 1.1f, 0.4f, 1f)
 
