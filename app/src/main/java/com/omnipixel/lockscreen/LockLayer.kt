@@ -475,6 +475,14 @@ class LockLayer(ctx: Context) : View(ctx) {
                 }
             }
             if (animating) postInvalidateOnAnimation() else lastFrame = 0L
+            // Clock visibility on this frame (LOCK_DEBUG trace / PING): why it would not show.
+            val cs = when {
+                !showClock -> "off"
+                digits == null -> "noDigits"
+                cur[1] < 0 -> "noTime"
+                else -> "a=" + "%.1f".format(fade * LockScreen.leaveMain.floatValue)
+            }
+            if (cs != clockState) { val was = clockState; clockState = cs; if (LockScreen.tracing() || cs.startsWith("no") || was.startsWith("no")) com.omnipixel.xposed.Hooks.log("lock: tr clock $cs doze=${"%.2f".format(dozeT)} t=${now % 100000}") }
         } catch (t: Throwable) {
             LockScreen.fail("draw", t)
         }
@@ -483,6 +491,7 @@ class LockLayer(ctx: Context) : View(ctx) {
     /** Bottom of the clock block (date line included) in px, for placing the card stack under it. */
     fun clockBottom(): Float = lerp(930f * s, (310f + COMPACT_DY) * s, compactT.coerceIn(0f, 1f))
 
+    @Volatile var clockState = "none"
     /** Debug (PING): our draws in total and while dozing (the AOD budget is ~1 a minute). */
     var draws = 0L; private set
     var dozeDraws = 0L; private set
@@ -704,7 +713,6 @@ class LockLayer(ctx: Context) : View(ctx) {
         val sc = s
         if (showButtons && (lock > 0.003f || !LockScreen.dozing)) {
             val d = 126f * sc; val top = 2200f * sc
-            val nudge = LockScreen.nudge.floatValue
             discPass = true
             // Waking, the discs come at once: stock's (Compose) buttons underneath appear within ~2
             // frames, and a disc still fading in let their lavender show through. Sleeping: they fade.
@@ -716,13 +724,11 @@ class LockLayer(ctx: Context) : View(ctx) {
                 // Press / hold: follow the stock button's own feedback (it scales; ours covers it).
                 val bk = LockScreen.btnScale[if (left < width / 2) 0 else 1].floatValue
                 if (bk != 1f) btnRect.inset(d * (1f - bk) / 2f, d * (1f - bk) / 2f)
-                // Only the button on the bud's side moves.
-                if ((nudge > 0f) == (left > width / 2)) btnRect.offset(nudge, 0f)
+                // Goo lean / shove, capsule kicks, stock's tap shake (LockScreen.discDx). Stock's own button
+                // no longer draws (its composable is alpha 0), so ours can move freely.
+                btnRect.offset(LockScreen.discDx(if (left < width / 2) 0 else 1), 0f)
                 val on = torchOn && left < width / 2
-                // 5 px larger than the stock button underneath, so a goo nudge never uncovers its edge.
-                btnRect.inset(-5f * sc, -5f * sc)
                 drawBlurShape(c, btnRect, btnRect.width() / 2, Color.argb(107, 20, 34, 54), discA)
-                btnRect.inset(5f * sc, 5f * sc)
                 if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * discA); c.drawOval(btnRect, tintPaint) }
             }
             discPass = false

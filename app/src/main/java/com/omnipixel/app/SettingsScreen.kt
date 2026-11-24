@@ -114,8 +114,10 @@ fun SettingsScreen(
                             if (cfg.lockNowPlaying) {
                                 SwitchRow("Identify songs automatically", "When Pixel offers \"See what's playing\", tap it for you (once per detected song)",
                                     cfg.lockAutoIdentify) { update(cfg.copy(lockAutoIdentify = it)) }
-                                SwitchRow("Hide mic indicator for song identification", "Only for Now Playing / Android System Intelligence during an automatic identification",
+                                SwitchRow("Hide mic indicator for song identification", "Only while a song is being identified (the Google app listens for ~3 s); any other mic use still shows",
                                     cfg.lockHideIdMic) { update(cfg.copy(lockHideIdMic = it)) }
+                                SwitchRow("Vibrate when a song is recognised", "Now Playing buzzes when \"See what's playing\" finds the song; off mutes that buzz",
+                                    cfg.lockNpVibrate) { update(cfg.copy(lockNpVibrate = it)) }
                             }
                         }
                         SwitchRow("Blurred buttons", "Torch and camera as blurred tinted circles (touch & hold as before)",

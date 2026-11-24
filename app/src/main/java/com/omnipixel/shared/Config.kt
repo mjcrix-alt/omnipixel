@@ -152,6 +152,8 @@ data class Config(
     val lockAutoIdentify: Boolean = true,
     /** Hide the microphone indicator while an automatic song identification runs (Now Playing / ASI only). */
     val lockHideIdMic: Boolean = false,
+    /** Let Now Playing vibrate when a song lookup ("See what's playing") finds the song. Off: we mute that one buzz. */
+    val lockNpVibrate: Boolean = false,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -194,6 +196,7 @@ data class Config(
         put("lockNowPlaying", lockNowPlaying)
         put("lockAutoIdentify", lockAutoIdentify)
         put("lockHideIdMic", lockHideIdMic)
+        put("lockNpVibrate", lockNpVibrate)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
         put("hideIslandIcons", hideIslandIcons)
@@ -254,6 +257,7 @@ data class Config(
                     lockNowPlaying = o.optBoolean("lockNowPlaying", d.lockNowPlaying),
                     lockAutoIdentify = o.optBoolean("lockAutoIdentify", d.lockAutoIdentify),
                     lockHideIdMic = o.optBoolean("lockHideIdMic", d.lockHideIdMic),
+                    lockNpVibrate = o.optBoolean("lockNpVibrate", d.lockNpVibrate),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),

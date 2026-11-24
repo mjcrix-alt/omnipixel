@@ -117,6 +117,36 @@ object LockHooks {
             }).size
             check(n > 0) { "startWakeAndUnlock not found" }
         }
+        hook("lockShortcutHide", report) {
+            // A17 draws the torch / camera shortcuts in Compose (ShortcutElementProvider.KeyguardShortcut;
+            // the LaunchableLinearLayouts are 0x0 leftovers). The button itself (background, icon, the
+            // shake / press graphicsLayer) is the content lambda KeyguardShortcut hands to Expandable
+            // (ShortcutElementProvider$$ExternalSyntheticLambda4, its modifier in field f$2; the composable's
+            // own modifier parameter only reaches a placeholder Box). Our discs replace the button: that
+            // modifier gets alpha(0) once per lambda (drawing only; touches, hold-to-use and its haptics
+            // stay stock), so ours can move (goo, kicks, shake) without uncovering it.
+            val alpha = XposedHelpers.findClass("androidx.compose.ui.draw.AlphaKt", cl)
+                .getDeclaredMethod("alpha", XposedHelpers.findClass("androidx.compose.ui.Modifier", cl), Float::class.javaPrimitiveType)
+            val lam = XposedHelpers.findClass("com.android.systemui.keyguard.ui.composable.elements.ShortcutElementProvider\$\$ExternalSyntheticLambda4", cl)
+            val wrapped = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+            val n = XposedBridge.hookAllMethods(lam, "invoke", before { p ->
+                if (!LockScreen.active || !LockScreen.config.lockButtons || !wrapped.add(p.thisObject)) return@before
+                val m = XposedHelpers.getObjectField(p.thisObject, "f\$2") ?: return@before
+                XposedHelpers.setObjectField(p.thisObject, "f\$2", alpha.invoke(null, m, 0f))
+                shortcutHits++; Hooks.status["lockShortcutHideHits"] = "$shortcutHits"
+            }).size
+            check(n > 0) { "shortcut content lambda not found" }
+        }
+        hook("lockShortcutShake", report) {
+            // Tap without holding: stock shakes its (now invisible) button; our disc mirrors that Animatable.
+            val cls = XposedHelpers.findClass("com.android.systemui.keyguard.ui.composable.elements.ShortcutElementProvider\$FailureAnimation\$1\$1", cl)
+            val n = XposedBridge.hookAllMethods(cls, "invokeSuspend", before { p ->
+                val o = p.thisObject
+                if (XposedHelpers.getIntField(o, "label") != 0 || !XposedHelpers.getBooleanField(o, "\$triggerFailed")) return@before
+                XposedHelpers.getObjectField(o, "\$xAnimation")?.let { LockScreen.onStockShake(it) }
+            }).size
+            check(n > 0) { "FailureAnimation invokeSuspend not found" }
+        }
         hook("lockNotifBg", report) {
             val cls = XposedHelpers.findClass(NOTIF_BG, cl)
             XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->
@@ -126,6 +156,7 @@ object LockHooks {
     }
 
     @Volatile var keyErr = "none"
+    @Volatile private var shortcutHits = 0
     /** NotificationEntry's key (the first failure is kept in [keyErr] for the status dump). */
     private fun entryKey(e: Any?): String? = try {
         // A17: PipelineEntry.key is a plain field (R8 removed getKey()); older builds have the getter.

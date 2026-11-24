@@ -78,8 +78,17 @@ object LockScreen {
     val buttonsShown = mutableStateOf(false)
     val torchState = mutableStateOf(false)
     val screenW = mutableStateOf(1080)
-    /** Goo swipe: the camera / torch button's push (px, signed). */
+    /** Goo swipe: the camera / torch button on the bud's side ([nudgeSide]) moves this far (px, screen x, signed). */
     val nudge = androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** 0 = torch (left), 1 = camera (right): the disc [nudge] moves. */
+    val nudgeSide = androidx.compose.runtime.mutableIntStateOf(1)
+    /** Both discs pushed outward (px): the capsule appearing / leaving, the stack lifting out of it. */
+    val discPush = androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** Stock's "touch & hold" shake (px), mirrored on our disc of that side (stock's own button doesn't draw). */
+    val shakeX = arrayOf(androidx.compose.runtime.mutableFloatStateOf(0f), androidx.compose.runtime.mutableFloatStateOf(0f))
+    /** Horizontal offset (px) of the torch (0) / camera (1) disc and glyph. */
+    fun discDx(side: Int): Float = (if (nudgeSide.intValue == side) nudge.floatValue else 0f) +
+        (if (side == 0) -discPush.floatValue else discPush.floatValue) + shakeX[side].floatValue
 
     // Stage 2: tap the bar -> its activities as a stack of cards (0 = bar, 1 = stack).
     val stackOpen = mutableStateOf(false)
@@ -96,11 +105,15 @@ object LockScreen {
 
     // ---------------------------------------------------------------- entry points
 
+    fun context(): Context? = ctx
+
     fun start(ctx: Context) {
         if (started) return
         started = true
         this.ctx = ctx
         guard("start") {
+            // A song lookup's haptic mute cut short by a SystemUI restart: put the owner's value back.
+            Haptics.restore()
             Charging.start(ctx) { onItemsChanged() }
             registerTime(ctx)
             // Testing: `am broadcast -a com.omnipixel.LOCK_DEBUG -p com.android.systemui --es mode off|on|npoffer|npclear|fakemedia|fakemediaoff|big|compact|auto`
@@ -121,6 +134,7 @@ object LockScreen {
                         return@guard
                     }
                     if (mode == "trace") { traceUntil = SystemClock.uptimeMillis() + 30_000L; return@guard }
+                    if (mode == "lookuptest") { NowPlaying.debugLookup(); return@guard }
                     debugOff = mode == "off"
                     if (debugOff) detach() else ensureAttached()
                     update()
@@ -146,12 +160,13 @@ object LockScreen {
         if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
-        if (kgChanged && keyguard && leaving) endLeave()
+        if (kgChanged && keyguard) { if (leaving) endLeave() else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
             if (dozeChanged && !leaving) l.setDozing(dozing, animate = true)
             l.checkTime()
         }
+        if (dozeChanged && dozing) setAway(0f)
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack / player only live on the awake lock screen.
         if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
@@ -161,6 +176,7 @@ object LockScreen {
 
     /** LOCK_DEBUG trace: log every keyguard transition step (and our state) until then. */
     @Volatile private var traceUntil = 0L
+    fun tracing() = SystemClock.uptimeMillis() < traceUntil
     @Volatile var transition = "none"; private set
 
     /** A keyguard transition step (KeyguardTransitionRepositoryImpl.emitTransition). */
@@ -168,7 +184,34 @@ object LockScreen {
         transition = "$from>$to ${"%.3f".format(value)} $state"
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
         if (!active) return@guard
-        val goingAway = (to == "UNDEFINED" || to == "GONE") && from != "UNDEFINED" && from != "GONE" && from != "OCCLUDED"
+        // Flexiglass reports every scene change away from the lock screen (shade, bouncer, unlock) as
+        // LOCKSCREEN>UNDEFINED: that is not an unlock (pass 6 treated it as one: the shade / bouncer
+        // started a "leave" that nothing ended until the 2.5 s safety, so the clock stayed away for up
+        // to 2.5 s after the shade closed or the bouncer was cancelled). It now fades us with its
+        // value instead; real unlocks come from the biometric hook or a transition to GONE.
+        // Going: gone by 40 % of the scene's progress. Coming back: whole by 60 %, never dipping (closing
+        // the shade, Flexiglass cancels at ~0.5 and replays LOCKSCREEN>UNDEFINED 0.49 STARTED + 1.0
+        // FINISHED in the same millisecond before restarting the return: ignored, as it has no RUNNING step).
+        val scene = (from == "LOCKSCREEN" && to == "UNDEFINED") || (from == "UNDEFINED" && to == "LOCKSCREEN")
+        if (scene) sceneAt = SystemClock.uptimeMillis()
+        if (from == "LOCKSCREEN" && to == "UNDEFINED") when (state) {
+            "STARTED" -> awayRun = 0f
+            "RUNNING" -> { awayRun = maxOf(awayRun, value); setAway(1f - (1f - (value / 0.4f).coerceIn(0f, 1f))) }
+            "FINISHED" -> if (awayRun > 0.25f) setAway(1f)
+            "CANCELED" -> setAway(0f)
+        } else if (from == "UNDEFINED" && to == "LOCKSCREEN") {
+            when (state) {
+                "STARTED", "RUNNING" -> setAway(minOf(away, 1f - (value / 0.6f).coerceIn(0f, 1f)))
+                "FINISHED" -> { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+            }
+            if (state == "STARTED" && leaving && keyguard) endLeave()
+        }
+        // Leaving the shade / bouncer some other way (screen off straight from the shade: UNDEFINED>AOD /
+        // DOZING, an occluding app…): the lock screen comes back whole. Without this, away stayed 1 and
+        // our clock, bar and discs were missing on the next AOD and lock screen until a later return.
+        if (from == "UNDEFINED" && to != "LOCKSCREEN" && to != "UNDEFINED" && to != "GONE" && state == "STARTED") { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+        if (scene && state != "RUNNING") update()
+        val goingAway = to == "GONE" && from != "UNDEFINED" && from != "GONE" && from != "OCCLUDED"
         when (state) {
             "STARTED" -> when {
                 goingAway -> startLeave("$from>$to")
@@ -220,13 +263,30 @@ object LockScreen {
      * and slide away over ~130 ms: ours cover them until then, then go (else they peek through).
      */
     val leaveDisc = androidx.compose.runtime.mutableFloatStateOf(1f)
+    private var leaveT = 0f
     private fun setLeave(t: Float) {
+        leaveT = t
         val m = (t / 0.7f).coerceIn(0f, 1f)
-        leaveMain.floatValue = 1f - (1f - (1f - m) * (1f - m) * (1f - m))
-        val d = ((t - 0.3f) / 0.4f).coerceIn(0f, 1f)
-        leaveDisc.floatValue = 1f - d * d * (3f - 2f * d)
+        // The shade / bouncer scene taking over (away, already eased by onTransition).
+        val aw = 1f - away
+        leaveMain.floatValue = (1f - (1f - (1f - m) * (1f - m) * (1f - m))) * aw
+        // Stock's shortcut buttons no longer draw (hidden in their composable): the discs leave with the rest.
+        leaveDisc.floatValue = (1f - m) * (1f - m) * aw
         overlay?.layer?.invalidate()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+    /** Progress of a scene (shade, bouncer) taking over from the lock screen (0 = ours shows). */
+    @Volatile var away = 0f; private set
+    private var awayRun = 0f
+    private var awayBackAt = 0L
+    private var sceneAt = 0L
+    private fun setAway(v: Float) {
+        val a = v.coerceIn(0f, 1f)
+        if (a == away) return
+        val edge = a == 0f || away == 0f
+        away = a
+        setLeave(leaveT)
+        if (edge) update()
     }
 
     /** Back on the keyguard (relocked / unlock cancelled): the overlay is whole again. */
@@ -234,6 +294,7 @@ object LockScreen {
         if (!leaving) return
         leaving = false; leaveDone = false
         leaveAnim?.cancel(); leaveAnim = null
+        if (keyguard) away = 0f
         setLeave(0f)
         overlay?.layer?.setDozing(dozing, animate = false)
         update()
@@ -270,8 +331,13 @@ object LockScreen {
             ".clocks." in name || ".clocks." in (inner?.javaClass?.name ?: "") -> if (c.lockClock) hide(v)
             name.endsWith("BcSmartspaceView") || name.endsWith("DateSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
             name.endsWith("DeviceEntryIconView") -> if (c.lockHideFingerprint) hide(v)
+            // Pixel's Now Playing line: the bar shows Now Playing, so the stock line never shows (lock
+            // and AOD), from its first frame after a SystemUI start.
+            name.endsWith("AmbientIndicationContainer") -> { ambientRef = WeakReference(v); if (handlesNowPlaying()) hide(v) }
         }
     }
+    /** Our bar shows Pixel's Now Playing: the stock line stays hidden whatever the bar shows right now. */
+    fun handlesNowPlaying() = active && config.lockBar && config.lockNowPlaying
     private val classified: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
     /** An island pop-up (Bluetooth connected, …) while locked: a brief message in the bar. */
@@ -382,7 +448,7 @@ object LockScreen {
                 name.endsWith("BcSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
                 name.endsWith("DateSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
                 name.endsWith("DeviceEntryIconView") -> if (c.lockHideFingerprint) hide(v)
-                name.endsWith("AmbientIndicationContainer") -> ambientRef = WeakReference(v)
+                name.endsWith("AmbientIndicationContainer") -> { ambientRef = WeakReference(v); if (handlesNowPlaying()) hide(v) }
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
                 name.endsWith("NotificationIconContainer") -> aodIconsRef = WeakReference(v)
                 name.endsWith("LaunchableLinearLayout") -> {
@@ -409,7 +475,7 @@ object LockScreen {
 
     private fun hide(v: View) {
         hidden[v] = Unit
-        if (authenticated && v.javaClass.name.endsWith("DeviceEntryIconView")) return
+        if (entryRevealed && v.javaClass.name.endsWith("DeviceEntryIconView")) return
         if (v.alpha != 0f) v.alpha = 0f
     }
 
@@ -435,22 +501,64 @@ object LockScreen {
     private val shortcutViews: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
     /** Our discs' scale, left (torch) / right (camera), following the stock buttons' feedback. */
     val btnScale = arrayOf(androidx.compose.runtime.mutableFloatStateOf(1f), androidx.compose.runtime.mutableFloatStateOf(1f))
-    private fun subtreeScale(v: View, depth: Int): Float {
-        var m = v.scaleX
-        if (v is ViewGroup && depth < 4) { var c = 1f; for (i in 0 until v.childCount) c = maxOf(c, subtreeScale(v.getChildAt(i), depth + 1)); m *= c }
-        return m
-    }
-    private fun mirrorShortcuts(l: LockLayer) {
-        var changed = false
-        for (v in shortcutViews) {
-            if (!v.isShown || v.width <= 0) continue
-            v.getLocationOnScreen(locTmp)
-            val side = if (locTmp[0] + v.width / 2 < l.width / 2) 0 else 1
-            val k = (subtreeScale(v, 0) * (if (v.isPressed) 0.94f else 1f)).coerceIn(0.7f, 1.4f)
-            if (kotlin.math.abs(btnScale[side].floatValue - k) > 0.002f) { btnScale[side].floatValue = k; changed = true }
+    // ---- torch / camera discs: stock shake mirrored (no press scale: the overlay never sees the UP of a touch it didn't take)
+
+    private var lastDownSide = -1
+    private var lastDownAt = 0L
+    /** Which disc (0 torch, 1 camera) is under screen point x, y, or -1. */
+    private fun discAt(x: Float, y: Float): Int {
+        val w = overlay?.layer?.width?.takeIf { it > 0 } ?: return -1
+        val sc = w / 1080f
+        val d = 126f * sc; val top = 2200f * sc; val slack = 24f * sc
+        if (y < top - slack || y > top + d + slack) return -1
+        return when {
+            x in (42f * sc - slack)..(42f * sc + d + slack) -> 0
+            x in (w - 42f * sc - d - slack)..(w - 42f * sc + slack) -> 1
+            else -> -1
         }
-        if (changed) { l.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
     }
+    /** Every touch down on the lock screen (LockOverlay sees it before the stock buttons). */
+    fun onScreenDown(x: Float, y: Float): Unit = guard("screenDown") {
+        if (!active || !config.lockButtons || dozeLook() || !keyguard) return@guard
+        val side = discAt(x, y)
+        lastDownSide = side; lastDownAt = SystemClock.uptimeMillis()
+    }
+
+    private var shakeAnim: android.animation.ValueAnimator? = null
+    /**
+     * Stock's "touch & hold to use" shake started (ShortcutElementProvider.FailureAnimation: an
+     * Animatable<Offset>, 3 cycles in 285 ms; the button moves ±16 px at 1080). Its button no longer draws, so our disc
+     * of the tapped side follows that Animatable's x on every frame: same timing, same amplitude.
+     */
+    fun onStockShake(animatable: Any): Unit = guard("stockShake") {
+        if (!active || !config.lockButtons) return@guard
+        val side = if (SystemClock.uptimeMillis() - lastDownAt < 3000L && lastDownSide >= 0) lastDownSide else return@guard
+        shakeAnim?.cancel()
+        val packed = runCatching { animatable.javaClass.getMethod("getValue") }.getOrNull()
+        shakeAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("shake") {
+                val v = packed?.invoke(animatable)
+                val x = v?.let { offsetX(it) } ?: 0f
+                // The Animatable's x is the button's offset in px (A/B p7-shake: stock and ours ±16 px at 1080).
+                shakeX[side].floatValue = if (a.animatedFraction >= 1f) 0f else x
+                overlay?.layer?.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            } }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) { shakeX[side].floatValue = 0f; overlay?.layer?.invalidate() }
+            })
+            start()
+        }
+        Hooks.log("lock: stock shake side=$side")
+    }
+    /** x of a boxed Compose Offset (packed floats: x in the high 32 bits). */
+    private fun offsetX(o: Any): Float? = runCatching {
+        if (o is Float) return@runCatching o
+        val f = o.javaClass.getDeclaredField("packedValue").apply { isAccessible = true }
+        java.lang.Float.intBitsToFloat((f.getLong(o) ushr 32).toInt())
+    }.getOrNull()
+
     /** Top of the AOD notification icons (px at 1080): ~60 px under the compact clock's date line. */
     private const val AOD_ICONS_TOP = 520f
     private val sheetRect = RectF()
@@ -485,7 +593,9 @@ object LockScreen {
         val l = o.layer
         if (!active) return
         // Keep the stock views hidden (their binders sometimes reset alpha).
-        hidden.keys.forEach { if (it.alpha != 0f && !(authenticated && it.javaClass.name.endsWith("DeviceEntryIconView"))) it.alpha = 0f }
+        hidden.keys.forEach { if (it.alpha != 0f && !(entryRevealed && it.javaClass.name.endsWith("DeviceEntryIconView"))) it.alpha = 0f }
+        // Hidden stock views whose binder made them VISIBLE again over INVISIBLE (Now Playing): keep invisible.
+        ambientRef?.get()?.let { a -> if (a in hidden && a.visibility == View.VISIBLE) a.visibility = View.INVISIBLE }
         // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
         if (leaving && keyguard && SystemClock.uptimeMillis() - leaveAt > 2500L) endLeave()
         val showing = keyguard || dozing
@@ -559,7 +669,7 @@ object LockScreen {
         // else the clock went big and back to compact on every sleep.
         if (dozing && SystemClock.uptimeMillis() - dozedAt > 1200) lastCompact = aodIcons
         forceCompact?.let { lastCompact = it }
-        if (!dozing) mirrorShortcuts(l)
+        // (Shake of the discs: onScreenDown / onStockShake; stock's buttons don't draw.)
         // AOD notification icons: Flexiglass puts them ~290 px under our (shorter) clock; bring them
         // up to ~60 px under its date line. Both move with the same burn-in offset.
         aodIconsRef?.get()?.let { ic ->
@@ -583,7 +693,8 @@ object LockScreen {
         val amb = ambientRef?.get()
         val hasMedia = items.value.any { it is BarItem.Act && it.a.kind == ActivityKind.MEDIA || it is BarItem.Song }
         if (stackT.floatValue > 0f || LockPlayer.t.floatValue > 0f) applyFold()
-        if (amb != null) {
+        if (amb != null && amb !in hidden) {
+            // (Now Playing off in our bar: the stock line only gives way while the bar shows media.)
             val want = if (barOn && hasMedia) 0f else 1f
             if (amb.alpha != want) amb.alpha = want
             val vis = if (want == 0f) View.INVISIBLE else View.VISIBLE
@@ -629,17 +740,27 @@ object LockScreen {
      */
     private var lastAuthCheck = 0L
     @Volatile var authenticated = false; private set
+    /** The stock entry icon is shown (only the open padlock after face / trust unlock, see [deviceEntry]). */
+    @Volatile var entryRevealed = false; private set
+    private var authSince = 0L
     private fun deviceEntry() {
         val now = SystemClock.uptimeMillis()
-        if (now - lastAuthCheck < 250) return
-        lastAuthCheck = now
-        val km = ctx?.getSystemService(android.app.KeyguardManager::class.java) ?: return
-        val auth = keyguard && !dozing && runCatching { !km.isDeviceLocked }.getOrDefault(false)
-        if (auth == authenticated) return
-        authenticated = auth
-        Hooks.log("lock: authenticated=$auth")
+        if (now - lastAuthCheck >= 120) {
+            lastAuthCheck = now
+            val km = ctx?.getSystemService(android.app.KeyguardManager::class.java) ?: return
+            val auth = keyguard && !dozing && runCatching { !km.isDeviceLocked }.getOrDefault(false)
+            if (auth != authenticated) { authenticated = auth; authSince = now; Hooks.log("lock: authenticated=$auth") }
+        }
+        // The icon is the fingerprint until stock's morph to the open padlock is over (~300 ms), and a
+        // fingerprint unlock also makes the device "unlocked" while the keyguard leaves: only reveal a
+        // padlock that has stayed for 450 ms on a resting lock screen (face / Smart Lock), never while
+        // leaving, dozing or under the shade / bouncer. Hide at once (no fade back through the fingerprint).
+        val want = authenticated && now - authSince > 450 && !leaving && !dozeLook() && away == 0f && !bouncer && !shadeOpen
+        if (want == entryRevealed) return
+        entryRevealed = want
         hidden.keys.filter { it.javaClass.name.endsWith("DeviceEntryIconView") }.forEach { v ->
-            v.animate().cancel(); v.animate().alpha(if (auth) 1f else 0f).setDuration(200L).start()
+            v.animate().cancel()
+            if (want) v.animate().alpha(1f).setDuration(200L).start() else v.alpha = 0f
         }
     }
 
@@ -696,6 +817,7 @@ object LockScreen {
             if (gooFrom.value != null) gooFinish()
             gooDir.intValue = dir
             gooFrom.value = from
+            nudgeShove(dir)
             gooTo(1f)
         }
         update()
@@ -735,12 +857,63 @@ object LockScreen {
 
     private fun setGoo(v: Float) {
         gooM.floatValue = v
-        // The button on the growing side is pushed by the lobes' overshoot (a few px), then springs back.
-        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
-        nudge.floatValue = if (v > 0f && gooFrom.value != null) Goo.over(BAR_H * sc, v) * 0.22f * gooDir.intValue else 0f
+        // ColorOS (nowbar-1.mp4 21–25 s, 60 fps): while the bud grows toward the camera, the camera
+        // leans into it (up to ~20 px at 1080); at the hand-off it is shoved ~25–30 px away within
+        // ~110 ms and springs back over ~300 ms. Drag = lean (here); swap = shove (nudgePush).
+        if (nudgeAnim?.isRunning != true) {
+            val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+            val dir = gooDir.intValue
+            nudgeSide.intValue = if (dir > 0) 1 else 0
+            nudge.floatValue = if (gooFrom.value == null && v > 0f) -dir * NUDGE_LEAN * sc * smoothK(v / GOO_BUD) else 0f
+        }
         overlay?.layer?.invalidate()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
+    private fun smoothK(x: Float): Float { val t = x.coerceIn(0f, 1f); return t * t * (3f - 2f * t) }
+    private var nudgeAnim: android.animation.ValueAnimator? = null
+    /** The disc on the bud's side is shoved away at the hand-off and springs back (ColorOS). */
+    private fun nudgeShove(dir: Int) {
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        nudgeAnim?.cancel()
+        val n0 = nudge.floatValue
+        val peak = dir * NUDGE_SHOVE * sc
+        nudgeSide.intValue = if (dir > 0) 1 else 0
+        nudgeAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SHOVE_UP_MS + SHOVE_BACK_MS
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("shove") {
+                nudge.floatValue = shoveCurve(a.animatedValue as Float, n0, peak)
+                overlay?.layer?.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            } }
+            start()
+        }
+    }
+    /** Push curve (u = 0..1 over rise + return): ease-out to [peak] in the first ~26 %, cosine back to 0. */
+    private fun shoveCurve(u: Float, from: Float, peak: Float): Float {
+        val k = SHOVE_UP_MS.toFloat() / (SHOVE_UP_MS + SHOVE_BACK_MS)
+        return if (u < k) { val p = u / k; from + (peak - from) * (1f - (1f - p) * (1f - p) * (1f - p)) }
+        else { val p = (u - k) / (1f - k); peak * (0.5f + 0.5f * kotlin.math.cos(Math.PI.toFloat() * p)) }
+    }
+    private var pushAnim: android.animation.ValueAnimator? = null
+    /** Both discs give way (outward [px], or inward if negative) and spring back: the capsule appears / goes, the stack lifts. */
+    fun discKick(px: Float) {
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        pushAnim?.cancel()
+        val p0 = discPush.floatValue
+        pushAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SHOVE_UP_MS + SHOVE_BACK_MS
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("discKick") {
+                discPush.floatValue = shoveCurve(a.animatedValue as Float, p0, px * sc)
+                overlay?.layer?.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            } }
+            start()
+        }
+    }
+    private const val NUDGE_LEAN = 18f
+    private const val NUDGE_SHOVE = 27f
+    private const val SHOVE_UP_MS = 110L
+    private const val SHOVE_BACK_MS = 320L
 
     /** Sideways drag on the bar: the capsule and its content follow the finger with a rubber band (px). */
     val barOffset = androidx.compose.runtime.mutableFloatStateOf(0f)
@@ -810,6 +983,8 @@ object LockScreen {
         Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Expand)
         applyFold()
         animateStack(1f)
+        // The capsule swells and lifts out between the discs: they give way a little and settle.
+        discKick(12f)
         update()
     }
 
@@ -819,10 +994,48 @@ object LockScreen {
         if (was) Hooks.log("lock: stack collapse (animate=$animate) from " + Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName })
         stackOpen.value = false
         stackCleanClose.value = animate && was && stackT.floatValue >= 0.999f
-        if (animate) { if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse); animateStack(0f) }
+        if (animate) {
+            if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse)
+            animateStack(0f)
+            // The cards land back in the capsule: the discs take the bump.
+            if (was) main.postDelayed({ guard("landKick") { if (!stackOpen.value) discKick(8f) } }, (STACK_OUT_MS * stackT.floatValue * 0.7f).toLong())
+        }
         else { stackAnim?.cancel(); setStackT(0f) }
         update()
     }
+
+    /**
+     * Stack open, a vertical drag anywhere (LockOverlay keeps it from the shade / bouncer): pulling
+     * down runs the ColorOS collapse backwards under the finger (cards blur, shrink and sink toward
+     * the capsule); [dy] = px down since the drag started.
+     */
+    fun stackPull(dy: Float): Unit = guard("stackPull") {
+        if (!stackOpen.value) return@guard
+        stackAnim?.cancel()
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        stackCleanClose.value = true
+        val k = (dy.coerceAtLeast(0f) / (PULL_RANGE * sc)).coerceIn(0f, 1f)
+        // Rubber-banded: the first part follows the finger closely, never fully closes under it.
+        setStackT(1f - 0.85f * (1f - (1f - k) * (1f - k)))
+    }
+
+    /** Finger lifted after [stackPull]: far / fast enough closes (from where it is), else it springs back open. */
+    fun stackPullEnd(dy: Float, vy: Float): Unit = guard("stackPullEnd") {
+        if (!stackOpen.value) return@guard
+        val sc = (overlay?.layer?.width?.takeIf { it > 0 } ?: 1080) / 1080f
+        if (dy > PULL_CLOSE * sc || vy > 900f * sc || dy < -PULL_CLOSE * sc || vy < -1200f * sc) {
+            // Up or down: closes (an upward swipe on the open stack never goes on to the bouncer).
+            Hooks.log("lock: stack collapse (pull dy=${dy.toInt()} vy=${vy.toInt()})")
+            stackOpen.value = false
+            stackCleanClose.value = true
+            Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse)
+            animateStack(0f)
+            main.postDelayed({ guard("landKick") { if (!stackOpen.value) discKick(8f) } }, (STACK_OUT_MS * stackT.floatValue * 0.7f).toLong())
+            update()
+        } else animateStack(1f)
+    }
+    private const val PULL_RANGE = 900f
+    private const val PULL_CLOSE = 140f
 
     /** A card was tapped: open its app (through the PIN), the stack closes behind. */
     fun openFromStack(item: BarItem): Unit = guard("openFromStack") {
@@ -898,11 +1111,21 @@ object LockScreen {
         val o = overlay ?: return@guard
         val l = o.layer
         val c = config
-        val show = active && (keyguard || dozing) && !bouncer && !shadeOpen
-        l.setFade(show, animate = true)
+        // The bouncer / shade flags hide us only when no scene transition does (Flexiglass drives both
+        // through LOCKSCREEN<->UNDEFINED, see away): the bouncer flag drops only after the return has
+        // finished, and waiting for it held the clock back for the whole slide (~500 ms).
+        val sceneDriven = away > 0f || SystemClock.uptimeMillis() - sceneAt < 1500L
+        val show = active && (keyguard || dozing) && ((!bouncer && !shadeOpen) || sceneDriven)
         // Off the keyguard the whole overlay is gone (no drawing, no touches over apps).
         // Leaving (unlock): stays until its fade is over, even after the keyguard flag dropped.
         val vis = if (active && (keyguard || dozing || (leaving && !leaveDone))) View.VISIBLE else View.GONE
+        // Coming back after being GONE (relock, SystemUI start): no draw stepped the fade while gone,
+        // so it held a stale value and the clock faded in late (on AOD over several rare frames). Snap.
+        val reappear = vis == View.VISIBLE && o.visibility != View.VISIBLE
+        // Back from the shade / bouncer: the scene's own return already faded us in (away); the shade's
+        // bouncer flag drops a frame or two later and must not start a second, late 180 ms fade.
+        val backFromScene = show && SystemClock.uptimeMillis() - awayBackAt < 1500L
+        l.setFade(show, animate = !reappear && !backFromScene)
         if (o.visibility != vis) o.visibility = vis
         l.showClock = c.lockClock
         l.showButtons = c.lockButtons
@@ -960,6 +1183,8 @@ object LockScreen {
         barShowTo = to
         barShowAnim?.cancel()
         if (!animate) { setBarShow(to); return }
+        // The discs react to the capsule: pushed out as it springs in, leaning in as it goes.
+        if (!dozeLook() && buttonsShown.value) discKick(if (on) 10f else -6f)
         val from = barShow.floatValue
         barShowAnim = android.animation.ValueAnimator.ofFloat(from, to).apply {
             duration = ((if (to > from) BAR_IN_MS else BAR_OUT_MS) * kotlin.math.abs(to - from)).toLong().coerceAtLeast(1L)
@@ -1094,7 +1319,7 @@ object LockScreen {
         append(" np=").append(NowPlaying.debug())
         append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
         append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
-        append(" draws=").append(overlay?.layer?.draws).append(" dozeDraws=").append(overlay?.layer?.dozeDraws)
+        append(" clock=").append(overlay?.layer?.clockState).append(" away=").append(away).append(" leaving=").append(leaving).append(" draws=").append(overlay?.layer?.draws).append(" dozeDraws=").append(overlay?.layer?.dozeDraws)
         append(" failures=").append(failures)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }

@@ -89,33 +89,74 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
         return try { touch(ev) } catch (t: Throwable) { LockScreen.fail("touch", t); false }
     }
 
+    /** Stack / player open and the finger went vertical: the drag is ours (pull to close), never the shade's. */
+    private var pulling = false
+    private var pullStartY = 0f
+    private var vt: android.view.VelocityTracker? = null
+    private var lastPullDy = 0f
+
     private fun touch(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // Every touch passes here first (we're above the Compose lock screen): note presses on
+                // the torch / camera, whose stock buttons still take them but no longer draw.
+                LockScreen.onScreenDown(ev.x, ev.y)
                 val r = touchRect
                 mine = r != null && r.contains(ev.x, ev.y)
-                handedOff = false
+                handedOff = false; pulling = false
                 if (!mine) return false
                 downX = ev.x; downY = ev.y
                 downEvent?.recycle(); downEvent = MotionEvent.obtain(ev)
-                return super.dispatchTouchEvent(ev)
+                vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
+                // Stack / player open: the window root's own gesture handling (shade pull, bouncer swipe)
+                // must not steal this touch from us halfway (it did: the drag came back as CANCEL).
+                if (expanded) parent?.requestDisallowInterceptTouchEvent(true)
+                lastPullDy = 0f
+                val took = super.dispatchTouchEvent(ev)
+                // Open: the touch is ours wherever it lands (else a DOWN no child consumed went on to the
+                // Compose lock screen under us, and that whole drag pulled the shade down).
+                if (expanded && !took) com.omnipixel.xposed.Hooks.log("lock: expanded down not consumed by a child at ${ev.y.toInt()}: kept")
+                return took || expanded
             }
         }
         if (!mine) return false
+        vt?.addMovement(ev)
         if (handedOff) {
             composeTarget()?.dispatchTouchEvent(ev)
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) mine = false
             return true
         }
+        if (pulling) {
+            // A CANCEL (someone took the touch after all) ends like a release where the finger last was.
+            val dy = if (ev.actionMasked == MotionEvent.ACTION_CANCEL) lastPullDy else ev.y - pullStartY
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> { lastPullDy = dy; if (LockScreen.stackOpen.value) LockScreen.stackPull(dy) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.computeCurrentVelocity(1000)
+                    val vy = vt?.yVelocity ?: 0f
+                    com.omnipixel.xposed.Hooks.log("lock: pull end ${if (ev.actionMasked == MotionEvent.ACTION_UP) "up" else "cancel"} dy=${dy.toInt()} vy=${vy.toInt()}")
+                    if (LockScreen.stackOpen.value) LockScreen.stackPullEnd(dy, vy)
+                    else if (LockPlayer.open.value && kotlin.math.abs(dy) > slop * 3) LockPlayer.close()
+                    mine = false; pulling = false
+                }
+            }
+            return true
+        }
         if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
             val dx = ev.x - downX; val dy = ev.y - downY
-            // Stack / player open: a clear vertical swipe still unlocks (or pulls the shade); ours closes.
-            val need = if (expanded) slop * 3f else slop.toFloat()
+            val need = if (expanded) slop * 1.5f else slop.toFloat()
             if (abs(dy) > need && abs(dy) > abs(dx) * 1.2f) {
-                if (expanded) { LockScreen.collapseStack(); LockPlayer.close() }
-                // Vertical: cancel ours, replay the gesture to the lock screen.
                 val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                 super.dispatchTouchEvent(cancel); cancel.recycle()
+                if (expanded) {
+                    // Stack / player open: the whole drag is ours. Down follows the finger and closes
+                    // (ColorOS); up closes too. Nothing reaches the keyguard (no shade, no bouncer).
+                    pulling = true
+                    pullStartY = ev.y
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                // Bar (closed): cancel ours, replay the gesture to the lock screen (swipe up to unlock).
                 handedOff = true
                 composeTarget()?.let { t -> downEvent?.let { t.dispatchTouchEvent(it) }; t.dispatchTouchEvent(ev) }
                 return true

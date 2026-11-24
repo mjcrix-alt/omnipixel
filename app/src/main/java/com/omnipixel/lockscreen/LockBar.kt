@@ -108,11 +108,9 @@ private fun Buttons() {
     val size = with(d) { (126f * sc).toDp() }
     val torch = LockScreen.torchState.value
     listOf(42f * sc to true, (1080f - 42f - 126f) * sc to false).forEach { (x, left) ->
-        val nudgeSide = if (left) -1f else 1f
         Box(Modifier.offset {
-            // Goo swipe: the button on the bud's side is pushed a few px (LockLayer moves the disc).
-            val n = LockScreen.nudge.floatValue
-            IntOffset((x + if (n * nudgeSide > 0f) n else 0f).roundToInt(), (2200f * sc).roundToInt())
+            // With the disc (LockLayer): goo lean / shove, capsule kicks, the tap shake.
+            IntOffset((x + LockScreen.discDx(if (left) 0 else 1)).roundToInt(), (2200f * sc).roundToInt())
         }.size(size).graphicsLayer { alpha = a * LockScreen.leaveDisc.floatValue; val k = LockScreen.btnScale[if (left) 0 else 1].floatValue; scaleX = k; scaleY = k }, contentAlignment = Alignment.Center) {
             val icon = if (left) Icons.Rounded.FlashlightOn else Icons.Rounded.PhotoCamera
             Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(if (left && torch) Color(0xFF17283C) else Color.White),
