@@ -25,6 +25,7 @@ internal object CardMaterial {
     }
     private val blur = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val tint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(104, 28, 38, 58) }
+    private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(16, 20, 28) }
     private val path = Path()
     private val rect = RectF()
     private val m = Matrix()
@@ -34,8 +35,10 @@ internal object CardMaterial {
     private val idCache = HashMap<Int, String>()
 
     fun draw(v: View, c: Canvas): Boolean {
-        if (!NotifStyle.active || !LockScreen.active || LockScreen.dozing) return false
-        val bmp = WallBlur.strong ?: return false
+        if (!NotifStyle.active || !LockScreen.active) return false
+        // Falling asleep the rows fold away for ~0.7 s: a dark card (no blur on AOD), never stock's light fill.
+        val dozing = LockScreen.dozing
+        val bmp = WallBlur.strong ?: if (dozing) null else return false
         // Only the "normal" background paints; the dimmed twin stays empty (no double tint).
         val name = if (v.id == View.NO_ID) "" else idCache.getOrPut(v.id) { runCatching { v.resources.getResourceEntryName(v.id) }.getOrDefault("") }
         if (name != "backgroundNormal") return true
@@ -49,6 +52,7 @@ internal object CardMaterial {
         rect.set(left, top.toFloat(), left + aw, bottom.toFloat())
         val radii = f(v, "mCornerRadii")?.get(v) as? FloatArray ?: FloatArray(8) { 28f * v.resources.displayMetrics.density }
         path.rewind(); path.addRoundRect(rect, radii, Path.Direction.CW)
+        if (dozing || bmp == null) { c.drawPath(path, dark); return true }
         if (shaderBmp !== bmp) { shaderBmp = bmp; shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
         v.getLocationOnScreen(loc)
         val sw = v.resources.displayMetrics.widthPixels.toFloat()

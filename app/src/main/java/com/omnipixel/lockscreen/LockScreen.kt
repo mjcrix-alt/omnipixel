@@ -149,7 +149,7 @@ object LockScreen {
             if (dozeChanged) l.setDozing(dozing, animate = true)
             l.checkTime()
         }
-        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() }
+        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack / player only live on the awake lock screen.
         if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false) }
         if ((keyguard || dozing) && (dozeChanged || kgChanged)) Charging.schedule()
@@ -315,6 +315,7 @@ object LockScreen {
     /** LOCK_DEBUG big / compact: the clock form, overriding the notifications (null = normal). */
     @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
+    private var dozedAt = 0L
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         guard("preDraw") { frame() }
@@ -370,7 +371,9 @@ object LockScreen {
         else l.setSheet(null, null)
         // AOD: compact while the AOD notification icons show (they sit under the compact clock).
         val aodIcons = aodIconsRef?.get()?.let { it.isShown && it.alpha > 0.01f && (it as? ViewGroup)?.let { g -> (0 until g.childCount).any { i -> g.getChildAt(i).visibility == View.VISIBLE } } == true } == true
-        if (dozing) lastCompact = aodIcons
+        // Falling asleep the AOD icons appear only after the stock fold (~1 s): hold the form meanwhile,
+        // else the clock went big and back to compact on every sleep.
+        if (dozing && SystemClock.uptimeMillis() - dozedAt > 1200) lastCompact = aodIcons
         forceCompact?.let { lastCompact = it }
         l.setCompact(lastCompact, animate = true)
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
