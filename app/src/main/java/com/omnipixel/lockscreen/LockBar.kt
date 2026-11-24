@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -38,6 +42,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
@@ -79,7 +86,9 @@ fun LockBar(c: IslandController) {
         // The root gives its children tight (full-screen) constraints: give ours loose ones.
         Box(Modifier.fillMaxSize()) {
             Buttons()
+            PlayerLayer(c)
             Bar()
+            Stack(c)
         }
     }
 }
@@ -93,7 +102,12 @@ private fun Buttons() {
     val size = with(d) { (126f * sc).toDp() }
     val torch = LockScreen.torchState.value
     listOf(42f * sc to true, (1080f - 42f - 126f) * sc to false).forEach { (x, left) ->
-        Box(Modifier.offset { IntOffset(x.roundToInt(), (2200f * sc).roundToInt()) }.size(size), contentAlignment = Alignment.Center) {
+        val nudgeSide = if (left) -1f else 1f
+        Box(Modifier.offset {
+            // Goo swipe: the button on the bud's side is pushed a few px (LockLayer moves the disc).
+            val n = LockScreen.nudge.floatValue
+            IntOffset((x + if (n * nudgeSide > 0f) n else 0f).roundToInt(), (2200f * sc).roundToInt())
+        }.size(size), contentAlignment = Alignment.Center) {
             val icon = if (left) Icons.Rounded.FlashlightOn else Icons.Rounded.PhotoCamera
             Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(if (left && torch) Color(0xFF17283C) else Color.White),
                 modifier = Modifier.size(size * 0.44f))
@@ -116,17 +130,34 @@ private fun Bar() {
         fun px(v: Float): Dp = with(d) { (v * u).toDp() }
         fun sp(v: Float): TextUnit = with(d) { (v * u).toSp() }
         val wDp = with(d) { r.width().toDp() }; val hDp = with(d) { r.height().toDp() }
-        // Spring cross-fade when the item changes (swipe / new activity).
-        val anim = remember { Animatable(1f) }
-        var shown by remember { mutableStateOf(item.id) }
-        var dir by remember { mutableStateOf(1) }
-        LaunchedEffect(item.id) {
-            if (item.id != shown) {
-                shown = item.id
-                anim.snapTo(0f)
-                anim.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 420f))
-            }
+        // Item change: goo hand-off (old content blurs out, new one de-blurs with a 1.03 -> 1 settle,
+        // 270 ms, on LockLayer's goo clock) or a cross-fade. Decided during composition, so the
+        // first frame of the change already animates (an effect would start a frame late).
+        val st = remember { BarAnim() }
+        val gooOn = LockScreen.config.lockGoo && !aod
+        if (st.shown == null) st.shown = item.id
+        if (item.id != st.shown) {
+            st.shown = item.id
+            val now = android.os.SystemClock.uptimeMillis()
+            if (gooOn && LockScreen.lastSwipe()) { st.prev = st.last; st.gooStart = LockScreen.gooStartAt.takeIf { now - it < 200 } ?: now }
+            else { st.prev = null; st.fadeStart = now }
         }
+        st.last = item
+        val tick = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+        LaunchedEffect(item.id) {
+            while (true) {
+                val now = androidx.compose.runtime.withFrameMillis { android.os.SystemClock.uptimeMillis() }
+                tick.longValue = now
+                if (now - st.gooStart > LockLayer.GOO_MS && now - st.fadeStart > FADE_MS) break
+            }
+            st.prev = null
+            tick.longValue = android.os.SystemClock.uptimeMillis()
+        }
+        // (Reads the tick: recomposes each frame, but only during the 270 ms hand-off.)
+        val gooOld = st.prev != null && (if (st.prev != null) tick.longValue - st.gooStart < LockLayer.GOO_MS / 2 else false)
+        var dir by remember { mutableStateOf(1) }
+        val stackT = LockScreen.stackT
+        val shownItem = if (gooOld) st.prev ?: item else item
         val burnX = if (aod) LockScreen.burnState.value.first else 0f
         val burnY = if (aod) LockScreen.burnState.value.second else 0f
         Box(
@@ -142,23 +173,50 @@ private fun Bar() {
                         },
                     ) { _, dx -> acc += dx }
                 }
-                .pointerInput(item.id) { detectTapGestures(onTap = { LockScreen.open(item) }) }
+                .pointerInput(item.id) {
+                    detectTapGestures(
+                        onTap = { LockScreen.onBarTap(item) },
+                        onLongPress = { if (!LockPlayer.tryOpen(item)) LockScreen.onBarTap(item) },
+                    )
+                }
                 .graphicsLayer {
-                    alpha = anim.value
-                    translationX = (1f - anim.value) * 18f * u * dir
-                    val sc = 0.96f + 0.04f * anim.value
-                    scaleX = sc; scaleY = sc
+                    val now = tick.longValue.coerceAtLeast(st.gooStart).coerceAtLeast(st.fadeStart)
+                    val g = ((now - st.gooStart) / LockLayer.GOO_MS.toFloat()).coerceIn(0f, 1f)
+                    val f = FADE.getInterpolation(((now - st.fadeStart) / FADE_MS.toFloat()).coerceIn(0f, 1f))
+                    val stackA = 1f - (stackT.floatValue / 0.3f).coerceIn(0f, 1f)
+                    if (st.prev != null && g < 1f) {
+                        // Goo: out 0–0.5 (dim + blur), in 0.5–1 (sharpen, 1.03 -> 1).
+                        val q = if (g < 0.5f) g / 0.5f else (g - 0.5f) / 0.5f
+                        alpha = stackA * (if (g < 0.5f) 1f - 0.7f * q else 0.3f + 0.7f * q)
+                        val blur = (if (g < 0.5f) q else 1f - q) * 14f * u / 3f
+                        renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Decal) else null
+                        val sc = if (g < 0.5f) 1f else 1.03f - 0.03f * q
+                        scaleX = sc; scaleY = sc
+                    } else {
+                        renderEffect = null
+                        alpha = f.coerceIn(0f, 1f) * stackA
+                        translationX = (1f - f) * 18f * u * dir
+                        val sc = 0.96f + 0.04f * f
+                        scaleX = sc; scaleY = sc
+                    }
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (aod) AodContent(item, ::px, ::sp) else when (item) {
-                is BarItem.Charge -> ChargeContent(item, ::px, ::sp)
-                is BarItem.Act -> ActContent(item.a, ::px, ::sp)
-                is BarItem.Ev -> EventContent(item, ::px, ::sp, aod = false)
+            if (aod) AodContent(shownItem, ::px, ::sp) else when (shownItem) {
+                is BarItem.Charge -> ChargeContent(shownItem, ::px, ::sp)
+                is BarItem.Act -> ActContent(shownItem.a, ::px, ::sp)
+                is BarItem.Ev -> EventContent(shownItem, ::px, ::sp, aod = false)
+                is BarItem.Song -> SongBarContent(shownItem, ::px, ::sp)
             }
         }
     }
 }
+
+/** Per-bar animation bookkeeping (plain fields: read in composition / layer blocks, driven by a frame tick). */
+private class BarAnim { var shown: String? = null; var prev: BarItem? = null; var last: BarItem? = null; var gooStart = 0L; var fadeStart = 0L }
+private const val FADE_MS = 340L
+/** Cross-fade: a spring with a small overshoot (as the old spring(0.75, 420)). */
+private val FADE = android.view.animation.PathInterpolator(0.25f, 1.1f, 0.4f, 1f)
 
 private val TEXT = Color.White
 private val SUB = Color(0xC7FFFFFF)
@@ -273,6 +331,15 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
     val dimT = Color(0xC7EBF2FA); val dimS = Color(0x80EBF2FA)
     when (item) {
         is BarItem.Ev -> EventContent(item, px, sp, aod = true)
+        is BarItem.Song -> Row(Modifier.fillMaxSize().padding(horizontal = px(14f)), verticalAlignment = Alignment.CenterVertically) {
+            Image(rememberVectorPainter(Icons.Rounded.MusicNote), null, colorFilter = ColorFilter.tint(Color(0xBFEBF2FA)), modifier = Modifier.size(px(16f)))
+            Spacer(Modifier.width(px(8f)))
+            val (t, sub) = songLines(item)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(t, style = Expressive.text(sp(13f), FontWeight.Medium, dimT), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, dimS), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         is BarItem.Charge -> {
             val (state, line) = chargeLines(item)
             Row(Modifier.fillMaxSize().padding(start = px(9f), end = px(16f)), verticalAlignment = Alignment.CenterVertically) {
@@ -299,6 +366,133 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
                     if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, dimS), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- stage 2: the card stack
+
+private val STACK_OVERSHOOT = android.view.animation.PathInterpolator(0.2f, 1.18f, 0.35f, 1f)
+
+/**
+ * Tap on the bar: the bar's activities inflate out of it as compact island cards stacked above it
+ * (top card leads, each lower one trails by 33 ms, small overshoot; content reveals from ~55 %).
+ * Tap outside collapses (the reverse). The strong blur behind comes from LockLayer (stackT).
+ */
+@Composable
+private fun Stack(c: IslandController) {
+    val visible by remember { androidx.compose.runtime.derivedStateOf { LockScreen.stackT.floatValue > 0.001f || LockScreen.stackOpen.value } }
+    if (!visible) return
+    val list = LockScreen.stackItems()
+    if (list.isEmpty()) return
+    val d = LocalDensity.current
+    val sc = LockScreen.screenW.value / 1080f
+    val bar = LockScreen.barRectState.value ?: android.graphics.RectF(198f * sc, 2200f * sc, 882f * sc, 2326f * sc)
+    val cardW = 996f * sc
+    val gap = 22f * sc
+    val bottom = bar.top - 44f * sc
+    val n = list.size
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { LockScreen.collapseStack() }) }) {
+        androidx.compose.ui.layout.Layout(content = {
+            list.forEachIndexed { i, it -> androidx.compose.runtime.key(it.id) { StackCard(it, i, n, bar, with(d) { cardW.toDp() }, c) } }
+        }) { ms, cons ->
+            val cw = cardW.roundToInt()
+            val ps = ms.map { it.measure(androidx.compose.ui.unit.Constraints(minWidth = cw, maxWidth = cw)) }
+            layout(cons.maxWidth, cons.maxHeight) {
+                var y = bottom
+                for (i in ps.indices.reversed()) {
+                    y -= ps[i].height
+                    ps[i].place((cons.maxWidth - cw) / 2, y.roundToInt().coerceAtLeast((300f * sc).roundToInt()))
+                    y -= gap
+                }
+            }
+        }
+    }
+}
+
+/** Card colours: the media's art colour, else a dark smoke; accents per kind like the island's cards. */
+private fun cardWash(item: BarItem): Color = when {
+    item is BarItem.Act && item.a.media?.palette != null -> Color(item.a.media!!.palette!!.container).copy(alpha = 0.78f)
+    else -> Color(0xB8141B26)
+}
+
+private fun cardAccent(item: BarItem): Color? = when (item) {
+    is BarItem.Act -> when (item.a.kind) {
+        ActivityKind.MEDIA -> item.a.media?.palette?.accent?.let { Color(it) }
+        ActivityKind.CALL -> Color(0xFF34C759)
+        ActivityKind.FLASHLIGHT -> Color(0xFFFFB238)
+        ActivityKind.HOTSPOT -> Color(0xFF2FD3C0)
+        ActivityKind.SCREEN_RECORD -> Color(0xFFF2473A)
+        ActivityKind.TIMER -> Color(0xFF3D8BFF)
+        else -> null
+    }
+    else -> null
+}
+
+@Composable
+private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF, width: Dp, c: IslandController) {
+    val pos = remember { FloatArray(2) }
+    val d = LocalDensity.current
+    val corner = with(d) { 30.dp.toPx() }
+    val wash = cardWash(item)
+    val t = LockScreen.stackT
+    val total = LockScreen.STACK_IN_MS + (n - 1) * LockScreen.STACK_LAG_MS
+    fun prog(): Float = ((t.floatValue * total - i * LockScreen.STACK_LAG_MS) / LockScreen.STACK_IN_MS).coerceIn(0f, 1f)
+    val reveal: () -> Float = { ((prog() - 0.55f) / 0.45f).coerceIn(0f, 1f) }
+    Box(
+        Modifier
+            .onPlaced { val p = it.positionInRoot(); pos[0] = p.x; pos[1] = p.y }
+            .drawBehind {
+                val p = prog()
+                if (p <= 0f) return@drawBehind
+                val e = STACK_OVERSHOOT.getInterpolation(p)
+                // The shape grows from the bar's capsule to the card (local coordinates).
+                val l = lerpF(bar.left - pos[0], 0f, e); val tp = lerpF(bar.top - pos[1], 0f, e)
+                val r = lerpF(bar.right - pos[0], size.width, e); val b = lerpF(bar.bottom - pos[1], size.height, e)
+                val w = r - l; val h = b - tp
+                if (w <= 1f || h <= 1f) return@drawBehind
+                val cr = lerpF(bar.height() / 2f, corner, e.coerceIn(0f, 1f)).coerceAtMost(kotlin.math.min(w, h) / 2f)
+                drawRoundRect(wash, androidx.compose.ui.geometry.Offset(l, tp), androidx.compose.ui.geometry.Size(w, h),
+                    androidx.compose.ui.geometry.CornerRadius(cr), alpha = (p * 5f).coerceAtMost(1f))
+            }
+            .pointerInput(item.id) { detectTapGestures { LockScreen.openFromStack(item) } },
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.omnipixel.hypercapsule.LocalReveal provides reveal,
+            com.omnipixel.hypercapsule.LocalCardAccent provides cardAccent(item),
+        ) {
+            Box(Modifier.graphicsLayer { alpha = reveal() }) {
+                when (item) {
+                    is BarItem.Act -> com.omnipixel.hypercapsule.ExpandedCard(item.a, c, width, 16.dp, oppo = true)
+                    is BarItem.Charge -> ChargeCard(item)
+                    is BarItem.Song -> SongCard(item)
+                    is BarItem.Ev -> Unit
+                }
+            }
+        }
+    }
+}
+
+private fun lerpF(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+/** Charging in the stack: bolt, state, watts / time to full, level and a bar. */
+@Composable
+private fun ChargeCard(ch: BarItem.Charge) {
+    val (state, line) = chargeLines(ch)
+    val accent = if (ch.fast) BLUE else GREEN
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircleIcon(Icons.Rounded.Bolt, accent, if (ch.fast) Color(0xFF06243D) else Color(0xFF0B2A16), 40.dp, 24.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText(state, style = Expressive.text(androidx.compose.ui.unit.TextUnit(19f, androidx.compose.ui.unit.TextUnitType.Sp), FontWeight.SemiBold, Color.White), maxLines = 1)
+                BasicText(line, style = Expressive.text(androidx.compose.ui.unit.TextUnit(15f, androidx.compose.ui.unit.TextUnitType.Sp), FontWeight.Normal, SUB), maxLines = 1)
+            }
+            BasicText("${ch.level}%", style = Expressive.text(androidx.compose.ui.unit.TextUnit(30f, androidx.compose.ui.unit.TextUnitType.Sp), FontWeight.Bold, Color.White, tabular = true))
+        }
+        Spacer(Modifier.size(12.dp))
+        Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color(0x24FFFFFF))) {
+            Box(Modifier.fillMaxWidth(ch.level / 100f).fillMaxHeight().clip(RoundedCornerShape(50)).background(accent))
         }
     }
 }

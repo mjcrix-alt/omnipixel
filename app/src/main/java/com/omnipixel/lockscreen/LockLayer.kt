@@ -49,6 +49,11 @@ class LockLayer(ctx: Context) : View(ctx) {
     var torchOn = false
     var chargeFill: Float = -1f
     var chargeFast = false
+    /** Card stack (0..1): strong blur over the wallpaper, the bar capsule gives way to the cards. */
+    var stackT = 0f
+    /** Full player (0..1, linear in time) and the album colour it washes the wallpaper with. */
+    var playerT = 0f
+    var playerTint = Color.argb(255, 60, 80, 120)
 
     /** 0 = lock screen, 1 = AOD. */
     private var dozeT = 0f
@@ -91,7 +96,12 @@ class LockLayer(ctx: Context) : View(ctx) {
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
             setSaturation(1.08f)
-            postConcat(ColorMatrix().apply { setScale(1.32f, 1.32f, 1.32f, 1f) })
+            // Brighten and lift: frosted glass stays light over dark wallpaper (xMorph look).
+            postConcat(ColorMatrix(floatArrayOf(
+                1.18f, 0f, 0f, 0f, 52f,
+                0f, 1.18f, 0f, 0f, 56f,
+                0f, 0f, 1.18f, 0f, 62f,
+                0f, 0f, 0f, 1f, 0f)))
         })
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -255,6 +265,173 @@ class LockLayer(ctx: Context) : View(ctx) {
             places[i].y = lerp(big[i].second, cy, compactT)
             places[i].k = lerp(big[i].third, ck, compactT)
         }
+        val pe = playerE()
+        if (pe > 0f) {
+            layoutPlayer(placeA)
+            for (i in 0..3) {
+                places[i].x = lerp(places[i].x, placeA[i].x, pe)
+                places[i].y = lerp(places[i].y, placeA[i].y, pe)
+                places[i].k = lerp(places[i].k, placeA[i].k, pe)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- full player form
+
+    private var pColonX = 0f
+
+    /** Player: one small centred line at the top (lock weights). */
+    private fun layoutPlayer(out: Array<Place>) {
+        val sc = s
+        val k = PLAYER_K * sc
+        val gap = 33f * sc * (PLAYER_K / 0.108f)
+        val w = (advOf(0, cur[0], false) + advOf(1, cur[1], false) + advOf(2, cur[2], false) + advOf(3, cur[3], false)) * k + gap
+        var x = (width - w) / 2
+        for (i in 0..1) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += advOf(i, cur[i], false) * k }
+        pColonX = x + 3f * sc * (PLAYER_K / 0.108f)
+        x += gap
+        for (i in 2..3) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += advOf(i, cur[i], false) * k }
+    }
+
+    /** Clock / tint progress of the player (the date line goes first: 0–0.36, then 0.36–0.8). */
+    private fun playerE(): Float = EASE.getInterpolation(((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f))
+    private fun playerScrim(): Float = ((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f)
+
+    /** The player's one-line date · weather above the small clock (comes in last). */
+    private fun drawPlayerDate(c: Canvas, date: String, temp: String?, cond: String?, white: Int) {
+        val pa = ((playerT - 0.6f) / 0.4f).coerceIn(0f, 1f)
+        if (pa <= 0.01f) return
+        val sc = s
+        textPaint.typeface = sans500; textPaint.textSize = 39f * sc
+        val text = listOfNotNull(date, temp, cond).joinToString(" · ")
+        val x = (width - textPaint.measureText(text)) / 2
+        textPaint.color = white; textPaint.alpha = a(pa * 0.9f)
+        c.drawText(text, x, (PLAYER_BASE - 112f) * sc + (1f - pa) * 12f * sc, textPaint)
+    }
+
+    private var bandMask: Shader? = null
+    private var bandTop = -1f
+    private var sbH = -1f
+    private fun statusBarH(): Float {
+        if (sbH < 0f) sbH = runCatching {
+            val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (id != 0) resources.getDimensionPixelSize(id).toFloat() else 0f
+        }.getOrDefault(0f).takeIf { it > 0f } ?: (118f * s)
+        return sbH
+    }
+
+    /** Stack / player backdrop: the strong wallpaper blur, darkened (and the album colour for the player). */
+    private fun drawScrim(c: Canvas, t: Float) {
+        ensureShaders()
+        val sh = strongShader
+        val k = t.coerceIn(0f, 1f)
+        // The keyguard's status bar is drawn under us (same window): keep it readable — the
+        // scrim starts under it and fades in over a short band.
+        val top = statusBarH(); val band = 90f * s
+        val w = width.toFloat(); val h = height.toFloat()
+        if (bandMask == null || bandTop != top) {
+            bandTop = top
+            bandMask = LinearGradient(0f, top, 0f, top + band, 0, Color.BLACK, Shader.TileMode.CLAMP)
+        }
+        if (sh != null) {
+            blurPaint.shader = sh; blurPaint.alpha = a(k); c.drawRect(0f, top + band, w, h, blurPaint)
+            blurPaint.shader = android.graphics.ComposeShader(sh, bandMask!!, android.graphics.PorterDuff.Mode.DST_IN)
+            c.drawRect(0f, top, w, top + band, blurPaint)
+            blurPaint.shader = sh
+        }
+        fun wash(color: Int, alpha: Float) {
+            tintPaint.shader = null; tintPaint.color = color; tintPaint.alpha = a(alpha)
+            c.drawRect(0f, top + band, w, h, tintPaint)
+            tintPaint.shader = LinearGradient(0f, top, 0f, top + band, color and 0x00FFFFFF, color or (0xFF shl 24), Shader.TileMode.CLAMP)
+            c.drawRect(0f, top, w, top + band, tintPaint)
+            tintPaint.shader = null
+        }
+        wash(Color.rgb(8, 12, 20), k * 110f / 255f)
+        val ps = playerScrim()
+        if (ps > 0f) wash(playerTint, ps * 0.42f)
+    }
+
+    /**
+     * The small gaps between stacked notification cards: the same strong blur (no tint) behind
+     * the whole stack, so a gap shows soft blur instead of a sharp sliver of wallpaper.
+     */
+    private fun drawGapFill(c: Canvas) {
+        val vis = sheetVis * (1f - dozeT) * (1f - max(stackT, playerScrim()))
+        if (vis <= 0.003f || sheetVisTo == 0f && sheetVis < 0.5f) return
+        val sh = strongShader ?: run { ensureShaders(); strongShader } ?: return
+        blurPaint.shader = sh; blurPaint.alpha = a(vis)
+        // Inset and with the cards' own corner, so nothing shows outside the stack's outline; a
+        // darker tint than the cards, so a gap reads as a soft dark hairline, never a light seam.
+        val r = sheetTarget
+        val rad = 72f * s
+        c.drawRoundRect(r.left + 3f, r.top + 3f, r.right - 3f, r.bottom - 3f, rad, rad, blurPaint)
+        tintPaint.shader = null; tintPaint.color = Color.argb(160, 8, 12, 20); tintPaint.alpha = a(vis * 160f / 255f)
+        c.drawRoundRect(r.left + 3f, r.top + 3f, r.right - 3f, r.bottom - 3f, rad, rad, tintPaint)
+    }
+
+    // ---------------------------------------------------------------- goo hand-off (bar swipe)
+
+    private var gooStart = 0L
+    private var gooDir = 1
+    private val gooPath = Path()
+    private val gooTmp = Path()
+
+    /** A swipe switched the bar: bud -> neck -> swap -> absorb (~270 ms, nowbar.md §1). */
+    fun startGoo(dir: Int, at: Long) { gooStart = at; gooDir = dir; gooFromFill = drawnFill; invalidate() }
+    /** The charge fill of the item before the swipe (fades out in the goo's first half). */
+    private var gooFromFill = -1f
+    private var drawnFill = -1f
+
+    /** The bar capsule as one goo shape (capsule + bud + neck) at time [u] (0..1). */
+    private fun gooShape(r: RectF, u: Float): Path {
+        val h = r.height()
+        val lead = if (gooDir > 0) r.right else r.left
+        val trail = if (gooDir > 0) r.left else r.right
+        val d = gooDir.toFloat()
+        // Lead blob: grows (0–0.37), swells (0.37–0.74), absorbed (0.74–0.9).
+        val rb = when {
+            u < 0.37f -> 0.30f * h * easeInOut(u / 0.37f)
+            u < 0.74f -> h * (0.30f + 0.14f * easeInOut((u - 0.37f) / 0.37f))
+            u < 0.9f -> 0.44f * h * (1f - easeInOut((u - 0.74f) / 0.16f))
+            else -> 0f
+        }
+        // Trail bud (the old item's mass leaving on the far side): 0.7–1.
+        val rt = if (u in 0.7f..1f) 0.26f * h * kotlin.math.sin(Math.PI.toFloat() * (u - 0.7f) / 0.3f) else 0f
+        // Capsule squash while the mass is outside it.
+        val squash = 1f - 0.035f * kotlin.math.sin(Math.PI.toFloat() * u)
+        val cx = r.centerX(); val hw = r.width() / 2 * squash
+        gooPath.rewind()
+        gooPath.addRoundRect(cx - hw, r.top, cx + hw, r.bottom, h / 2, h / 2, Path.Direction.CW)
+        fun blob(edge: Float, dd: Float, rad: Float, reach: Float) {
+            if (rad < 1f) return
+            val bx = edge + dd * (rad * 0.35f + reach)
+            gooTmp.rewind(); gooTmp.addCircle(bx, r.centerY(), rad, Path.Direction.CW)
+            // Neck: concave sides between the capsule's end and the blob (island goo, sideways).
+            val half = min(h, rad * 2f) * 0.42f
+            val x1 = edge - dd * h * 0.25f; val x2 = bx
+            val waist = half * (0.55f + 0.45f * (1f - reach / (0.25f * h)).coerceIn(0f, 1f))
+            val cy = r.centerY(); val dx = x2 - x1
+            gooTmp.moveTo(x1, cy - half)
+            gooTmp.cubicTo(x1 + dx * 0.3f, cy - half * 0.9f, x1 + dx * 0.45f, cy - waist, x1 + dx * 0.5f, cy - waist)
+            gooTmp.cubicTo(x1 + dx * 0.55f, cy - waist, x1 + dx * 0.7f, cy - half * 0.9f, x2, cy - half)
+            gooTmp.lineTo(x2, cy + half)
+            gooTmp.cubicTo(x1 + dx * 0.7f, cy + half * 0.9f, x1 + dx * 0.55f, cy + waist, x1 + dx * 0.5f, cy + waist)
+            gooTmp.cubicTo(x1 + dx * 0.45f, cy + waist, x1 + dx * 0.3f, cy + half * 0.9f, x1, cy + half)
+            gooTmp.close()
+            gooPath.op(gooTmp, Path.Op.UNION)
+        }
+        val reach = when { u < 0.37f -> 0f; u < 0.74f -> 0.25f * h * easeInOut((u - 0.37f) / 0.37f); else -> 0.25f * h * (1f - ((u - 0.74f) / 0.16f).coerceIn(0f, 1f)) }
+        blob(lead, d, rb, reach)
+        blob(trail, -d, rt, 0f)
+        return gooPath
+    }
+
+    /** Camera / torch push away from the bud (a few px, springy). */
+    private fun gooNudge(u: Float): Float {
+        if (u <= 0f || u >= 1f) return 0f
+        val p = kotlin.math.sin(Math.PI.toFloat() * (u / 0.8f).coerceAtMost(1f))
+        val back = if (u > 0.8f) -0.25f * kotlin.math.sin(Math.PI.toFloat() * (u - 0.8f) / 0.2f) else 0f
+        return 4.5f * s * (p + back)
     }
 
     // ---------------------------------------------------------------- draw
@@ -266,6 +443,9 @@ class LockLayer(ctx: Context) : View(ctx) {
             // Never on top of apps: only while the keyguard or AOD is up.
             if (!LockScreen.keyguard && !LockScreen.dozing) { lastFrame = 0L; return }
             if (fade > 0.001f) {
+                val scrim = max(stackT, playerScrim())
+                if (scrim > 0.003f) drawScrim(canvas, scrim)
+                drawGapFill(canvas)
                 if (showSheet) drawSheet(canvas)
                 if (showButtons || barRect != null) drawBottom(canvas)
                 if (showClock && digits != null && cur[0] >= 0) {
@@ -276,7 +456,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                     canvas.restore()
                 }
             }
-            if (animating) postInvalidateOnAnimation() else lastFrame = 0L
+            if (animating || gooStart != 0L) postInvalidateOnAnimation() else lastFrame = 0L
         } catch (t: Throwable) {
             LockScreen.fail("draw", t)
         }
@@ -310,10 +490,13 @@ class LockLayer(ctx: Context) : View(ctx) {
                 drawDigit(canvas, dg, i, cur[i], p, 0f, eb, glassA = ((eb - 0.6f) / 0.4f).coerceIn(0f, 1f), lockA)
             } else drawDigit(canvas, dg, i, cur[i], p, 0f, 1f, 1f, lockA)
         }
-        if (compactT > 0.01f) {
-            textPaint.typeface = sans700; textPaint.textSize = 75f * s
-            textPaint.color = Color.argb(a(0.85f * compactT.coerceIn(0f, 1f)), 236, 244, 252)
-            canvas.drawText(":", lerp(0f, colonX, 1f), 267f * s, textPaint)
+        val pe = playerE()
+        val colA = max(compactT.coerceIn(0f, 1f), pe)
+        if (colA > 0.01f) {
+            val ck = lerp(1f, PLAYER_K / 0.108f, pe)
+            textPaint.typeface = sans700; textPaint.textSize = 75f * s * ck
+            textPaint.color = Color.argb(a(0.85f * colA), 236, 244, 252)
+            canvas.drawText(":", lerp(colonX, pColonX, pe), lerp(267f * s, PLAYER_BASE * s - 15f * s * ck, pe), textPaint)
         }
     }
 
@@ -379,7 +562,8 @@ class LockLayer(ctx: Context) : View(ctx) {
         val cond = weatherCond
         val aod = dozeT
         val white = blend(Color.WHITE, Color.argb(204, 235, 242, 250), aod)
-        val big = 1f - compactT.coerceIn(0f, 1f)
+        val pDate = 1f - (playerT / 0.36f).coerceIn(0f, 1f)
+        val big = (1f - compactT.coerceIn(0f, 1f)) * pDate
         if (big > 0.01f) {
             // "☁ Mon 23 Nov · 8°  Rain", centred above the big clock.
             val size = 45f * sc
@@ -404,7 +588,8 @@ class LockLayer(ctx: Context) : View(ctx) {
                 c.drawText(" $cond", x, base, textPaint)
             }
         }
-        val cmp = compactT.coerceIn(0f, 1f)
+        drawPlayerDate(c, date, temp, cond, white)
+        val cmp = compactT.coerceIn(0f, 1f) * pDate
         if (cmp > 0.01f) {
             // Compact: date (line 1) and weather (line 2) beside the one-line clock.
             layoutInto(placeA, aod > 0.5f, true)
@@ -450,44 +635,78 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     private val btnRect = RectF()
 
+    /** The charging fill (gradient + fast-charge shimmer) inside [clip]. */
+    private fun drawFill(c: Canvas, r: RectF, clip: Path, frac: Float, alpha: Float) {
+        if (alpha <= 0.003f) return
+        c.save(); c.clipPath(clip)
+        val fw = r.width() * frac.coerceIn(0f, 1f)
+        val (c1, c2) = if (chargeFast) 0xFF2F6BFF.toInt() to 0xFF4CC3FF.toInt() else 0xFF2FA35A.toInt() to 0xFF4FD17A.toInt()
+        tintPaint.shader = LinearGradient(r.left, 0f, r.left + max(1f, fw), 0f, c1, c2, Shader.TileMode.CLAMP)
+        tintPaint.alpha = a(0.42f * alpha)
+        c.drawRect(r.left, r.top, r.left + fw, r.bottom, tintPaint)
+        tintPaint.shader = null
+        if (chargeFast) {
+            // Slow shimmer travelling along the fill (2.4 s).
+            val ph = (SystemClock.uptimeMillis() % 2400L) / 2400f
+            val cx = r.left + fw * (1.2f - 2.4f * ph + 0.6f)
+            val sw = r.width() * 0.35f
+            tintPaint.shader = LinearGradient(cx - sw, 0f, cx + sw, 0f, intArrayOf(0, Color.argb(89, 255, 255, 255), 0), null, Shader.TileMode.CLAMP)
+            tintPaint.alpha = a(alpha)
+            c.drawRect(r.left, r.top, r.left + fw, r.bottom, tintPaint)
+            tintPaint.shader = null
+            postInvalidateOnAnimation()
+        }
+        c.restore()
+    }
+
+    private fun gooU(): Float {
+        if (gooStart == 0L) return 0f
+        val u = (SystemClock.uptimeMillis() - gooStart) / GOO_MS.toFloat()
+        if (u >= 1f) { gooStart = 0L; LockScreen.nudge.floatValue = 0f; return 0f }
+        return u
+    }
+
     private fun drawBottom(c: Canvas) {
         ensureShaders()
         val lock = 1f - dozeT
         val sc = s
         if (showButtons && lock > 0.003f) {
             val d = 126f * sc; val top = 2200f * sc
+            val gu = gooU()
+            val nudge = gooNudge(gu)
+            LockScreen.nudge.floatValue = nudge * gooDir
             for (left in floatArrayOf(42f * sc, width - 42f * sc - d)) {
                 btnRect.set(left, top, left + d, top + d)
+                // Only the button on the bud's side moves.
+                if ((gooDir > 0) == (left > width / 2)) btnRect.offset(nudge * gooDir, 0f)
                 val on = torchOn && left < width / 2
-                drawBlurShape(c, btnRect, d / 2, Color.argb(107, 20, 34, 54), lock)
+                // 5 px larger than the stock button underneath, so a goo nudge never uncovers its edge.
+                btnRect.inset(-5f * sc, -5f * sc)
+                drawBlurShape(c, btnRect, btnRect.width() / 2, Color.argb(107, 20, 34, 54), lock)
+                btnRect.inset(5f * sc, 5f * sc)
                 if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * lock); c.drawOval(btnRect, tintPaint) }
             }
         }
         val r = barRect ?: return
-        if (lock > 0.003f) {
-            drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), lock)
+        val barA = lock * (1f - (stackT / 0.3f).coerceIn(0f, 1f))
+        val gu = gooU()
+        val gooing = barA > 0.003f && gu > 0f && gu < 1f
+        if (gooing) {
+            val path = gooShape(r, gu)
+            strongShader?.let { sh -> blurPaint.shader = sh; blurPaint.alpha = a(barA); c.drawPath(path, blurPaint) }
+            tintPaint.color = Color.argb(117, 20, 34, 54); tintPaint.alpha = a(barA * 117f / 255f)
+            c.drawPath(path, tintPaint)
+            // The old item's charge fill fades in the first half, the new one's in the second.
+            if (gooFromFill >= 0f) drawFill(c, r, path, gooFromFill, barA * (1f - (gu / 0.5f).coerceIn(0f, 1f)))
+            if (chargeFill >= 0f) drawFill(c, r, path, chargeFill, barA * ((gu - 0.5f) / 0.5f).coerceIn(0f, 1f))
+        } else if (barA > 0.003f) {
+            drawBlurShape(c, r, r.height() / 2, Color.argb(117, 20, 34, 54), barA)
             if (chargeFill >= 0f) {
-                c.save(); tmp.rewind(); tmp.addRoundRect(r, r.height() / 2, r.height() / 2, Path.Direction.CW); c.clipPath(tmp)
-                val fw = r.width() * chargeFill.coerceIn(0f, 1f)
-                val (c1, c2) = if (chargeFast) 0xFF2F6BFF.toInt() to 0xFF4CC3FF.toInt() else 0xFF2FA35A.toInt() to 0xFF4FD17A.toInt()
-                tintPaint.shader = LinearGradient(r.left, 0f, r.left + max(1f, fw), 0f, c1, c2, Shader.TileMode.CLAMP)
-                tintPaint.alpha = a(0.42f * lock)
-                c.drawRect(r.left, r.top, r.left + fw, r.bottom, tintPaint)
-                tintPaint.shader = null
-                if (chargeFast) {
-                    // Slow shimmer travelling along the fill (2.4 s).
-                    val ph = (SystemClock.uptimeMillis() % 2400L) / 2400f
-                    val cx = r.left + fw * (1.2f - 2.4f * ph + 0.6f)
-                    val sw = r.width() * 0.35f
-                    tintPaint.shader = LinearGradient(cx - sw, 0f, cx + sw, 0f, intArrayOf(0, Color.argb(89, 255, 255, 255), 0), null, Shader.TileMode.CLAMP)
-                    tintPaint.alpha = a(lock)
-                    c.drawRect(r.left, r.top, r.left + fw, r.bottom, tintPaint)
-                    tintPaint.shader = null
-                    postInvalidateOnAnimation()
-                }
-                c.restore()
+                tmp.rewind(); tmp.addRoundRect(r, r.height() / 2, r.height() / 2, Path.Direction.CW)
+                drawFill(c, r, tmp, chargeFill, barA)
             }
         }
+        drawnFill = chargeFill
         if (dozeT > 0.003f && barOnAod) {
             // AOD: dim outline capsule (no blur), a thin fill line for charging.
             val o = RectF(r.left - 30f * sc, r.top, r.right + 30f * sc, r.bottom)
@@ -501,8 +720,8 @@ class LockLayer(ctx: Context) : View(ctx) {
                 c.restore()
             }
         }
-        if (brackets && lock > 0.003f) {
-            rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.55f * lock)
+        if (brackets && barA > 0.003f) {
+            rimPaint.strokeWidth = 5f * sc; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.55f * barA)
             // Thin "( )" centred in the 30 px gaps between the bar and the buttons.
             rimPaint.strokeWidth = 4f * sc
             val h = 80f * sc; val cy = r.centerY(); val w = 14f * sc
@@ -516,6 +735,10 @@ class LockLayer(ctx: Context) : View(ctx) {
         const val WAKE_MS = 300L
         const val COMPACT_MS = 620L
         const val TICK_MS = 600L
+        const val GOO_MS = 270L
+        /** Player clock: px per font unit (at 1080) and its baseline. */
+        const val PLAYER_K = 0.09f
+        const val PLAYER_BASE = 318f
         private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
         /** The mockup's cubic-bezier(.2, 1.18, .35, 1): a spring with a small overshoot. */
         private val SPRING = PathInterpolator(0.2f, 1.18f, 0.35f, 1f)

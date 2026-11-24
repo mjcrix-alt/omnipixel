@@ -100,8 +100,24 @@ fun SettingsScreen(
                     if (cfg.lockScreen) {
                         SwitchRow("Clock", "Glass hours and outline minutes (Unbounded), date and weather; shrinks to one line when notifications arrive. Replaces the stock clock and At a Glance",
                             cfg.lockClock) { update(cfg.copy(lockClock = it)) }
-                        SwitchRow("Bottom bar", "Music, timers, torch, charging and other activities in a blurred bar between the buttons, only there (not in the lock-screen notifications). Swipe sideways to switch, tap to open",
+                        SwitchRow("Bottom bar", "Music, timers, torch, charging and other activities in a blurred bar between the buttons, only there (not in the lock-screen notifications). Swipe sideways to switch",
                             cfg.lockBar) { update(cfg.copy(lockBar = it)) }
+                        if (cfg.lockBar) {
+                            SwitchRow("Tap for cards", "Tap the bar: its activities grow into cards (music, timers, torch with brightness, Maps, charging, hotspot) over a blur; tap outside to close",
+                                cfg.lockStack) { update(cfg.copy(lockStack = it)) }
+                            SwitchRow("Goo swipe", "Swiping the bar hands over to the next activity with a liquid bud instead of a fade",
+                                cfg.lockGoo) { update(cfg.copy(lockGoo = it)) }
+                            SwitchRow("Full player", "Touch & hold music in the bar: big album art and controls, the wallpaper takes the album colour",
+                                cfg.lockPlayer) { update(cfg.copy(lockPlayer = it)) }
+                            SwitchRow("Now Playing in the bar", "Songs Pixel recognises (and \"Identify song\") show in the bar, also dim on the always-on display",
+                                cfg.lockNowPlaying) { update(cfg.copy(lockNowPlaying = it)) }
+                            if (cfg.lockNowPlaying) {
+                                SwitchRow("Identify songs automatically", "When Pixel offers \"See what's playing\", tap it for you (once per detected song)",
+                                    cfg.lockAutoIdentify) { update(cfg.copy(lockAutoIdentify = it)) }
+                                SwitchRow("Hide mic indicator for song identification", "Only for Now Playing / Android System Intelligence during an automatic identification",
+                                    cfg.lockHideIdMic) { update(cfg.copy(lockHideIdMic = it)) }
+                            }
+                        }
                         SwitchRow("Blurred buttons", "Torch and camera as blurred tinted circles (touch & hold as before)",
                             cfg.lockButtons) { update(cfg.copy(lockButtons = it)) }
                         SwitchRow("Notification sheet", "Lock-screen notifications sit on one blurred sheet as borderless rows",

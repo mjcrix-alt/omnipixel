@@ -75,6 +75,20 @@ object LockHooks {
                 else LockScreen.shrunk[v]?.let { d -> setMeasured.invoke(v, v.measuredWidth, (v.measuredHeight - d).coerceAtLeast(0)) }
             })
         }
+        hook("lockNowPlaying", report) {
+            // Pixel's Now Playing line: every update (song, "See what's playing", searching) goes through here.
+            val cls = XposedHelpers.findClass("com.google.android.systemui.ambientmusic.AmbientIndicationContainer", cl)
+            val n = XposedBridge.hookAllMethods(cls, "setAmbientMusic", after { p -> com.omnipixel.lockscreen.NowPlaying.onAmbient(p.thisObject, p.args) }).size
+            check(n > 0) { "setAmbientMusic not found" }
+        }
+        hook("lockIdMic", report) {
+            // Mic indicator: drop Now Playing / ASI's mic item only during an automatic identification (setting, default off).
+            val cls = XposedHelpers.findClass("com.android.systemui.privacy.AppOpsPrivacyItemMonitor", cl)
+            val n = XposedBridge.hookAllMethods(cls, "toPrivacyItemLocked", after { p ->
+                if (com.omnipixel.lockscreen.NowPlaying.hideMic(p.result)) p.result = null
+            }).size
+            check(n > 0) { "toPrivacyItemLocked not found" }
+        }
         hook("lockNotifBg", report) {
             val cls = XposedHelpers.findClass(NOTIF_BG, cl)
             XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->

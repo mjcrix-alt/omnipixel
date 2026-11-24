@@ -74,6 +74,15 @@ object LockScreen {
     val buttonsShown = mutableStateOf(false)
     val torchState = mutableStateOf(false)
     val screenW = mutableStateOf(1080)
+    /** Goo swipe: the camera / torch button's push (px, signed). */
+    val nudge = androidx.compose.runtime.mutableFloatStateOf(0f)
+
+    // Stage 2: tap the bar -> its activities as a stack of cards (0 = bar, 1 = stack).
+    val stackOpen = mutableStateOf(false)
+    val stackT = androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var stackAnim: android.animation.ValueAnimator? = null
+    /** shared_notification_container: faded (transitionAlpha, which SystemUI doesn't use) while the stack / player shows. */
+    private var notifContainerRef: WeakReference<View>? = null
 
     @Volatile var status = "idle"
     @Volatile var composeInfo = "never"
@@ -101,7 +110,7 @@ object LockScreen {
         }
     }
 
-    fun onConfig(c: Config) = guard("config") {
+    fun onConfig(c: Config): Unit = guard("config") {
         val was = active
         config = c
         if (was && !active) detach()
@@ -109,7 +118,7 @@ object LockScreen {
         update()
     }
 
-    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) = guard("state") {
+    fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean): Unit = guard("state") {
         val dozeChanged = dozing != this.dozing
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
@@ -119,12 +128,14 @@ object LockScreen {
             l.checkTime()
         }
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() }
+        // The stack / player only live on the awake lock screen.
+        if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false) }
         if (keyguard || dozing) Charging.schedule()
         update()
     }
 
     /** The island controller exists: the bar can be built and fed. */
-    fun onIslandReady() = guard("islandReady") { overlay?.ensureCompose(); rebuildItems(); update() }
+    fun onIslandReady(): Unit = guard("islandReady") { overlay?.ensureCompose(); rebuildItems(); update() }
 
     /**
      * A Compose AndroidView holder was measured (before its first frame): hide the stock lock
@@ -148,7 +159,7 @@ object LockScreen {
     /** An island pop-up (Bluetooth connected, …) while locked: a brief message in the bar. */
     private var event: com.omnipixel.hypercapsule.IslandEvent? = null
     private val clearEvent = Runnable { guard("eventEnd") { event = null; rebuildItems(); update() } }
-    fun onEvent(e: com.omnipixel.hypercapsule.IslandEvent) = guard("event") {
+    fun onEvent(e: com.omnipixel.hypercapsule.IslandEvent): Unit = guard("event") {
         if (!active || !config.lockBar) return@guard
         event = e
         main.removeCallbacks(clearEvent); main.postDelayed(clearEvent, e.durationMs ?: 2500L)
@@ -156,7 +167,7 @@ object LockScreen {
     }
 
     /** Island activities changed (upsert / remove). */
-    fun onItemsChanged() = guard("items") { rebuildItems(); update() }
+    fun onItemsChanged(): Unit = guard("items") { rebuildItems(); update() }
 
     // ---------------------------------------------------------------- attach
 
@@ -193,6 +204,7 @@ object LockScreen {
         composeRootRef = WeakReference(root.getChildAt(composeIdx))
         o.composeTarget = { composeRootRef?.get() }
         val notif = root.getChildAt(notifIdx + 1) as? ViewGroup
+        notifContainerRef = notif?.let { WeakReference(it) }
         nsslRef = notif?.let { n -> (0 until n.childCount).map { n.getChildAt(it) }.firstOrNull { idName(it) == "notification_stack_scroller" } as? ViewGroup }?.let { WeakReference(it) }
         Digits.load(root.context)?.let { o.layer.digits = it } // cached after the first load
         WallBlur.start(root.context, root.width.takeIf { it > 0 } ?: 1080, root.height.takeIf { it > 0 } ?: 2410)
@@ -205,12 +217,17 @@ object LockScreen {
         Hooks.log("lock: overlay attached (compose=$composeIdx notif=$notifIdx)")
     }
 
+    fun layer(): LockLayer? = overlay?.layer
+
     private fun detach() {
         overlay?.let { o ->
             runCatching { o.viewTreeObserver.removeOnPreDrawListener(preDraw) }
             runCatching { o.dispose(); (o.parent as? ViewGroup)?.removeView(o) }
         }
         overlay = null
+        stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
+        overlay?.translationZ = 0f
+        notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f } }
         restoreStock()
     }
 
@@ -336,7 +353,8 @@ object LockScreen {
         // Bar position / visibility and the stock lines under it.
         val barOn = barVisible.value
         val amb = ambientRef?.get()
-        val hasMedia = items.value.any { it is BarItem.Act && it.a.kind == ActivityKind.MEDIA }
+        val hasMedia = items.value.any { it is BarItem.Act && it.a.kind == ActivityKind.MEDIA || it is BarItem.Song }
+        if (stackT.floatValue > 0f || LockPlayer.t.floatValue > 0f) applyFold()
         if (amb != null) {
             val want = if (barOn && hasMedia) 0f else 1f
             if (amb.alpha != want) amb.alpha = want
@@ -358,7 +376,9 @@ object LockScreen {
         val c = Island.controller
         val acts = if (config.lockBar && c != null) c.barActivities() else emptyList()
         val list = ArrayList<BarItem>()
-        acts.forEach { list += BarItem.Act(it) }
+        LockPlayer.onItems(acts)
+        acts.forEach { if (!LockPlayer.isOpenFor(it)) list += BarItem.Act(it) }
+        NowPlaying.item()?.let { if (config.lockBar) list += it }
         Charging.item()?.let { ch ->
             if (config.lockBar) { if (Charging.justPlugged()) list.add(0, ch) else list += ch }
         }
@@ -371,17 +391,97 @@ object LockScreen {
         val newTop = list.firstOrNull()?.let { top -> old.none { it.id == top.id } } == true
         barIndex.value = if (keep >= 0 && !newTop && !Charging.justPlugged() && event == null) keep else 0
         chargeState.value = list.firstOrNull { it is BarItem.Charge } as? BarItem.Charge
+        if (stackOpen.value && stackItems().isEmpty()) collapseStack()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
-    fun swipe(dir: Int) = guard("swipe") {
+    fun swipe(dir: Int): Unit = guard("swipe") {
         val n = items.value.size
         if (n < 2) return@guard
         barIndex.value = ((barIndex.value + dir) % n + n) % n
+        swipedAt = SystemClock.uptimeMillis(); gooStartAt = swipedAt
+        if (config.lockGoo) overlay?.layer?.startGoo(dir, gooStartAt)
         update()
     }
 
-    fun open(item: BarItem) = guard("open") {
+    private var swipedAt = 0L
+    /** Uptime of the last goo start (LockLayer's shape and the bar's content share this clock). */
+    @Volatile var gooStartAt = 0L; private set
+    /** The bar's item just changed because of a swipe (goo), not a new activity (cross-fade). */
+    fun lastSwipe() = SystemClock.uptimeMillis() - swipedAt < 500
+
+    // ---------------------------------------------------------------- stage 2: card stack
+
+    /** What the stack shows: every bar item but a passing pop-up. */
+    fun stackItems(): List<BarItem> = items.value.filter { it !is BarItem.Ev && !(it is BarItem.Act && LockPlayer.isOpenFor(it.a)) }
+
+    /** Tap on the bar. */
+    fun onBarTap(item: BarItem): Unit = guard("barTap") {
+        if (!config.lockStack) { open(item); return@guard }
+        expand()
+    }
+
+    fun expand(): Unit = guard("expand") {
+        if (stackOpen.value || dozing || !keyguard || bouncer || shadeOpen || stackItems().isEmpty()) return@guard
+        if (LockPlayer.open.value) LockPlayer.close()
+        stackOpen.value = true
+        Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Expand)
+        applyFold()
+        animateStack(1f)
+        update()
+    }
+
+    fun collapseStack(animate: Boolean = true): Unit = guard("collapse") {
+        if (!stackOpen.value && stackT.floatValue == 0f) return@guard
+        val was = stackOpen.value
+        stackOpen.value = false
+        if (animate) { if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse); animateStack(0f) }
+        else { stackAnim?.cancel(); setStackT(0f) }
+        update()
+    }
+
+    /** A card was tapped: open its app (through the PIN), the stack closes behind. */
+    fun openFromStack(item: BarItem): Unit = guard("openFromStack") {
+        if (item is BarItem.Act) open(item)
+        collapseStack()
+    }
+
+    private fun animateStack(to: Float) {
+        stackAnim?.cancel()
+        val from = stackT.floatValue
+        val n = stackItems().size.coerceAtLeast(1)
+        val total = (if (to > from) STACK_IN_MS else STACK_OUT_MS) + (n - 1) * STACK_LAG_MS
+        stackAnim = android.animation.ValueAnimator.ofFloat(from, to).apply {
+            duration = (total * kotlin.math.abs(to - from)).toLong().coerceAtLeast(1L)
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("stackAnim") { setStackT(a.animatedValue as Float) } }
+            start()
+        }
+    }
+
+    private fun setStackT(t: Float) {
+        stackT.floatValue = t
+        overlay?.layer?.let { it.stackT = t; it.invalidate() }
+        applyFold()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+
+    /** Notifications fold away under the stack / player (and come back). */
+    fun applyFold() {
+        val t = maxOf(stackT.floatValue, LockPlayer.t.floatValue)
+        // While the stack / player shows, our overlay sits above the (faded) notifications for
+        // touches too: else a tap on a card went to an invisible notification row under it.
+        // translationZ reorders drawing and touch dispatch without moving the view in its parent.
+        overlay?.let { o ->
+            val z = if (t > 0f || stackOpen.value || LockPlayer.open.value) 1f else 0f
+            if (o.translationZ != z) { o.outlineProvider = null; o.translationZ = z }
+        }
+        val v = notifContainerRef?.get() ?: return
+        val a = 1f - (t * 2.2f).coerceIn(0f, 1f)
+        if (v.transitionAlpha != a) v.transitionAlpha = a
+    }
+
+    fun open(item: BarItem): Unit = guard("open") {
         val c = Island.controller ?: return@guard
         when (item) {
             is BarItem.Act -> {
@@ -389,13 +489,14 @@ object LockScreen {
                 com.omnipixel.hypercapsule.IslandLaunch.viaKeyguard = true
                 try { open() } finally { com.omnipixel.hypercapsule.IslandLaunch.viaKeyguard = false }
             }
+            is BarItem.Song -> NowPlaying.open(item)
             is BarItem.Charge, is BarItem.Ev -> Unit
         }
         c.haptic(com.omnipixel.hypercapsule.Haptic.Button)
     }
 
     /** Applies state to the overlay (visibility, bar rect, buttons). */
-    fun update() = guard("update") {
+    fun update(): Unit = guard("update") {
         val o = overlay ?: return@guard
         val l = o.layer
         val c = config
@@ -410,6 +511,7 @@ object LockScreen {
         val idx = barIndex.value.coerceIn(0, (list.size - 1).coerceAtLeast(0))
         val cur = list.getOrNull(idx)
         val barOn = c.lockBar && cur != null && show
+        if (cur == null && stackOpen.value) collapseStack(animate = false)
         barVisible.value = barOn
         barDozing.value = dozing
         val sc = l.width.takeIf { it > 0 }?.let { it / 1080f } ?: 1f
@@ -425,7 +527,9 @@ object LockScreen {
         val ch = cur as? BarItem.Charge
         l.chargeFill = ch?.let { it.level / 100f } ?: -1f
         l.chargeFast = ch?.fast == true
-        o.touchRect = if (barOn && !dozing) r else null
+        val full = stackOpen.value || LockPlayer.open.value
+        o.expanded = full
+        o.touchRect = if (full && l.width > 0) RectF(0f, 0f, l.width.toFloat(), l.height.toFloat()) else if (barOn && !dozing) r else null
         l.invalidate()
         // Our state is written outside any composition: tell Compose now (else it waited).
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -449,7 +553,7 @@ object LockScreen {
 
     // ---------------------------------------------------------------- weather
 
-    fun onWeather(temp: String?, cond: String?, icon: android.graphics.drawable.Drawable?) = guard("weather") {
+    fun onWeather(temp: String?, cond: String?, icon: android.graphics.drawable.Drawable?): Unit = guard("weather") {
         weather = Triple(temp, cond, icon)
         overlay?.layer?.let { it.weatherTemp = temp; it.weatherCond = cond; it.weatherIcon = icon }
     }
@@ -533,11 +637,17 @@ object LockScreen {
         append(" burnIn=").append(burnInfo)
         append(" charging=").append(Charging.debug())
         append(" notifStyle=").append(NotifStyle.debug())
+        append(" stack=").append(stackOpen.value).append("/").append(stackT.floatValue)
+        append(" player=").append(LockPlayer.debug())
+        append(" np=").append(NowPlaying.debug())
         append(" failures=").append(failures)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }
 
     private const val MAX_FAILURES = 8
+    const val STACK_IN_MS = 300L
+    const val STACK_OUT_MS = 330L
+    const val STACK_LAG_MS = 33L
 }
 
 /** Something the bar shows. */
@@ -545,6 +655,9 @@ sealed class BarItem(val id: String) {
     class Act(val a: LiveActivity) : BarItem(a.id)
     class Charge(val level: Int, val fast: Boolean, val full: Boolean, val watts: Float?, val etaMs: Long) : BarItem("charging")
     class Ev(val e: com.omnipixel.hypercapsule.IslandEvent) : BarItem("event-${e.seq}")
+    /** Pixel's Now Playing: a recognised song, or the "See what's playing" offer. */
+    class Song(val title: String, val artist: String?, val searching: Boolean, val offer: Boolean,
+               val play: android.app.PendingIntent?, val playPkg: String?, val history: android.app.PendingIntent?, val key: String) : BarItem("np-$key")
 }
 
 /** Reflection helpers for notification rows (fields of ExpandableView / NotificationShelf). */

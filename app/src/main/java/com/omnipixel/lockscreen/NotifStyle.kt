@@ -33,10 +33,10 @@ internal object NotifStyle {
 
     fun update(nssl: ViewGroup?, on: Boolean) {
         if (!on || nssl == null) {
-            if (active) { active = false; restoreAll(); nssl?.invalidate() }
+            if (active) { active = false; restoreAll(); nssl?.let { invalidateTree(it, 0) } }
             return
         }
-        if (!active) { active = true; lastSig = 0; nssl.invalidate() }
+        if (!active) { active = true; lastSig = 0; invalidateTree(nssl, 0) }
         // Re-walk when the rows change (count / heights), at most every 250 ms.
         var sig = nssl.childCount
         for (i in 0 until nssl.childCount) { val v = nssl.getChildAt(i); sig = sig * 31 + v.hashCode() + v.height }
@@ -49,6 +49,15 @@ internal object NotifStyle {
             if (v.javaClass.name.endsWith("ExpandableNotificationRow")) walk(v, 0)
             else if (v.javaClass.name.endsWith("NotificationShelf")) shelfIcons(v)
         }
+    }
+
+    /**
+     * Every background view re-records its drawing: invalidating the stack alone kept the rows' and
+     * the overflow pill's cached display lists (the pill came back lavender after a touch).
+     */
+    private fun invalidateTree(v: View, depth: Int) {
+        v.invalidate()
+        if (v is ViewGroup && depth < 6) for (i in 0 until v.childCount) invalidateTree(v.getChildAt(i), depth + 1)
     }
 
     private fun name(v: View): String {

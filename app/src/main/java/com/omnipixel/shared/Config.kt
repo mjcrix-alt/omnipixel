@@ -140,6 +140,18 @@ data class Config(
     val lockBar: Boolean = true,
     /** Lock-screen notifications on one blurred sheet with borderless rows. */
     val lockNotifSheet: Boolean = true,
+    /** Tap the bar: its activities inflate into a stack of cards over a strong blur. */
+    val lockStack: Boolean = true,
+    /** Swiping the bar hands over with a goo (bud, neck, swap) instead of a cross-fade. */
+    val lockGoo: Boolean = true,
+    /** Touch & hold music in the bar: the full lock-screen player. */
+    val lockPlayer: Boolean = true,
+    /** Pixel's Now Playing (recognised songs, "See what's playing") in the bar instead of the line above it. */
+    val lockNowPlaying: Boolean = true,
+    /** Tap Pixel's "See what's playing" automatically, once per detected song. */
+    val lockAutoIdentify: Boolean = true,
+    /** Hide the microphone indicator while an automatic song identification runs (Now Playing / ASI only). */
+    val lockHideIdMic: Boolean = false,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -176,6 +188,12 @@ data class Config(
         put("lockButtons", lockButtons)
         put("lockBar", lockBar)
         put("lockNotifSheet", lockNotifSheet)
+        put("lockStack", lockStack)
+        put("lockGoo", lockGoo)
+        put("lockPlayer", lockPlayer)
+        put("lockNowPlaying", lockNowPlaying)
+        put("lockAutoIdentify", lockAutoIdentify)
+        put("lockHideIdMic", lockHideIdMic)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
         put("hideIslandIcons", hideIslandIcons)
@@ -230,6 +248,12 @@ data class Config(
                     lockButtons = o.optBoolean("lockButtons", d.lockButtons),
                     lockBar = o.optBoolean("lockBar", d.lockBar),
                     lockNotifSheet = o.optBoolean("lockNotifSheet", d.lockNotifSheet),
+                    lockStack = o.optBoolean("lockStack", d.lockStack),
+                    lockGoo = o.optBoolean("lockGoo", d.lockGoo),
+                    lockPlayer = o.optBoolean("lockPlayer", d.lockPlayer),
+                    lockNowPlaying = o.optBoolean("lockNowPlaying", d.lockNowPlaying),
+                    lockAutoIdentify = o.optBoolean("lockAutoIdentify", d.lockAutoIdentify),
+                    lockHideIdMic = o.optBoolean("lockHideIdMic", d.lockHideIdMic),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),

@@ -29,6 +29,8 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
     private var recomposer: Job? = null
     private var rcRef: androidx.compose.runtime.Recomposer? = null
     var touchRect: RectF? = null
+    /** Stack / player open: every touch is ours (tap outside closes), no hand-off to the lock screen. */
+    var expanded = false
     var composeTarget: () -> View? = { null }
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var mine = false
@@ -96,7 +98,7 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) mine = false
             return true
         }
-        if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+        if (ev.actionMasked == MotionEvent.ACTION_MOVE && !expanded) {
             val dx = ev.x - downX; val dy = ev.y - downY
             if (abs(dy) > slop && abs(dy) > abs(dx) * 1.2f) {
                 // Vertical: cancel ours, replay the gesture to the lock screen.

@@ -173,7 +173,7 @@ internal fun GlyphRow(modifier: Modifier, trailing: (@Composable () -> Unit)? = 
     }
 }
 
-private fun outputIcon(output: String?): ImageVector = when {
+internal fun outputIcon(output: String?): ImageVector = when {
     output == null -> Icons.Rounded.SettingsInputAntenna
     output == "Cast" -> Icons.Rounded.SpeakerGroup
     else -> Icons.Rounded.Headphones
@@ -285,7 +285,7 @@ internal fun GlyphButton(icon: ImageVector, size: Dp, enabled: Boolean = true, t
 
 /** Plain white play / pause: the glyphs cross-fade with a quarter turn. */
 @Composable
-private fun PlayPause(playing: Boolean, onClick: () -> Unit) {
+internal fun PlayPause(playing: Boolean, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
     var pressed by remember { mutableStateOf(false) }
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else spring(dampingRatio = 0.5f, stiffness = 600f), label = "pp")
@@ -323,7 +323,7 @@ private fun PlayPause(playing: Boolean, onClick: () -> Unit) {
  * playback doesn't recompose the card; the labels change once a second.
  */
 @Composable
-private fun FlatSeek(m: MediaState, c: IslandController, visible: Boolean) {
+internal fun FlatSeek(m: MediaState, c: IslandController, visible: Boolean) {
     var dragFrac by remember { mutableStateOf<Float?>(null) }
     var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val thumb by animateFloatAsState(if (dragFrac != null) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 600f), label = "thumb")
