@@ -113,7 +113,7 @@ private fun Buttons() {
             // Goo swipe: the button on the bud's side is pushed a few px (LockLayer moves the disc).
             val n = LockScreen.nudge.floatValue
             IntOffset((x + if (n * nudgeSide > 0f) n else 0f).roundToInt(), (2200f * sc).roundToInt())
-        }.size(size).graphicsLayer { alpha = a }, contentAlignment = Alignment.Center) {
+        }.size(size).graphicsLayer { alpha = a; val k = LockScreen.btnScale[if (left) 0 else 1].floatValue; scaleX = k; scaleY = k }, contentAlignment = Alignment.Center) {
             val icon = if (left) Icons.Rounded.FlashlightOn else Icons.Rounded.PhotoCamera
             Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(if (left && torch) Color(0xFF17283C) else Color.White),
                 modifier = Modifier.size(size * 0.44f))
@@ -315,6 +315,28 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.barGestu
     }
 }
 
+/**
+ * A tap that is only a tap: cancelled once the finger moves past the touch slop or a child consumed
+ * it (Compose's detectTapGestures still fires after a drag that stays inside the bounds, so a
+ * swipe across a card closed the stack).
+ */
+internal fun Modifier.strictTap(key: Any?, onTap: () -> Unit): Modifier = pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = viewConfiguration.touchSlop
+        var moved = false
+        while (true) {
+            val ev = awaitPointerEvent()
+            val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if ((ch.position - down.position).getDistance() > slop) moved = true
+            if (!ch.pressed) {
+                if (!moved && !ch.isConsumed) { ch.consume(); onTap() }
+                return@awaitEachGesture
+            }
+        }
+    }
+}
+
 /** Per-bar animation bookkeeping (plain fields: read in composition / layer blocks, driven by a frame tick). */
 private class BarAnim { var rect: android.graphics.RectF? = null; var shown: String? = null; var slide = true; var xprev: BarItem? = null; var xprevAod = false; var lastAod = false; var prev: BarItem? = null; var last: BarItem? = null; var gooStart = 0L; var fadeStart = 0L }
 private const val FADE_MS = 340L
@@ -404,9 +426,17 @@ private fun EventContent(ev: BarItem.Ev, px: (Float) -> Dp, sp: (Float) -> TextU
     Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(px(LockScreen.THUMB_U)), contentAlignment = Alignment.Center) { GlyphView(e.leading, px(22f)) }
         Spacer(Modifier.width(px(8f)))
-        BasicText(e.type.label, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, if (aod) Color(0xC7EBF2FA) else TEXT),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (!aod) com.omnipixel.hypercapsule.TrailingView(e.trailing, px(26f))
+        val tt = e.trailing as? Trailing.Text
+        if (tt != null) {
+            // ColorOS two-line form ("On / Flashlight"): the state, then what it is (the capsule is
+            // too short for "Auto-rotate enabled" + "Auto" on one line).
+            TwoLines(tt.text, e.type.label, px, sp, Modifier.weight(1f),
+                titleColor = if (aod) Color(0xC7EBF2FA) else TEXT, subColor = if (aod) Color(0x80EBF2FA) else SUB)
+        } else {
+            BasicText(e.type.label, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, if (aod) Color(0xC7EBF2FA) else TEXT),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (!aod) com.omnipixel.hypercapsule.TrailingView(e.trailing, px(26f))
+        }
     }
 }
 
@@ -535,7 +565,7 @@ private fun Stack(c: IslandController) {
     val cardW = 996f * sc
     val gap = 22f * sc
     val n = list.size
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { LockScreen.collapseStack() }) }) {
+    Box(Modifier.fillMaxSize().strictTap(Unit) { LockScreen.collapseStack() }) {
         androidx.compose.ui.layout.Layout(content = {
             list.forEachIndexed { i, it ->
                 androidx.compose.runtime.key(it.id) {
@@ -651,7 +681,7 @@ private fun StackCard(item: BarItem, i: Int, n: Int, bar: android.graphics.RectF
             }
             .clip(RoundedCornerShape(corner))
             .background(wash)
-            .pointerInput(item.id) { detectTapGestures { LockScreen.openFromStack(item) } },
+            .strictTap(item.id) { LockScreen.openFromStack(item) },
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             com.omnipixel.hypercapsule.LocalReveal provides reveal,

@@ -244,6 +244,7 @@ object LockScreen {
 
     private fun detach() {
         overlay?.let { o ->
+            setBackCallback(o, false)
             runCatching { o.viewTreeObserver.removeOnPreDrawListener(preDraw) }
             runCatching { o.dispose(); (o.parent as? ViewGroup)?.removeView(o) }
         }
@@ -288,7 +289,13 @@ object LockScreen {
                 name.endsWith("AmbientIndicationContainer") -> ambientRef = WeakReference(v)
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
                 name.endsWith("NotificationIconContainer") -> aodIconsRef = WeakReference(v)
+                name.endsWith("LaunchableLinearLayout") -> if (v !in shortcutViews) shortcutViews += v
             }
+        }
+        if (force || holdersInfo == "none") holdersInfo = (0 until handler.childCount).joinToString(",") { i ->
+            val h = handler.getChildAt(i) as? ViewGroup; val v = h?.getChildAt(0)
+            val loc = IntArray(2).also { v?.getLocationOnScreen(it) }
+            "${v?.javaClass?.simpleName}@${loc[0]}/${loc[1]}:${v?.width}x${v?.height}:${v?.contentDescription}"
         }
     }
 
@@ -315,12 +322,36 @@ object LockScreen {
         shrunk.clear()
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
         indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
+        aodIconsRef?.get()?.let { it.translationY = 0f }
         indAlphaTo = -1f
         NotifStyle.restoreAll()
     }
 
     // ---------------------------------------------------------------- per frame
 
+    private val locTmp = IntArray(2)
+    /** The stock torch / camera shortcut views (under our discs): their press / hold scale is mirrored. */
+    private val shortcutViews: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+    /** Our discs' scale, left (torch) / right (camera), following the stock buttons' feedback. */
+    val btnScale = arrayOf(androidx.compose.runtime.mutableFloatStateOf(1f), androidx.compose.runtime.mutableFloatStateOf(1f))
+    private fun subtreeScale(v: View, depth: Int): Float {
+        var m = v.scaleX
+        if (v is ViewGroup && depth < 4) { var c = 1f; for (i in 0 until v.childCount) c = maxOf(c, subtreeScale(v.getChildAt(i), depth + 1)); m *= c }
+        return m
+    }
+    private fun mirrorShortcuts(l: LockLayer) {
+        var changed = false
+        for (v in shortcutViews) {
+            if (!v.isShown || v.width <= 0) continue
+            v.getLocationOnScreen(locTmp)
+            val side = if (locTmp[0] + v.width / 2 < l.width / 2) 0 else 1
+            val k = (subtreeScale(v, 0) * (if (v.isPressed) 0.94f else 1f)).coerceIn(0.7f, 1.4f)
+            if (kotlin.math.abs(btnScale[side].floatValue - k) > 0.002f) { btnScale[side].floatValue = k; changed = true }
+        }
+        if (changed) { l.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+    }
+    /** Top of the AOD notification icons (px at 1080): ~60 px under the compact clock's date line. */
+    private const val AOD_ICONS_TOP = 520f
     private val sheetRect = RectF()
     private val rowSpans = ArrayList<Float>()
     private val gapRects = ArrayList<FloatArray>()
@@ -419,6 +450,17 @@ object LockScreen {
         // else the clock went big and back to compact on every sleep.
         if (dozing && SystemClock.uptimeMillis() - dozedAt > 1200) lastCompact = aodIcons
         forceCompact?.let { lastCompact = it }
+        if (!dozing) mirrorShortcuts(l)
+        // AOD notification icons: Flexiglass puts them ~290 px under our (shorter) clock; bring them
+        // up to ~60 px under its date line. Both move with the same burn-in offset.
+        aodIconsRef?.get()?.let { ic ->
+            val want = if (dozing && config.lockClock && aodIcons) {
+                ic.getLocationOnScreen(locTmp)
+                val base = locTmp[1] - ic.translationY
+                (AOD_ICONS_TOP * l.width / 1080f + l.burnY) - base
+            } else 0f
+            if (kotlin.math.abs(ic.translationY - want) > 0.5f) ic.translationY = want.coerceIn(-600f, 0f)
+        }
         l.setCompact(lastCompact, animate = true)
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
         // During the wake-in of the card material, keep the rows redrawing (bounded: ~400 ms).
@@ -596,6 +638,7 @@ object LockScreen {
     fun collapseStack(animate: Boolean = true): Unit = guard("collapse") {
         if (!stackOpen.value && stackT.floatValue == 0f) return@guard
         val was = stackOpen.value
+        if (was) Hooks.log("lock: stack collapse (animate=$animate) from " + Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName })
         stackOpen.value = false
         stackCleanClose.value = animate && was && stackT.floatValue >= 0.999f
         if (animate) { if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse); animateStack(0f) }
@@ -707,10 +750,29 @@ object LockScreen {
         l.chargeFast = ch?.fast == true
         val full = stackOpen.value || LockPlayer.open.value
         o.expanded = full
+        setBackCallback(o, full)
         o.touchRect = if (full && l.width > 0) RectF(0f, 0f, l.width.toFloat(), l.height.toFloat()) else if (barOn && !dozing) r else null
         l.invalidate()
         // Our state is written outside any composition: tell Compose now (else it waited).
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+
+    /** Back (gesture or key) closes the stack / player while it shows, like a tap outside. */
+    private var backCb: Any? = null
+    private var backDispatcher: Any? = null
+    private fun setBackCallback(o: View, on: Boolean) {
+        if (on == (backCb != null)) return
+        runCatching {
+            if (on) {
+                val d = o.findOnBackInvokedDispatcher() ?: return
+                val cb = android.window.OnBackInvokedCallback { guard("back") { if (stackOpen.value) collapseStack(); if (LockPlayer.open.value) LockPlayer.close() } }
+                d.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb)
+                backCb = cb; backDispatcher = d
+            } else {
+                (backDispatcher as? android.window.OnBackInvokedDispatcher)?.unregisterOnBackInvokedCallback(backCb as android.window.OnBackInvokedCallback)
+                backCb = null; backDispatcher = null
+            }
+        }.onFailure { backCb = null; backDispatcher = null; Hooks.log("lock: back callback: $it") }
     }
 
     private fun animateBarShow(on: Boolean, animate: Boolean) {
@@ -844,6 +906,7 @@ object LockScreen {
         append(" wall=").append(WallBlur.info)
         append(" weather=").append(weather?.let { "${it.first}|${it.second}|${it.third != null}" })
         append(" burnIn=").append(burnInfo)
+        append(" holders=").append(holdersInfo)
         append(" clockHolder=").append(clockHolderInfo).append(" auth=").append(authenticated).append(" ind=").append(lastIndication)
         append(" charging=").append(Charging.debug())
         append(" notifStyle=").append(NotifStyle.debug())
@@ -873,6 +936,7 @@ object LockScreen {
     /** px (at 1080) the stock small clock's holder is measured shorter by (Flexiglass places the stack on its own: no visible effect on A17). */
     const val SMALL_CLOCK_SHRINK = 140f
     @Volatile var clockHolderInfo = "none"
+    @Volatile var holdersInfo = "none"
 
     private const val MAX_FAILURES = 8
     const val STACK_IN_MS = 300L
@@ -922,6 +986,7 @@ internal object TestMedia {
     private var session: android.media.session.MediaSession? = null
     private var playing = true
     private var track = 0
+    private var posMs = 30_000L
 
     fun set(ctx: Context, on: Boolean) {
         session?.let { runCatching { it.isActive = false; it.release() } }
@@ -933,6 +998,7 @@ internal object TestMedia {
             override fun onPause() { playing = false; state(s) }
             override fun onSkipToNext() { track++; meta(s); state(s) }
             override fun onSkipToPrevious() { track = (track - 1).coerceAtLeast(0); meta(s); state(s) }
+            override fun onSeekTo(pos: Long) { posMs = pos.coerceIn(0L, 240_000L); state(s) }
         })
         playing = true; track = 0
         meta(s); state(s)
@@ -958,9 +1024,9 @@ internal object TestMedia {
     private fun state(s: android.media.session.MediaSession) {
         val a = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
             android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
-            android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_SEEK_TO
         s.setPlaybackState(android.media.session.PlaybackState.Builder().setActions(a)
-            .setState(if (playing) android.media.session.PlaybackState.STATE_PLAYING else android.media.session.PlaybackState.STATE_PAUSED, 30_000L, if (playing) 1f else 0f)
+            .setState(if (playing) android.media.session.PlaybackState.STATE_PLAYING else android.media.session.PlaybackState.STATE_PAUSED, posMs, if (playing) 1f else 0f)
             .build())
     }
 }

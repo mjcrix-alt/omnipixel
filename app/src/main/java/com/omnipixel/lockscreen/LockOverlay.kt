@@ -76,6 +76,15 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
         recomposer?.cancel()
     }
 
+    /** Back key (windows without the back callback path): closes the stack / player. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (expanded && event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            if (event.action == android.view.KeyEvent.ACTION_UP) { LockScreen.collapseStack(); LockPlayer.close() }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         return try { touch(ev) } catch (t: Throwable) { LockScreen.fail("touch", t); false }
     }

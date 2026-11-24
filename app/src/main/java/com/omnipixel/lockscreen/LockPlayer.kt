@@ -188,7 +188,7 @@ fun PlayerLayer(c: IslandController) {
     fun dp(px: Float) = with(d) { px.toDp() }
     val wash = Color(m.palette?.container ?: 0xFF1C2431.toInt()).copy(alpha = 0.72f)
 
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { LockPlayer.close() }) }) {
+    Box(Modifier.fillMaxSize().strictTap(Unit) { LockPlayer.close() }) {
         // Art: from the bar's thumbnail to the big card (slight overshoot), blurred until it lands.
         Box(
             Modifier

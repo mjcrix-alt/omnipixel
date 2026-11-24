@@ -744,6 +744,9 @@ class LockLayer(ctx: Context) : View(ctx) {
             LockScreen.nudge.floatValue = nudge * gooDir
             for (left in floatArrayOf(42f * sc, width - 42f * sc - d)) {
                 btnRect.set(left, top, left + d, top + d)
+                // Press / hold: follow the stock button's own feedback (it scales; ours covers it).
+                val bk = LockScreen.btnScale[if (left < width / 2) 0 else 1].floatValue
+                if (bk != 1f) btnRect.inset(d * (1f - bk) / 2f, d * (1f - bk) / 2f)
                 // Only the button on the bud's side moves.
                 if ((gooDir > 0) == (left > width / 2)) btnRect.offset(nudge * gooDir, 0f)
                 val on = torchOn && left < width / 2
