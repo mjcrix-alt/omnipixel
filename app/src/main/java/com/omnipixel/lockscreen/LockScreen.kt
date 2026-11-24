@@ -100,7 +100,12 @@ object LockScreen {
             // Testing: `am broadcast -a com.omnipixel.LOCK_DEBUG -p com.android.systemui --es mode off|on`
             ctx.registerReceiver(object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) = guard("debug") {
-                    debugOff = i.getStringExtra("mode") == "off"
+                    val mode = i.getStringExtra("mode")
+                    Hooks.log("lock: debug mode=$mode amb=${ambientRef?.get() != null}")
+                    // Now Playing test: drive the real AmbientIndicationContainer with a "See what's
+                    // playing" offer whose intent only logs (checks the bar item and auto-identify).
+                    if (mode == "npoffer" || mode == "npclear") { NowPlaying.debugOffer(c, ambientRef?.get(), mode == "npoffer"); return@guard }
+                    debugOff = mode == "off"
                     if (debugOff) detach() else ensureAttached()
                     update()
                 }
@@ -120,6 +125,7 @@ object LockScreen {
 
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean): Unit = guard("state") {
         val dozeChanged = dozing != this.dozing
+        val kgChanged = keyguard != this.keyguard
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
         if (keyguard || dozing) ensureAttached()
@@ -130,7 +136,7 @@ object LockScreen {
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() }
         // The stack / player only live on the awake lock screen.
         if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false) }
-        if (keyguard || dozing) Charging.schedule()
+        if ((keyguard || dozing) && (dozeChanged || kgChanged)) Charging.schedule()
         update()
     }
 
@@ -378,10 +384,11 @@ object LockScreen {
         val list = ArrayList<BarItem>()
         LockPlayer.onItems(acts)
         acts.forEach { if (!LockPlayer.isOpenFor(it)) list += BarItem.Act(it) }
-        NowPlaying.item()?.let { if (config.lockBar) list += it }
         Charging.item()?.let { ch ->
             if (config.lockBar) { if (Charging.justPlugged()) list.add(0, ch) else list += ch }
         }
+        // Now Playing is the lowest priority: after every activity and the charging item.
+        NowPlaying.item()?.let { if (config.lockBar) list += it }
         event?.let { if (config.lockBar) list.add(0, BarItem.Ev(it)) }
         val old = items.value
         val prev = old.getOrNull(barIndex.value)?.id

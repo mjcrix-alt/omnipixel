@@ -57,14 +57,20 @@ internal object Charging {
             LockScreen.guard("chargePoll") {
                 if (!plugged) return@guard
                 sample()
-                onChange?.invoke()
-                if (LockScreen.keyguard || LockScreen.dozing) main.postDelayed(this, 2000)
+                // Only when what the bar shows changes (no recomposition / AOD redraw otherwise).
+                val sig = "${level}|${fast}|${full}|${watts?.let { "%.1f".format(it) }}|${eta / 60_000}"
+                if (sig != lastSig) { lastSig = sig; onChange?.invoke() }
+                // Low power on AOD: once a minute (the AOD bar shows no per-second detail).
+                if (LockScreen.dozing) main.postDelayed(this, 60_000)
+                else if (LockScreen.keyguard) main.postDelayed(this, 2000)
             }
         }
     }
 
-    /** Called when the lock screen shows: resume sampling. */
-    fun schedule() { if (plugged && !main.hasCallbacks(poll)) main.post(poll) }
+    private var lastSig = ""
+
+    /** Called when the lock screen / AOD shows or switches: (re)start sampling at that state's rate. */
+    fun schedule() { if (plugged) { main.removeCallbacks(poll); main.post(poll) } }
 
     private fun sample() {
         val c = ctx ?: return

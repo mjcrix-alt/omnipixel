@@ -122,8 +122,12 @@ private fun Bar() {
         if (!LockScreen.barVisible.value) return
         val items = LockScreen.items.value
         val idx = LockScreen.barIndex.value.coerceIn(0, (items.size - 1).coerceAtLeast(0))
-        val item = items.getOrNull(idx) ?: return
         val aod = LockScreen.barDozing.value
+        // AOD: a recognised song shows instead of the charging item (the outline's fill line
+        // still shows the charge).
+        val item = items.getOrNull(idx)?.let { cur ->
+            if (aod && cur is BarItem.Charge) items.firstOrNull { it is BarItem.Song && !it.offer && !it.searching } ?: cur else cur
+        } ?: return
         val d = LocalDensity.current
         // Mockup units: the bar is 48 tall there.
         val u = r.height() / 48f

@@ -167,6 +167,22 @@ object NowPlaying {
         }.getOrDefault(false)
     }
 
+    /** LOCK_DEBUG npoffer / npclear: calls the stock container like AmbientIndicationService would. */
+    fun debugOffer(ctx: android.content.Context, container: Any?, show: Boolean) {
+        val cont = container ?: containerRef?.get() ?: run { Hooks.log("lock np: no container yet"); return }
+        Hooks.log("lock np: debug show=$show on ${cont.javaClass.simpleName}")
+        if (!show) { XposedHelpers.callMethod(cont, "setAmbientMusic", null, null, null, 0, false, null, null); return }
+        if (!debugReceiver) {
+            debugReceiver = true
+            ctx.registerReceiver(object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context, i: android.content.Intent) { Hooks.log("lock np: TEST identify intent fired") }
+            }, android.content.IntentFilter("com.omnipixel.NP_TEST_IDENTIFY"), android.content.Context.RECEIVER_NOT_EXPORTED)
+        }
+        val pi = PendingIntent.getBroadcast(ctx, 7, android.content.Intent("com.omnipixel.NP_TEST_IDENTIFY").setPackage(ctx.packageName), PendingIntent.FLAG_IMMUTABLE)
+        XposedHelpers.callMethod(cont, "setAmbientMusic", "See what's playing", pi, null, 0, true, null, null)
+    }
+    private var debugReceiver = false
+
     fun debug() = "item=${cur?.id} autos=$autos micWin=${(micUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0) / 1000}s raw=[$raw]"
 }
 
