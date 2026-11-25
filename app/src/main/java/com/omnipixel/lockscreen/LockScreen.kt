@@ -32,7 +32,7 @@ import java.lang.ref.WeakReference
 object LockScreen {
     private val main = Handler(Looper.getMainLooper())
     @Volatile var config: Config = Config(); private set
-    val active: Boolean get() = config.lockScreen && !broken && !debugOff
+    val active: Boolean get() = config.lockScreen && !broken && !debugOff && !LockGuard.off
     @Volatile private var debugOff = false
 
     // System state (from the shadeState hook).
@@ -42,6 +42,9 @@ object LockScreen {
     private var shadeOpen = false
 
     private var overlay: LockOverlay? = null
+    /** Pass 9: the player's colour field, under the Compose lock screen (see PlayerBackdrop). */
+    private var backdropView: PlayerBackdrop? = null
+    fun backdrop(): PlayerBackdrop? = backdropView
     private var rootRef: WeakReference<ViewGroup>? = null
     private var composeRootRef: WeakReference<View>? = null
     private var nsslRef: WeakReference<ViewGroup>? = null
@@ -111,6 +114,8 @@ object LockScreen {
         if (started) return
         started = true
         this.ctx = ctx
+        // Crash safety net first: a confirmed crash loop keeps the lock screen off from here on.
+        guard("lockGuard") { LockGuard.confirm(ctx) }
         guard("start") {
             // A song lookup's haptic mute cut short by a SystemUI restart: put the owner's value back.
             Haptics.restore()
@@ -135,6 +140,13 @@ object LockScreen {
                     }
                     if (mode == "trace") { traceUntil = SystemClock.uptimeMillis() + 30_000L; return@guard }
                     if (mode == "lookuptest") { NowPlaying.debugLookup(); return@guard }
+                    // Crash safety net: trip it as a crash loop would / turn the lock screen back on.
+                    if (mode == "guardtest") { LockGuard.debugTrip(c); return@guard }
+                    if (mode == "guardon") { LockGuard.turnOn(c); return@guard }
+                    // Player AOD revert test: `--es mode playertimeout --es arg 60000` (ms; 0 = the real 10 min).
+                    if (mode == "playertimeout") { LockPlayer.debugTimeout(i.getStringExtra("arg")?.toLongOrNull() ?: 0L); return@guard }
+                    // Fake media pause / play (no audio either way).
+                    if (mode == "fakepause" || mode == "fakeplay") { TestMedia.setPlaying(mode == "fakeplay"); return@guard }
                     debugOff = mode == "off"
                     if (debugOff) detach() else ensureAttached()
                     update()
@@ -142,9 +154,13 @@ object LockScreen {
             // Senders need DUMP (adb shell has it, apps don't): test hooks only.
             }, IntentFilter("com.omnipixel.LOCK_DEBUG"), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
             Thread { Digits.load(ctx)?.let { d -> main.post { overlay?.layer?.digits = d } } }.start()
+            PlayerArt.onChange = { overlay?.layer?.invalidate(); backdropView?.sync() }
             WallBlur.addListener { overlay?.layer?.invalidate() }
         }
     }
+
+    /** The crash safety net switched the lock screen off / back on. */
+    fun onGuardChanged() = main.post { guard("guardChanged") { if (!active) { collapseStack(animate = false); LockPlayer.close(animate = false); detach() } else ensureAttached(); refilterNotifications(); update() } }
 
     fun onConfig(c: Config): Unit = guard("config") {
         val was = active
@@ -169,8 +185,11 @@ object LockScreen {
         }
         // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
         if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
-        // The stack / player only live on the awake lock screen.
-        if (dozing || !keyguard || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
+        // The stack only lives on the awake lock screen; the player also on AOD (its always-on form, pass 9).
+        // Unlocking (leaving) it fades with the rest and is closed once the keyguard has gone.
+        if ((!keyguard && !leaving) || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
+        else if (dozing) { collapseStack(animate = false); gooFinish(); LockPlayer.sleep() }
+        if (dozeChanged && !dozing && keyguard) LockPlayer.wake()
         if ((keyguard || dozing) && (dozeChanged || kgChanged)) Charging.schedule()
         update()
     }
@@ -229,8 +248,8 @@ object LockScreen {
                 // shade's dozing flag comes ~75 ms into a sleep), so the morph runs alongside its fades.
                 // (In a dark room the Pixel pauses AOD: the screen just goes off and the shade's dozing
                 // flag never changes, so these transitions are the only sleep / wake signal there.)
-                from == "LOCKSCREEN" && (to == "AOD" || to == "DOZING") -> { overlay?.layer?.setDozing(true, animate = true); dozedAt = SystemClock.uptimeMillis(); update() }
-                (from == "AOD" || from == "DOZING") && to == "LOCKSCREEN" && !leaving -> { overlay?.layer?.setDozing(false, animate = true); wokeAt = SystemClock.uptimeMillis(); update() }
+                from == "LOCKSCREEN" && (to == "AOD" || to == "DOZING") -> { overlay?.layer?.setDozing(true, animate = true); dozedAt = SystemClock.uptimeMillis(); collapseStack(animate = false); LockPlayer.sleep(); update() }
+                (from == "AOD" || from == "DOZING") && to == "LOCKSCREEN" && !leaving -> { overlay?.layer?.setDozing(false, animate = true); wokeAt = SystemClock.uptimeMillis(); LockPlayer.wake(); update() }
             }
             "CANCELED" -> if (goingAway) endLeave()
         }
@@ -251,7 +270,8 @@ object LockScreen {
         if (o.visibility != View.VISIBLE) return
         leaving = true; leaveDone = false; leaveAt = SystemClock.uptimeMillis()
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: leave ($why) t=${SystemClock.uptimeMillis() % 100000}")
-        collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish()
+        // The player (and its colour field) fades with the rest (leaveMain); closed when the leave ends.
+        collapseStack(animate = false); gooFinish()
         leaveAnim?.cancel()
         leaveAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = LEAVE_MS
@@ -260,7 +280,7 @@ object LockScreen {
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("leaveEnd") { leaveDone = true; update() } }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("leaveEnd") { leaveDone = true; if (!keyguard) LockPlayer.close(animate = false); update() } }
             })
             start()
         }
@@ -400,6 +420,12 @@ object LockScreen {
         val notif = root.getChildAt(notifIdx + 1) as? ViewGroup
         notifContainerRef = notif?.let { WeakReference(it) }
         nsslRef = notif?.let { n -> (0 until n.childCount).map { n.getChildAt(it) }.firstOrNull { idName(it) == "notification_stack_scroller" } as? ViewGroup }?.let { WeakReference(it) }
+        // (After the refs above, which index the children.) The player's colour field: under the Compose lock screen (its status bar draws over it), over the wallpaper.
+        runCatching {
+            val b = PlayerBackdrop(root.context).apply { visibility = View.INVISIBLE }
+            root.addView(b, composeIdx, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            backdropView = b
+        }.onFailure { Hooks.log("lock: backdrop attach failed: $it") }
         // Never build the glyphs here (main thread, ~20 Path.op unions): start()'s thread sets them when ready.
         Digits.loaded()?.let { o.layer.digits = it }
         WallBlur.start(root.context, root.width.takeIf { it > 0 } ?: 1080, root.height.takeIf { it > 0 } ?: 2410)
@@ -421,6 +447,8 @@ object LockScreen {
             runCatching { o.dispose(); (o.parent as? ViewGroup)?.removeView(o) }
         }
         overlay = null
+        backdropView?.let { b -> runCatching { (b.parent as? ViewGroup)?.removeView(b) } }
+        backdropView = null
         stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
         notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f; it.setRenderEffect(null) } }
         notifBlur = 0f
@@ -498,7 +526,7 @@ object LockScreen {
         shrunk.clear()
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
         indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
-        aodIconsRef?.get()?.let { it.translationY = 0f }
+        aodIconsRef?.get()?.let { it.translationY = 0f; it.translationX = 0f }
         indAlphaTo = -1f
         NotifStyle.restoreAll()
     }
@@ -665,6 +693,7 @@ object LockScreen {
         ambientRef?.get()?.let { a -> if (a in hidden && a.visibility == View.VISIBLE) a.visibility = View.INVISIBLE }
         // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
         if (leaving && keyguard && SystemClock.uptimeMillis() - leaveAt > 2500L) endLeave()
+        backdropView?.let { b -> if (b.visibility == View.VISIBLE && !b.wants()) b.sync() }
         val showing = keyguard || dozing
         if (!showing) return
         scan()
@@ -739,6 +768,7 @@ object LockScreen {
         // (Shake of the discs: onScreenDown / onStockShake; stock's buttons don't draw.)
         // AOD notification icons: Flexiglass puts them ~290 px under our (shorter) clock; bring them
         // up to ~60 px under its date line. Both move with the same burn-in offset.
+        val layerW = l.width; val burnXNow = l.burnX
         aodIconsRef?.get()?.let { ic ->
             val want = if (dozing && config.lockClock && aodIcons) {
                 ic.getLocationOnScreen(locTmp)
@@ -746,6 +776,20 @@ object LockScreen {
                 (AOD_ICONS_TOP * l.width / 1080f + l.burnY) - base
             } else 0f
             if (kotlin.math.abs(ic.translationY - want) > 0.5f) ic.translationY = want.coerceIn(-600f, 0f)
+            // Player on AOD: its clock is centred, so the icons centre under it too (mockup), with the morph.
+            // (Follows the player's clock: also while a revert moves it back, t 0.8 -> 0.36.)
+            val pk = if (aodIcons && LockPlayer.t.floatValue > 0f && LockPlayer.dz.floatValue > 0f)
+                LockPlayer.aodK(0.05f, 0.9f, 0.15f, 0.75f).coerceIn(0f, 1f) * ((LockPlayer.t.floatValue - 0.36f) / 0.44f).coerceIn(0f, 1f) else 0f
+            val wantX = if (pk > 0f && ic is ViewGroup) {
+                var l = Int.MAX_VALUE; var r = Int.MIN_VALUE
+                for (i in 0 until ic.childCount) { val ch = ic.getChildAt(i); if (ch.visibility == View.VISIBLE && ch.width > 0) { l = minOf(l, ch.left); r = maxOf(r, ch.right) } }
+                if (l < r) {
+                    ic.getLocationOnScreen(locTmp)
+                    val centre = locTmp[0] - ic.translationX + (l + r) / 2f
+                    ((layerW / 2f + burnXNow) - centre) * pk
+                } else 0f
+            } else 0f
+            if (kotlin.math.abs(ic.translationX - wantX) > 0.5f) ic.translationX = wantX.coerceIn(-800f, 800f)
         }
         l.setCompact(lastCompact, animate = !formSnap); formSnap = false
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
@@ -775,7 +819,7 @@ object LockScreen {
             // while the bar has charging. Every other message (face unlock hints, "Swipe up to
             // open", trust, owner info) stays visible.
             val chargingLine = chargeState.value != null && indicationIsCharging(ind)
-            val a = if (barOn && (dozing || chargingLine)) 0f else 1f
+            val a = if (barOn && (dozing || chargingLine) || LockPlayer.t.floatValue > 0f) 0f else 1f
             val now = SystemClock.uptimeMillis()
             if (indAlphaTo != a) {
                 indAlphaTo = a; indAnimUntil = now + 220L
@@ -1203,7 +1247,8 @@ object LockScreen {
         val ch = cur as? BarItem.Charge
         l.chargeFill = ch?.let { it.level / 100f } ?: -1f
         l.chargeFast = ch?.fast == true
-        val full = stackOpen.value || LockPlayer.open.value
+        // The player on AOD (its always-on form) takes no touches: only the awake player is "open" for them.
+        val full = stackOpen.value || (LockPlayer.open.value && !dozeLook())
         o.expanded = full
         setBackCallback(o, full)
         o.touchRect = if (full && l.width > 0) RectF(0f, 0f, l.width.toFloat(), l.height.toFloat()) else if (barOn && !dozing) r else null
@@ -1300,6 +1345,7 @@ object LockScreen {
         overlay?.layer?.checkTime()
         updateBurnIn()
         scheduleMinute()
+        LockPlayer.onMinute()
     }
 
     private val alarmListener = AlarmManager.OnAlarmListener { guard("alarm") { minute() } }
@@ -1330,6 +1376,10 @@ object LockScreen {
             // this zigzag (measured over 24 min: stock -17 px where the full value was -35), y by all of it.
             l.burnX = ((m.invoke(null, ox * 2, true) as Int) - ox) / 2f
             l.burnY = ((m.invoke(null, oy * 2, false) as Int) - oy).toFloat()
+            // Never further than stock's own range (±dimen) whatever the helper returns: nothing of ours can
+            // leave the screen (the bar has its own tighter limit, barBurnY; the player's AOD form sits well inside).
+            l.burnX = l.burnX.coerceIn(-ox.toFloat().coerceAtLeast(1f), ox.toFloat().coerceAtLeast(1f))
+            l.burnY = l.burnY.coerceIn(-oy.toFloat().coerceAtLeast(1f), oy.toFloat().coerceAtLeast(1f))
             burnInfo = "x=${l.burnX} y=${l.burnY} barY=${barBurnMax.floatValue} (dimens $ox/$oy)"
             burnState.value = l.burnX to l.burnY
             l.invalidate()
@@ -1375,12 +1425,12 @@ object LockScreen {
         append(" charging=").append(Charging.debug())
         append(" notifStyle=").append(NotifStyle.debug())
         append(" stack=").append(stackOpen.value).append("/").append(stackT.floatValue)
-        append(" player=").append(LockPlayer.debug())
+        append(" player=").append(LockPlayer.debug()).append(" backdrop=").append(backdropView?.let { "${it.visibility}/${"%.2f".format(it.shownAlpha)}/${it.isAttachedToWindow}" })
         append(" np=").append(NowPlaying.debug())
         append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
         append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
         append(" clock=").append(overlay?.layer?.clockState).append(" away=").append(away).append(" leaving=").append(leaving).append(" draws=").append(overlay?.layer?.draws).append(" dozeDraws=").append(overlay?.layer?.dozeDraws)
-        append(" failures=").append(failures)
+        append(" failures=").append(failures).append(" guard=").append(LockGuard.info)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }
 
@@ -1470,11 +1520,14 @@ internal object TestMedia {
         session = s
     }
 
+    fun setPlaying(on: Boolean) { val s = session ?: return; playing = on; state(s) }
+
     private fun meta(s: android.media.session.MediaSession) {
         val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(bmp)
-        val cols = listOf(0xFFE0567A.toInt() to 0xFF3B4FD8.toInt(), 0xFF2FB58A.toInt() to 0xFF1D3F8F.toInt())[track % 2]
+        val cols = listOf(Triple(0xFFE0567A.toInt(), 0xFF3B4FD8.toInt(), 0xFFFF9A62.toInt()), Triple(0xFF2FB58A.toInt(), 0xFF1D3F8F.toInt(), 0xFFE8C547.toInt()))[track % 2]
         cv.drawPaint(android.graphics.Paint().apply { shader = android.graphics.LinearGradient(0f, 0f, 512f, 512f, cols.first, cols.second, android.graphics.Shader.TileMode.CLAMP) })
+        cv.drawCircle(150f, 150f, 130f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { shader = android.graphics.RadialGradient(150f, 150f, 130f, cols.third, cols.third and 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP) })
         cv.drawCircle(330f, 190f, 120f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt() })
         cv.drawRect(60f, 380f, 300f, 440f, android.graphics.Paint().apply { color = 0xCCFFFFFF.toInt() })
         s.setMetadata(android.media.MediaMetadata.Builder()

@@ -53,7 +53,12 @@ class HookEntry : IXposedHookLoadPackage {
 
         val dir = lp.appInfo?.deviceProtectedDataDir ?: lp.appInfo?.dataDir
         val guard = SafeMode(File(dir ?: "/data/user_de/0/${Ipc.SYSTEMUI_PKG}", "omnipixel_guard"))
-        val crashLoop = guard.enterAndCheck()
+        var crashLoop = guard.enterAndCheck()
+        // Lock-screen safety net (pass 9): counted before anything of ours runs. If this start may be the
+        // third crash in two minutes, only the lock screen goes (LockGuard.confirm checks the exit records),
+        // not every hook: the global safe mode stands down this once.
+        val lockPending = runCatching { com.omnipixel.lockscreen.LockGuard.onProcessStart(File(dir ?: "/data/user_de/0/${Ipc.SYSTEMUI_PKG}")) }.getOrDefault(false)
+        if (crashLoop && lockPending) { guard.cancelSafe(); crashLoop = false; XposedBridge.log("OmniPixel: crash loop with the lock screen on: lock screen safety net instead of safe mode") }
         if (crashLoop) XposedBridge.log("OmniPixel: SystemUI crash loop detected, starting in safe mode")
         if (rootSafe) XposedBridge.log("OmniPixel: hooks switched off by the root module (${KillSwitch.reason()})")
         Hooks.status["rootModule"] = KillSwitch.describe()
@@ -105,6 +110,12 @@ class SafeMode(private val file: File) {
     /** Called once SystemUI has been up for [STABLE_MS]. */
     fun markStable() {
         if (!active) runCatching { file.writeText("0") }
+    }
+
+    /** The lock-screen safety net takes this crash loop (it switches the lock screen off instead). */
+    fun cancelSafe() {
+        active = false
+        runCatching { file.writeText("1") }
     }
 
     fun rearm() {

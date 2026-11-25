@@ -56,11 +56,10 @@ class LockLayer(ctx: Context) : View(ctx) {
     var chargeFast = false
     /** Card stack (0..1): strong blur over the wallpaper, the bar capsule gives way to the cards. */
     var stackT = 0f
-    /** Full player (0..1, linear in time) and the album colour it washes the wallpaper with. */
+    /** Full player (0..1, linear in time): the clock / date take its form (the colour field is PlayerBackdrop's). */
     var playerT = 0f
     /** The player closes from fully open: its clock phase decelerates into place (LockPlayer.cleanClose). */
     var playerClosing = false
-    var playerTint = Color.argb(255, 60, 80, 120)
 
     /** 0 = lock screen, 1 = AOD. */
     private var dozeT = 0f
@@ -332,17 +331,18 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     private var pColonX = 0f
 
-    /** Player: one small centred line at the top (lock weights). */
+    /** Player: one centred line under the date (pass 9: ~140 px tall, as the mockup); AOD minutes use the thin advances. */
     private fun layoutPlayer(out: Array<Place>) {
         val sc = s
         val k = PLAYER_K * sc
         val gap = 33f * sc * (PLAYER_K / 0.108f)
-        val w = (advOf(0, cur[0], false) + advOf(1, cur[1], false) + advOf(2, cur[2], false) + advOf(3, cur[3], false)) * k + gap
+        fun adv(i: Int) = lerp(advOf(i, cur[i], false), advOf(i, cur[i], true), dozeT)
+        val w = (adv(0) + adv(1) + adv(2) + adv(3)) * k + gap
         var x = (width - w) / 2
-        for (i in 0..1) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += advOf(i, cur[i], false) * k }
+        for (i in 0..1) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += adv(i) * k }
         pColonX = x + 3f * sc * (PLAYER_K / 0.108f)
         x += gap
-        for (i in 2..3) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += advOf(i, cur[i], false) * k }
+        for (i in 2..3) { out[i].x = x; out[i].y = PLAYER_BASE * sc; out[i].k = k; x += adv(i) * k }
     }
 
     /** Clock / tint progress of the player (the date line goes first: 0–0.36, then 0.36–0.8). */
@@ -352,16 +352,63 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
     private fun playerScrim(): Float = ((playerT - 0.36f) / 0.44f).coerceIn(0f, 1f)
 
-    /** The player's one-line date · weather above the small clock (comes in last). */
+    /** The player's date line ("Wed 25 Nov ☁ 8°", centred at y ~282-327) above the clock; comes in last. */
     private fun drawPlayerDate(c: Canvas, date: String, temp: String?, cond: String?, white: Int) {
         val pa = ((playerT - 0.6f) / 0.4f).coerceIn(0f, 1f)
         if (pa <= 0.01f) return
         val sc = s
-        textPaint.typeface = sans500; textPaint.textSize = 39f * sc
-        val text = listOfNotNull(date, temp, cond).joinToString(" · ")
-        val x = (width - textPaint.measureText(text)) / 2
-        textPaint.color = white; textPaint.alpha = a(pa * 0.9f)
-        c.drawText(text, x, (PLAYER_BASE - 112f) * sc + (1f - pa) * 12f * sc, textPaint)
+        val size = 45f * sc
+        textPaint.typeface = sans500; textPaint.textSize = size
+        val icon = if (temp != null) weatherIcon else null
+        val isz = 39f * sc; val pad = 12f * sc
+        val sep = if (temp != null && icon == null) " · " else ""
+        val total = textPaint.measureText(date + sep) + (if (icon != null) isz + 2 * pad else 0f) + (temp?.let { textPaint.measureText(it) } ?: 0f)
+        var x = (width - total) / 2
+        val yTop = PLAYER_DATE_TOP * sc + (1f - pa) * 12f * sc
+        val base = yTop + size * 0.82f
+        val al = pa * 0.9f * Color.alpha(white) / 255f
+        textPaint.color = white; textPaint.alpha = a(al)
+        c.drawText(date + sep, x, base, textPaint); x += textPaint.measureText(date + sep)
+        if (icon != null) {
+            x += pad
+            icon.setBounds(x.toInt(), (yTop + size / 2 - isz / 2).toInt(), (x + isz).toInt(), (yTop + size / 2 + isz / 2).toInt())
+            icon.alpha = a(al); icon.draw(c); x += isz + pad
+        }
+        if (temp != null) c.drawText(temp, x, base, textPaint)
+    }
+
+    // ---------------------------------------------------------------- player glass / AOD glow (pass 9)
+
+    private var fieldShader: BitmapShader? = null
+    private var fieldBmp: Bitmap? = null
+    private var prevFieldShader: BitmapShader? = null
+    private var prevFieldBmp: Bitmap? = null
+    private fun shaderFor(b: Bitmap?, prev: Boolean): BitmapShader? {
+        if (b == null) return null
+        if (!prev && b === fieldBmp) return fieldShader
+        if (prev && b === prevFieldBmp) return prevFieldShader
+        val sh = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        sh.setLocalMatrix(Matrix().apply { setScale(width / b.width.toFloat(), height / b.height.toFloat()) })
+        if (prev) { prevFieldBmp = b; prevFieldShader = sh } else { fieldBmp = b; fieldShader = sh }
+        return sh
+    }
+
+    /** Glass hours over the player's colour field: the field (not the wallpaper) through the digit. */
+    private fun drawFieldGlass(c: Canvas, path: Path, ga: Float) {
+        val fk = LockPlayer.fieldAlpha() * (1f - LockPlayer.fieldDark())
+        if (fk <= 0.003f) return
+        val prev = PlayerArt.prevField; val xf = PlayerArt.xfade
+        if (prev != null && xf < 1f) shaderFor(prev, true)?.let { glassPaint.shader = it; glassPaint.alpha = a(ga * fk); c.drawPath(path, glassPaint) }
+        shaderFor(PlayerArt.field, false)?.let { glassPaint.shader = it; glassPaint.alpha = a(ga * fk * (if (prev != null) xf else 1f)); c.drawPath(path, glassPaint) }
+    }
+
+    /** Always-on player: a soft low-brightness glow of the cover's colours where the cover was. */
+    private fun drawPlayerGlow(c: Canvas) {
+        val ga = LockPlayer.glowAlpha()
+        if (ga <= 0.003f) return
+        val sc = s
+        val size = LockPlayer.GLOW_D * sc * lerp(0.6f, 1f, ga)
+        PlayerArt.drawGlow(c, width / 2f, LockPlayer.GLOW_CY * sc, size, a(ga * GLOW_ALPHA) / 255f)
     }
 
     private var bandMask: Shader? = null
@@ -402,8 +449,6 @@ class LockLayer(ctx: Context) : View(ctx) {
             tintPaint.shader = null
         }
         wash(Color.rgb(8, 12, 20), k * 110f / 255f)
-        val ps = playerScrim()
-        if (ps > 0f) wash(playerTint, ps * 0.42f)
     }
 
     /**
@@ -463,8 +508,8 @@ class LockLayer(ctx: Context) : View(ctx) {
             if (!LockScreen.keyguard && !LockScreen.dozing && !LockScreen.leaving) { lastFrame = 0L; return }
             draws++; if (LockScreen.dozing) dozeDraws++
             if (fade > 0.001f) {
-                val scrim = max(stackT, playerScrim())
-                if (scrim > 0.003f) drawScrim(canvas, scrim)
+                // (The player's background is PlayerBackdrop's colour field, under the Compose lock screen.)
+                if (stackT > 0.003f) drawScrim(canvas, stackT)
                 // Only the separators between attached cards (no sheet-wide fill behind the stack).
                 if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGaps(canvas)
                 if (showSheet) drawSheet(canvas)
@@ -472,6 +517,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                 if (showClock && digits != null && cur[1] >= 0) {
                     canvas.save()
                     canvas.translate(burnX * dozeT, burnY * dozeT)
+                    drawPlayerGlow(canvas)
                     drawClock(canvas, now)
                     drawDateLine(canvas)
                     canvas.restore()
@@ -559,6 +605,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                     glassPaint.shader = sh; glassPaint.alpha = a(ga)
                     c.drawPath(tmp, glassPaint)
                 }
+                drawFieldGlass(c, tmp, ga)
                 val l = p.x; val t = p.y - 800f * p.k; val w = 1000f * p.k
                 sheenPaint.shader = LinearGradient(l + w * 0.33f, t, l + w * 0.67f, t + w,
                     intArrayOf(Color.argb(97, 220, 236, 252), Color.argb(31, 170, 205, 238), Color.argb(66, 220, 236, 252)),
@@ -810,8 +857,12 @@ class LockLayer(ctx: Context) : View(ctx) {
         /** No digit (the 12 h hour's leading place). */
         const val BLANK = -9
         /** Player clock: px per font unit (at 1080) and its baseline. */
-        const val PLAYER_K = 0.09f
-        const val PLAYER_BASE = 318f
+        const val PLAYER_K = 0.157f
+        const val PLAYER_BASE = 483f
+        /** Player date line top (px at 1080). */
+        const val PLAYER_DATE_TOP = 282f
+        /** Draw alpha of the AOD glow bitmap (its blobs peak at PlayerArt.GLOW_PEAK): peak ~25-30 % on black. */
+        const val GLOW_ALPHA = 0.85f
         private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
         fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
         fun easeInOut(u: Float) = if (u < 0.5f) 2 * u * u else 1 - (-2 * u + 2) * (-2 * u + 2) / 2

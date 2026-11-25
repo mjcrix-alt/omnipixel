@@ -88,7 +88,7 @@ fun LockBar(c: IslandController) {
         // The root gives its children tight (full-screen) constraints: give ours loose ones.
         Box(Modifier.fillMaxSize()) {
             Buttons()
-            PlayerLayer(c)
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = LockScreen.leaveMain.floatValue }) { PlayerLayer(c) }
             Bar()
             Stack(c)
         }

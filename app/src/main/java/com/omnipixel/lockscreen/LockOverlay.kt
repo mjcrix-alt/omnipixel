@@ -130,13 +130,13 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
             // A CANCEL (someone took the touch after all) ends like a release where the finger last was.
             val dy = if (ev.actionMasked == MotionEvent.ACTION_CANCEL) lastPullDy else ev.y - pullStartY
             when (ev.actionMasked) {
-                MotionEvent.ACTION_MOVE -> { lastPullDy = dy; if (LockScreen.stackOpen.value) LockScreen.stackPull(dy) }
+                MotionEvent.ACTION_MOVE -> { lastPullDy = dy; if (LockScreen.stackOpen.value) LockScreen.stackPull(dy) else if (LockPlayer.open.value) LockPlayer.pull(dy) }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     vt?.computeCurrentVelocity(1000)
                     val vy = vt?.yVelocity ?: 0f
                     com.omnipixel.xposed.Hooks.log("lock: pull end ${if (ev.actionMasked == MotionEvent.ACTION_UP) "up" else "cancel"} dy=${dy.toInt()} vy=${vy.toInt()}")
                     if (LockScreen.stackOpen.value) LockScreen.stackPullEnd(dy, vy)
-                    else if (LockPlayer.open.value && kotlin.math.abs(dy) > slop * 3) LockPlayer.close()
+                    else if (LockPlayer.open.value) LockPlayer.pullEnd(dy, vy)
                     mine = false; pulling = false
                 }
             }
