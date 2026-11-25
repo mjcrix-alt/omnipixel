@@ -141,6 +141,7 @@ class LockLayer(ctx: Context) : View(ctx) {
         val to = if (compact) 1f else 0f
         if (to == compactTo) return
         compactTo = to
+        com.omnipixel.xposed.Hooks.log("lock: tr form -> ${if (compact) "compact" else "big"} t=${android.os.SystemClock.uptimeMillis() % 100000}")
         if (!animate) compactSpring.snap(to) else compactSpring.to(to)
         invalidate()
     }
@@ -234,6 +235,8 @@ class LockLayer(ctx: Context) : View(ctx) {
         val dt = if (lastFrame == 0L) 16f else (now - lastFrame).coerceIn(1, 50).toFloat()
         lastFrame = now
         if (compactSpring.step(dt)) anim = true
+        // LOCK_DEBUG trace: every drawn frame whose clock isn't fully compact (test evidence: zero on sleep / wake).
+        if (compactT < 0.999f && LockScreen.tracing()) com.omnipixel.xposed.Hooks.log("lock: tr bigframe compactT=${"%.3f".format(compactT)} doze=${"%.2f".format(dozeT)} t=${now % 100000}")
         val fillTo = if (chargeFill >= 0f) 1f else 0f
         if (chargeFill >= 0f) fillShown = chargeFill
         if (fillA != fillTo) { fillA = if (fillTo > fillA) min(1f, fillA + dt / 300f) else max(0f, fillA - dt / 200f); anim = true }
@@ -758,18 +761,22 @@ class LockLayer(ctx: Context) : View(ctx) {
             c.drawArc(RectF(rx - w, cy - h / 2, rx + w, cy + h / 2), -55f, 110f, false, rimPaint)
             r.offset(drag, 0f)
         }
+        // The bar's burn-in never pushes it past the screen's bottom (16 px margin).
+        val maxDown = height - 16f * sc - lastBar.bottom
+        if (height > 0 && LockScreen.barBurnMax.floatValue != maxDown) LockScreen.barBurnMax.floatValue = maxDown
+        val barBurnY = LockScreen.barBurnY(burnY)
         val gm = LockScreen.gooM.floatValue
         val gooing = barA > 0.003f && gm > 0.0005f && dozeT < 0.003f && drawGoo(c, r, gm, LockScreen.gooDir.intValue, barA)
         if (!gooing && barA > 0.003f) {
             // One shape between the lock capsule (blurred material) and the AOD outline (30 px wider
             // each side, burn-in offset): the rect, offset, fill and rim all follow dozeT together.
-            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, burnY * dozeT) }
+            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, barBurnY * dozeT) }
             drawBlurShape(c, o, o.height() / 2, Color.argb(117, 20, 34, 54), barA)
         }
         drawnFill = chargeFill
         if (dozeT > 0.003f && showA > 0.003f) {
             // AOD: dim outline capsule (no blur), a thin fill line for charging.
-            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, burnY * dozeT) }
+            val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, barBurnY * dozeT) }
             rimPaint.strokeWidth = 3.6f * sc; rimPaint.color = Color.rgb(235, 242, 250); rimPaint.alpha = a(0.35f * dozeT * showA)
             c.drawRoundRect(o, o.height() / 2, o.height() / 2, rimPaint)
             if (chargeFill >= 0f) {

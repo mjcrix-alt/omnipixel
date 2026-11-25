@@ -179,7 +179,7 @@ private fun Bar() {
             if (aod) androidx.compose.animation.core.tween(LockLayer.SLEEP_MS.toInt(), easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
             else androidx.compose.animation.core.tween(LockLayer.WAKE_MS.toInt(), easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)), label = "burn")
         val burnX = LockScreen.burnState.value.first * dozeK
-        val burnY = LockScreen.burnState.value.second * dozeK
+        val burnY = LockScreen.barBurnY(LockScreen.burnState.value.second) * dozeK
         val lobes = remember { Goo.Lobes() }
         val lobeR = remember { android.graphics.RectF() }
         /** Goo transform of the content in one lobe (old = the item leaving / the dragged one). */

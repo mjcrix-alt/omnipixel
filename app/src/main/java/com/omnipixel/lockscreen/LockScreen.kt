@@ -160,6 +160,7 @@ object LockScreen {
         if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
+        if (kgChanged && keyguard) formCalmAt = SystemClock.uptimeMillis()
         if (kgChanged && keyguard) { if (leaving) endLeave() else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
@@ -182,6 +183,9 @@ object LockScreen {
     /** A keyguard transition step (KeyguardTransitionRepositoryImpl.emitTransition). */
     fun onTransition(from: String, to: String, value: Float, state: String): Unit = guard("transition") {
         transition = "$from>$to ${"%.3f".format(value)} $state"
+        // Any keyguard transition in flight holds the clock form (see [decideForm]).
+        if (state == "STARTED" || state == "RUNNING") { transInFlight = true; transStepAt = SystemClock.uptimeMillis() }
+        else { transInFlight = false; transEndAt = SystemClock.uptimeMillis() }
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
         if (!active) return@guard
         // Flexiglass reports every scene change away from the lock screen (shade, bouncer, unlock) as
@@ -481,7 +485,6 @@ object LockScreen {
 
     private fun hide(v: View) {
         hidden[v] = Unit
-        if (entryRevealed && v.javaClass.name.endsWith("DeviceEntryIconView")) return
         if (v.alpha != 0f) v.alpha = 0f
     }
 
@@ -571,14 +574,72 @@ object LockScreen {
     private val rowSpans = ArrayList<Float>()
     private val gapRects = ArrayList<FloatArray>()
     private val shelfRect = RectF()
-    private var compactFrames = 0
     private var lastCompact = false
+    private var formTrace = ""
     /** LOCK_DEBUG big / compact: the clock form, overriding the notifications (null = normal). */
     @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
     private var dozedAt = 0L
     /** Showing the AOD look: dozing, or asleep / falling asleep per the keyguard transition (AOD paused in the dark). */
     fun dozeLook(): Boolean = dozing || overlay?.layer?.dozeTarget == true
+
+    // ---- clock form (big = no notifications, compact = notifications)
+    // Pass 8: locking from an app runs UNDEFINED>AOD with the keyguard back but the dozing flag only
+    // ~550 ms later; meanwhile the stack (hiding for doze) read 0 rows on a "live" lock screen, the
+    // clock went big, and back to compact when the AOD icons showed. The form now changes only on a
+    // resting screen and only for a real change: a notification row added (compact) or none left in
+    // the stack at all (big: no row attached, not just none visible).
+    @Volatile private var transInFlight = false
+    private var transStepAt = 0L
+    /** A transition step in the last 2 s that hasn't finished (a step never followed by its end doesn't hold forever). */
+    private fun inTransition() = transInFlight && SystemClock.uptimeMillis() - transStepAt < 2000L
+    private var transEndAt = 0L
+    /** Keyguard back (relock / SystemUI start): the stack is still settling. */
+    private var formCalmAt = 0L
+    private var formFrames = 0
+    /** A decision seen (the form follows the notifications from then on; before it, the first reading). */
+    private var formKnown = false
+    private var formSnap = false
+
+    /** Notification rows attached to the stack, visible or not (removed rows leave as transient views). */
+    private fun notifKids(nssl: ViewGroup?): Int {
+        if (nssl == null) return -1
+        var n = 0
+        for (i in 0 until nssl.childCount) if (nssl.getChildAt(i).javaClass.name.endsWith("ExpandableNotificationRow")) n++
+        return n
+    }
+
+    /** The awake lock screen at rest: no keyguard transition, shade, bouncer, unlock, stack / player. */
+    private fun formCalm(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return keyguard && !dozeLook() && !inTransition() && !leaving && away == 0f && !shadeOpen && !bouncer &&
+            stackT.floatValue == 0f && LockPlayer.t.floatValue == 0f &&
+            now - transEndAt > FORM_SETTLE_MS && now - wokeAt > 700 && now - formCalmAt > 700
+    }
+
+    private fun decideForm(stackLive: Boolean, rows: Int, kids: Int, aodIcons: Boolean) {
+        val want: Boolean? = when {
+            // Nothing decided yet (SystemUI start): rows already attached are real, so the first frame
+            // is compact instead of big until the lock screen settles.
+            !formKnown && kids > 0 && keyguard -> true
+            // Lock screen at rest: compact as soon as a row shows; big only with no row attached at all.
+            stackLive -> if (rows > 0) true else if (kids == 0) false else null
+            // AOD (settled after the stock fold, ~1 s): the AOD icons or attached rows mean notifications.
+            dozing && !inTransition() && SystemClock.uptimeMillis() - dozedAt > 1200 ->
+                if (aodIcons || kids > 0) true else if (kids == 0) false else null
+            else -> null
+        }
+        if (want == null || want == lastCompact) { formFrames = 0; if (want != null) formKnown = true; return }
+        // Two frames agreeing (one is enough on AOD, where frames are rare) before the clock changes form.
+        formFrames++
+        if (formFrames >= 2 || dozing || !formKnown) {
+            if (tracing()) Hooks.log("lock: tr form decide ${if (want) "compact" else "big"} rows=$rows kids=$kids icons=$aodIcons live=$stackLive")
+            // The first answer after a start snaps (no morph from the default big form).
+            if (!formKnown) formSnap = true
+            lastCompact = want; formFrames = 0; formKnown = true
+        }
+    }
+    private const val FORM_SETTLE_MS = 250L
 
     /** 0..1 over the first ~300 ms after a wake (the stock wallpaper fade-in), 1 otherwise. */
     fun wakeK(): Float {
@@ -599,7 +660,7 @@ object LockScreen {
         val l = o.layer
         if (!active) return
         // Keep the stock views hidden (their binders sometimes reset alpha).
-        hidden.keys.forEach { if (it.alpha != 0f && !(entryRevealed && it.javaClass.name.endsWith("DeviceEntryIconView"))) it.alpha = 0f }
+        hidden.keys.forEach { if (it.alpha != 0f) it.alpha = 0f }
         // Hidden stock views whose binder made them VISIBLE again over INVISIBLE (Now Playing): keep invisible.
         ambientRef?.get()?.let { a -> if (a in hidden && a.visibility == View.VISIBLE) a.visibility = View.INVISIBLE }
         // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
@@ -635,12 +696,8 @@ object LockScreen {
                 }
             }
         }
-        // Only a visible stack on the lock screen decides (on AOD and while waking the stack is
-        // hidden: keep the last answer, so the clock doesn't jump big for a moment on wake).
-        val stackLive = !dozeLook() && nssl != null && nssl.isShown && nssl.alpha > 0.5f && SystemClock.uptimeMillis() - wokeAt > 700
-        val has = rows > 0
-        // Debounce: two frames before the clock changes form.
-        if (stackLive && has != lastCompact) { compactFrames++; if (compactFrames >= 2) { lastCompact = has; compactFrames = 0 } } else compactFrames = 0
+        val kids = notifKids(nssl)
+        val stackLive = formCalm() && nssl != null && nssl.isShown && nssl.alpha > 0.5f
         val sheetOn = config.lockNotifSheet && !dozing && keyguard && !shadeOpen
         // Row restyling stays on through AOD (rows are hidden there), so waking costs nothing, and
         // through the swipe to the bouncer (the rows fade out there: switching them to stock
@@ -671,10 +728,14 @@ object LockScreen {
         l.setGaps(gapRects)
         // AOD: compact while the AOD notification icons show (they sit under the compact clock).
         val aodIcons = aodIconsRef?.get()?.let { it.isShown && it.alpha > 0.01f && (it as? ViewGroup)?.let { g -> (0 until g.childCount).any { i -> g.getChildAt(i).visibility == View.VISIBLE } } == true } == true
-        // Falling asleep the AOD icons appear only after the stock fold (~1 s): hold the form meanwhile,
-        // else the clock went big and back to compact on every sleep.
-        if (dozing && SystemClock.uptimeMillis() - dozedAt > 1200) lastCompact = aodIcons
+        decideForm(stackLive, rows, kids, aodIcons)
         forceCompact?.let { lastCompact = it }
+        if (tracing()) {
+            val ic = aodIconsRef?.get() as? ViewGroup
+            val vis = ic?.let { g -> (0 until g.childCount).count { g.getChildAt(it).visibility == View.VISIBLE } } ?: -1
+            val fs = "kids=$kids rows=$rows live=$stackLive icons=${ic?.isShown}/${"%.2f".format(ic?.alpha ?: -1f)}/${ic?.childCount}/$vis compact=$lastCompact doze=$dozing look=${dozeLook()}"
+            if (fs != formTrace) { formTrace = fs; Hooks.log("lock: tr form $fs t=${SystemClock.uptimeMillis() % 100000}") }
+        }
         // (Shake of the discs: onScreenDown / onStockShake; stock's buttons don't draw.)
         // AOD notification icons: Flexiglass puts them ~290 px under our (shorter) clock; bring them
         // up to ~60 px under its date line. Both move with the same burn-in offset.
@@ -686,7 +747,7 @@ object LockScreen {
             } else 0f
             if (kotlin.math.abs(ic.translationY - want) > 0.5f) ic.translationY = want.coerceIn(-600f, 0f)
         }
-        l.setCompact(lastCompact, animate = true)
+        l.setCompact(lastCompact, animate = !formSnap); formSnap = false
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
         // During the wake-in of the card material, keep the rows redrawing (bounded: ~400 ms).
         if (!dozeLook() && wokeAt != 0L && SystemClock.uptimeMillis() - wokeAt < WAKE_MATERIAL_DELAY + WAKE_MATERIAL_MS + 40) {
@@ -740,34 +801,20 @@ object LockScreen {
     }
 
     /**
-     * Face unlock: once the face is recognised (the device is no longer "locked" though the
-     * keyguard shows), the stock entry icon turns into the open padlock; we hide that icon (fingerprint
-     * look), so give it back while the keyguard can be dismissed without a credential.
+     * Face / trust unlock: tracked for PING only. The stock entry icon (fingerprint or open padlock)
+     * is never shown on the lock screen or AOD: the owner sees the unlock from the notification
+     * content (pass 7 revealed the settled padlock; removed in pass 8). The alternate (UDFPS)
+     * bouncer's icon lives in its own window and stays stock.
      */
     private var lastAuthCheck = 0L
     @Volatile var authenticated = false; private set
-    /** The stock entry icon is shown (only the open padlock after face / trust unlock, see [deviceEntry]). */
-    @Volatile var entryRevealed = false; private set
-    private var authSince = 0L
     private fun deviceEntry() {
         val now = SystemClock.uptimeMillis()
-        if (now - lastAuthCheck >= 120) {
-            lastAuthCheck = now
-            val km = ctx?.getSystemService(android.app.KeyguardManager::class.java) ?: return
-            val auth = keyguard && !dozing && runCatching { !km.isDeviceLocked }.getOrDefault(false)
-            if (auth != authenticated) { authenticated = auth; authSince = now; Hooks.log("lock: authenticated=$auth") }
-        }
-        // The icon is the fingerprint until stock's morph to the open padlock is over (~300 ms), and a
-        // fingerprint unlock also makes the device "unlocked" while the keyguard leaves: only reveal a
-        // padlock that has stayed for 450 ms on a resting lock screen (face / Smart Lock), never while
-        // leaving, dozing or under the shade / bouncer. Hide at once (no fade back through the fingerprint).
-        val want = authenticated && now - authSince > 450 && !leaving && !dozeLook() && away == 0f && !bouncer && !shadeOpen
-        if (want == entryRevealed) return
-        entryRevealed = want
-        hidden.keys.filter { it.javaClass.name.endsWith("DeviceEntryIconView") }.forEach { v ->
-            v.animate().cancel()
-            if (want) v.animate().alpha(1f).setDuration(200L).start() else v.alpha = 0f
-        }
+        if (now - lastAuthCheck < 120) return
+        lastAuthCheck = now
+        val km = ctx?.getSystemService(android.app.KeyguardManager::class.java) ?: return
+        val auth = keyguard && !dozing && runCatching { !km.isDeviceLocked }.getOrDefault(false)
+        if (auth != authenticated) { authenticated = auth; Hooks.log("lock: authenticated=$auth") }
     }
 
     // ---------------------------------------------------------------- bar
@@ -1283,12 +1330,19 @@ object LockScreen {
             // this zigzag (measured over 24 min: stock -17 px where the full value was -35), y by all of it.
             l.burnX = ((m.invoke(null, ox * 2, true) as Int) - ox) / 2f
             l.burnY = ((m.invoke(null, oy * 2, false) as Int) - oy).toFloat()
-            burnInfo = "x=${l.burnX} y=${l.burnY} (dimens $ox/$oy)"
+            burnInfo = "x=${l.burnX} y=${l.burnY} barY=${barBurnMax.floatValue} (dimens $ox/$oy)"
             burnState.value = l.burnX to l.burnY
             l.invalidate()
         }.onFailure { burnInfo = "failed: $it" }
     }
     @Volatile var burnInfo = "none"
+    /**
+     * Largest downward burn-in shift the bar can take and stay on screen (its AOD outline sits ~75 px
+     * above the bottom edge; stock's y zigzag reaches +131 px, which cut the outline in half). Set by
+     * LockLayer from the bar rect each draw; the bar's y burn-in is min(burnY, this).
+     */
+    val barBurnMax = androidx.compose.runtime.mutableFloatStateOf(Float.MAX_VALUE)
+    fun barBurnY(burnY: Float): Float = minOf(burnY, barBurnMax.floatValue)
 
     // ---------------------------------------------------------------- safety
 
