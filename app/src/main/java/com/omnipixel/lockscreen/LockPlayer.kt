@@ -142,7 +142,7 @@ object LockPlayer {
             pausedAt = if (a.media?.playing == false) SystemClock.elapsedRealtime() else 0L
             lifted = false; cleanClose.value = false
             open.value = true
-            Island.controller?.haptic(Haptic.Long)
+            if (LockTicks.enabled) LockTicks.open() else Island.controller?.haptic(Haptic.Long)
             animate(1f)
             LockScreen.onItemsChanged()
             ok = true
@@ -157,6 +157,7 @@ object LockPlayer {
         lifted = false
         cleanClose.value = animate && was && t.floatValue >= 0.999f
         val id = mediaId
+        if (animate && was && dz.floatValue == 0f) LockTicks.close()
         if (animate && was) animate(0f) else { anim?.cancel(); setT(0f); finish() }
         LockScreen.onItemsChanged()
         // The art sinks back into the bar's thumbnail: the bar must show the media again.
@@ -303,7 +304,7 @@ object LockPlayer {
             Hooks.log("lock: player close (pull dy=${dy.toInt()} vy=${vy.toInt()})")
             val id = mediaId
             open.value = false; lifted = false; cleanClose.value = true
-            Island.controller?.haptic(Haptic.Collapse)
+            if (LockTicks.enabled) LockTicks.close() else Island.controller?.haptic(Haptic.Collapse)
             animate(0f)
             LockScreen.onItemsChanged()
             if (id != null) LockScreen.focusBar(id)

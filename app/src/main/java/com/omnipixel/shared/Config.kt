@@ -154,6 +154,18 @@ data class Config(
     val lockHideIdMic: Boolean = false,
     /** Let Now Playing vibrate when a song lookup ("See what's playing") finds the song. Off: we mute that one buzz. */
     val lockNpVibrate: Boolean = false,
+    /** Double-tap empty lock-screen space to turn the screen off. */
+    val lockDoubleTapSleep: Boolean = true,
+    /** Next alarm (within 24 h) in the date line. */
+    val lockAlarm: Boolean = true,
+    /** Animated weather icon on the lock screen (static on always-on). */
+    val lockWeatherAnim: Boolean = true,
+    /** Plug-in charging animation in the bar. */
+    val lockChargeAnim: Boolean = true,
+    /** Oppo-style unlock: lock content fades and blurs, home screen flies in. */
+    val lockUnlockAnim: Boolean = true,
+    /** Light haptic ticks for the bar hand-off, cards and player. */
+    val lockTicks: Boolean = true,
     // Calibration around the punch-hole (dp).
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
@@ -197,6 +209,12 @@ data class Config(
         put("lockAutoIdentify", lockAutoIdentify)
         put("lockHideIdMic", lockHideIdMic)
         put("lockNpVibrate", lockNpVibrate)
+        put("lockDoubleTapSleep", lockDoubleTapSleep)
+        put("lockAlarm", lockAlarm)
+        put("lockWeatherAnim", lockWeatherAnim)
+        put("lockChargeAnim", lockChargeAnim)
+        put("lockUnlockAnim", lockUnlockAnim)
+        put("lockTicks", lockTicks)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
         put("hideIslandIcons", hideIslandIcons)
@@ -258,6 +276,12 @@ data class Config(
                     lockAutoIdentify = o.optBoolean("lockAutoIdentify", d.lockAutoIdentify),
                     lockHideIdMic = o.optBoolean("lockHideIdMic", d.lockHideIdMic),
                     lockNpVibrate = o.optBoolean("lockNpVibrate", d.lockNpVibrate),
+                    lockDoubleTapSleep = o.optBoolean("lockDoubleTapSleep", d.lockDoubleTapSleep),
+                    lockAlarm = o.optBoolean("lockAlarm", d.lockAlarm),
+                    lockWeatherAnim = o.optBoolean("lockWeatherAnim", d.lockWeatherAnim),
+                    lockChargeAnim = o.optBoolean("lockChargeAnim", d.lockChargeAnim),
+                    lockUnlockAnim = o.optBoolean("lockUnlockAnim", d.lockUnlockAnim),
+                    lockTicks = o.optBoolean("lockTicks", d.lockTicks),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),
                     hideIslandIcons = o.optBoolean("hideIslandIcons", d.hideIslandIcons),

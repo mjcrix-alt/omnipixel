@@ -47,7 +47,7 @@ internal object Charging {
         val changed = p != plugged || lv != level || (st == BatteryManager.BATTERY_STATUS_FULL) != full
         plugged = p; level = lv; full = st == BatteryManager.BATTERY_STATUS_FULL || (p && lv >= 100)
         fast = p && runCatching { SystemEventsSource.isFastCharging(ctx!!) }.getOrDefault(false)
-        if (p && !wasPlugged) { pluggedAt = SystemClock.uptimeMillis(); samples.clear(); watts = null; main.removeCallbacks(poll); main.post(poll); main.postDelayed({ onChange?.invoke() }, PLUG_MS + 50) }
+        if (p && !wasPlugged) { pluggedAt = SystemClock.uptimeMillis(); LockScreen.onPlugged(); samples.clear(); watts = null; main.removeCallbacks(poll); main.post(poll); main.postDelayed({ onChange?.invoke() }, PLUG_MS + 50) }
         if (!p) { main.removeCallbacks(poll); samples.clear(); watts = null }
         if (changed || p != wasPlugged) onChange?.invoke()
     }

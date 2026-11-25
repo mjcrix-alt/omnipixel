@@ -519,7 +519,16 @@ private fun ChargeRing(level: Int, accent: Color, size: Dp, stroke: Dp, textSize
 private fun ChargeContent(ch: BarItem.Charge, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
     val (state, line) = chargeBarLines(ch)
     Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
-        ChargeRing(ch.level, if (ch.fast) BLUE else GREEN, px(LockScreen.THUMB_U), px(2.6f), sp(10.5f), Color(0x33FFFFFF), TEXT)
+        // Plug-in: the ring fills up to the level with a soft glow behind it.
+        val pulse = LockScreen.chargePulse.floatValue
+        val fillK = if (pulse > 0f) ((pulse - 0.08f) / 0.42f).coerceIn(0f, 1f).let { 1f - (1f - it) * (1f - it) * (1f - it) } else 1f
+        val glowK = if (pulse > 0f) kotlin.math.sin(((pulse - 0.05f) / 0.8f).coerceIn(0f, 1f) * Math.PI.toFloat()) else 0f
+        val accent = if (ch.fast) BLUE else GREEN
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.drawBehind {
+            if (glowK > 0.01f) drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(accent.copy(alpha = 0.55f * glowK), Color.Transparent), center, size.minDimension * 0.95f), size.minDimension * 0.95f)
+        }) {
+            ChargeRing((ch.level * fillK).toInt(), accent, px(LockScreen.THUMB_U), px(2.6f), sp(10.5f), Color(0x33FFFFFF), TEXT)
+        }
         Spacer(Modifier.width(px(8f)))
         TwoLines(state, line, px, sp, Modifier.weight(1f), titleColor = if (ch.fast) Color(0xFFBFE6FF) else TEXT)
     }

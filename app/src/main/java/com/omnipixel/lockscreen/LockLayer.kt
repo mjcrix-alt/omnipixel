@@ -362,7 +362,7 @@ class LockLayer(ctx: Context) : View(ctx) {
         val icon = if (temp != null) weatherIcon else null
         val isz = 39f * sc; val pad = 12f * sc
         val sep = if (temp != null && icon == null) " · " else ""
-        val total = textPaint.measureText(date + sep) + (if (icon != null) isz + 2 * pad else 0f) + (temp?.let { textPaint.measureText(it) } ?: 0f)
+        val total = textPaint.measureText(date + sep) + (if (icon != null) isz + 2 * pad else 0f) + (temp?.let { textPaint.measureText(it) } ?: 0f) + alarmW(size)
         var x = (width - total) / 2
         val yTop = PLAYER_DATE_TOP * sc + (1f - pa) * 12f * sc
         val base = yTop + size * 0.82f
@@ -371,10 +371,84 @@ class LockLayer(ctx: Context) : View(ctx) {
         c.drawText(date + sep, x, base, textPaint); x += textPaint.measureText(date + sep)
         if (icon != null) {
             x += pad
-            icon.setBounds(x.toInt(), (yTop + size / 2 - isz / 2).toInt(), (x + isz).toInt(), (yTop + size / 2 + isz / 2).toInt())
-            icon.alpha = a(al); icon.draw(c); x += isz + pad
+            drawWIcon(c, icon, x.toInt(), (yTop + size / 2 - isz / 2).toInt(), (x + isz).toInt(), (yTop + size / 2 + isz / 2).toInt(), a(al)); x += isz + pad
         }
-        if (temp != null) c.drawText(temp, x, base, textPaint)
+        if (temp != null) { c.drawText(temp, x, base, textPaint); x += textPaint.measureText(temp) }
+        drawAlarm(c, x, base, size, a(al))
+    }
+
+    // ---------------------------------------------------------------- plug-in glow (pass 9 extras)
+
+    private var chargeGlowShader: Shader? = null
+    private var chargeGlowFor = 0
+    /** Plug-in: a green glow rises from the bottom edge and fades (LockScreen.chargePulse). */
+    private fun drawChargeGlow(c: Canvas) {
+        val p = LockScreen.chargePulse.floatValue
+        if (p <= 0f || dozeT > 0.003f) return
+        val rise = 1f - (1f - (p / 0.35f).coerceIn(0f, 1f)).let { it * it * it }
+        val a = (p / 0.12f).coerceIn(0f, 1f) * (1f - ((p - 0.55f) / 0.45f).coerceIn(0f, 1f))
+        if (a <= 0.003f) return
+        val h = 760f * s
+        val col = if (chargeFast) Color.rgb(64, 160, 255) else Color.rgb(70, 214, 110)
+        if (chargeGlowShader == null || chargeGlowFor != col) {
+            chargeGlowFor = col
+            chargeGlowShader = LinearGradient(0f, 0f, 0f, 1f, intArrayOf(Color.argb(150, Color.red(col), Color.green(col), Color.blue(col)), Color.argb(60, Color.red(col), Color.green(col), Color.blue(col)), 0),
+                floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
+        }
+        val top = height - h * rise
+        tintPaint.shader = chargeGlowShader
+        chargeGlowShader!!.setLocalMatrix(Matrix().apply { setScale(1f, -(height - top)); postTranslate(0f, height.toFloat()) })
+        tintPaint.alpha = a(a)
+        c.drawRect(0f, top, width.toFloat(), height.toFloat(), tintPaint)
+        tintPaint.shader = null
+    }
+
+    // ---------------------------------------------------------------- next alarm, weather icon (pass 9 extras)
+
+    /** "7:30" of the next alarm (within a day), or null. Set by LockScreen. */
+    var alarmText: String? = null
+        set(v) { if (field != v) { field = v; invalidate() } }
+    /** The animated weather icon view (null = draw the icon here, static). */
+    var weatherAnim: WeatherAnim? = null
+    private val alarmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+
+    /** Width of " · ⏰ 7:30" at [size] (0 without an alarm); uses textPaint's current typeface. */
+    private fun alarmW(size: Float): Float {
+        val t = alarmText ?: return 0f
+        val old = textPaint.textSize; textPaint.textSize = size
+        val w = textPaint.measureText(" · ") + size * 0.82f + textPaint.measureText(t)
+        textPaint.textSize = old
+        return w
+    }
+
+    /** " · ", a small drawn alarm clock and the time, from x on baseline [base], in textPaint's colour. */
+    private fun drawAlarm(c: Canvas, x0: Float, base: Float, size: Float, alpha: Int) {
+        val t = alarmText ?: return
+        val old = textPaint.textSize; textPaint.textSize = size
+        val col = textPaint.color
+        textPaint.alpha = alpha
+        var x = x0
+        c.drawText(" · ", x, base, textPaint); x += textPaint.measureText(" · ")
+        // The glyph: a ring with two hands and two bells, sized like a capital letter.
+        val r = size * 0.27f; val cx = x + size * 0.34f; val cy = base - size * 0.36f
+        alarmPaint.color = col; alarmPaint.alpha = alpha; alarmPaint.strokeWidth = size * 0.075f
+        c.drawCircle(cx, cy, r, alarmPaint)
+        c.drawLine(cx, cy, cx, cy - r * 0.55f, alarmPaint)
+        c.drawLine(cx, cy, cx + r * 0.42f, cy + r * 0.2f, alarmPaint)
+        c.drawArc(cx - r * 1.45f, cy - r * 1.45f, cx - r * 0.35f, cy - r * 0.35f, 180f, 90f, false, alarmPaint)
+        c.drawArc(cx + r * 0.35f, cy - r * 1.45f, cx + r * 1.45f, cy - r * 0.35f, 270f, 90f, false, alarmPaint)
+        c.drawLine(cx - r * 0.7f, cy + r * 0.72f, cx - r * 0.95f, cy + r * 1.05f, alarmPaint)
+        c.drawLine(cx + r * 0.7f, cy + r * 0.72f, cx + r * 0.95f, cy + r * 1.05f, alarmPaint)
+        x += size * 0.82f
+        c.drawText(t, x, base, textPaint)
+        textPaint.textSize = old
+    }
+
+    /** The weather icon at these bounds: through the animator on the awake lock screen, else static here. */
+    private fun drawWIcon(c: Canvas, ic: Drawable, l: Int, t: Int, r: Int, b: Int, alpha: Int) {
+        val anim = weatherAnim
+        if (anim != null && dozeT < 0.003f && anim.wants()) { anim.slot(ic, l + (burnX * dozeT).toInt(), t, r, b, alpha); return }
+        ic.setBounds(l, t, r, b); ic.alpha = alpha; ic.draw(c)
     }
 
     // ---------------------------------------------------------------- player glass / AOD glow (pass 9)
@@ -507,12 +581,14 @@ class LockLayer(ctx: Context) : View(ctx) {
             // Never on top of apps: only while the keyguard or AOD is up.
             if (!LockScreen.keyguard && !LockScreen.dozing && !LockScreen.leaving) { lastFrame = 0L; return }
             draws++; if (LockScreen.dozing) dozeDraws++
+            weatherAnim?.beginFrame()
             if (fade > 0.001f) {
                 // (The player's background is PlayerBackdrop's colour field, under the Compose lock screen.)
                 if (stackT > 0.003f) drawScrim(canvas, stackT)
                 // Only the separators between attached cards (no sheet-wide fill behind the stack).
                 if ((parent as? View)?.translationZ ?: 0f <= 0f) drawGaps(canvas)
                 if (showSheet) drawSheet(canvas)
+                drawChargeGlow(canvas)
                 if (showButtons || barRect != null) drawBottom(canvas)
                 if (showClock && digits != null && cur[1] >= 0) {
                     canvas.save()
@@ -523,6 +599,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                     canvas.restore()
                 }
             }
+            weatherAnim?.endFrame()
             if (animating) postInvalidateOnAnimation() else lastFrame = 0L
             // Clock visibility on this frame (LOCK_DEBUG trace / PING): why it would not show.
             val cs = when {
@@ -669,21 +746,22 @@ class LockLayer(ctx: Context) : View(ctx) {
             val icon = if (temp != null) weatherIcon else null
             val iconW = if (icon != null) 51f * sc + 18f * sc else 0f
             val condW = if (cond != null && temp != null) textPaint.measureText(" $cond") else 0f
-            val total = iconW + textPaint.measureText(main) + condW
+            val alW = alarmW(size)
+            val total = iconW + textPaint.measureText(main) + condW + alW
             var x = (width - total) / 2
             val yTop = 198f * sc - (1f - big) * 30f * sc
             val base = yTop + size * 0.82f
             if (icon != null) {
                 val isz = (51f * sc).toInt()
-                icon.setBounds(x.toInt(), (yTop + size / 2 - isz / 2f).toInt(), x.toInt() + isz, (yTop + size / 2 + isz / 2f).toInt())
-                icon.alpha = a(big * Color.alpha(white) / 255f); icon.draw(c); x += iconW
+                drawWIcon(c, icon, x.toInt(), (yTop + size / 2 - isz / 2f).toInt(), x.toInt() + isz, (yTop + size / 2 + isz / 2f).toInt(), a(big * Color.alpha(white) / 255f)); x += iconW
             }
             textPaint.color = white; textPaint.alpha = a(big * Color.alpha(white) / 255f)
             c.drawText(main, x, base, textPaint); x += textPaint.measureText(main)
             if (condW > 0f) {
                 textPaint.alpha = a(big * 0.72f * Color.alpha(white) / 255f)
-                c.drawText(" $cond", x, base, textPaint)
+                c.drawText(" $cond", x, base, textPaint); x += condW
             }
+            if (alW > 0f) drawAlarm(c, x, base, size, a(big * 0.72f * Color.alpha(white) / 255f))
         }
         drawPlayerDate(c, date, temp, cond, white)
         val cmp = compactT.coerceIn(0f, 1f) * pDate
@@ -701,11 +779,17 @@ class LockLayer(ctx: Context) : View(ctx) {
                 val y = (192f + COMPACT_DY) * sc + 45f * sc * 1.3f + 39f * sc * 0.95f + dy
                 weatherIcon?.let { ic ->
                     val isz = (42f * sc).toInt()
-                    ic.setBounds(x.toInt(), (y - 39f * sc * 0.75f - isz / 2f + 39f * sc * 0.4f).toInt(), x.toInt() + isz, (y - 39f * sc * 0.75f + isz / 2f + 39f * sc * 0.4f).toInt())
-                    ic.alpha = a(cmp * 0.75f); ic.draw(c); x += isz + 14f * sc
+                    drawWIcon(c, ic, x.toInt(), (y - 39f * sc * 0.75f - isz / 2f + 39f * sc * 0.4f).toInt(), x.toInt() + isz, (y - 39f * sc * 0.75f + isz / 2f + 39f * sc * 0.4f).toInt(), a(cmp * 0.75f)); x += isz + 14f * sc
                 }
                 textPaint.alpha = a(cmp * 0.75f * Color.alpha(white) / 255f)
-                c.drawText(listOfNotNull(temp, cond).joinToString(" "), x, y, textPaint)
+                val wt = listOfNotNull(temp, cond).joinToString(" ")
+                c.drawText(wt, x, y, textPaint); x += textPaint.measureText(wt)
+                // Next alarm after the weather; dropped if it would run off the screen.
+                if (alarmText != null && x + alarmW(39f * sc) < width - 24f * sc) drawAlarm(c, x, y, 39f * sc, a(cmp * 0.75f * Color.alpha(white) / 255f))
+            } else if (alarmText != null) {
+                textPaint.typeface = sans; textPaint.textSize = 39f * sc
+                val y = (192f + COMPACT_DY) * sc + 45f * sc * 1.3f + 39f * sc * 0.95f + dy
+                drawAlarm(c, x0 - textPaint.measureText(" · "), y, 39f * sc, a(cmp * 0.75f * Color.alpha(white) / 255f))
             }
         }
     }

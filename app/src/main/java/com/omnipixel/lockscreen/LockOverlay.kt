@@ -25,6 +25,8 @@ import kotlin.math.abs
 @SuppressLint("ViewConstructor")
 class LockOverlay(ctx: Context) : FrameLayout(ctx) {
     val layer = LockLayer(ctx)
+    /** Pass 9: the animated weather icon (above the layer, below the bar's Compose content). */
+    val weather = WeatherAnim(ctx)
     private var compose: ComposeView? = null
     private var recomposer: Job? = null
     private var rcRef: androidx.compose.runtime.Recomposer? = null
@@ -42,6 +44,8 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
     init {
         clipChildren = false
         addView(layer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(weather, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        layer.weatherAnim = weather
         ensureCompose()
     }
 
@@ -104,7 +108,7 @@ class LockOverlay(ctx: Context) : FrameLayout(ctx) {
                 val r = touchRect
                 mine = r != null && r.contains(ev.x, ev.y)
                 handedOff = false; pulling = false
-                if (!mine) return false
+                if (!mine) { LockScreen.onEmptyDown(ev.x, ev.y); return false }
                 downX = ev.x; downY = ev.y
                 downEvent?.recycle(); downEvent = MotionEvent.obtain(ev)
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }

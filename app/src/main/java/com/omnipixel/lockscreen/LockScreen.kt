@@ -143,6 +143,10 @@ object LockScreen {
                     // Crash safety net: trip it as a crash loop would / turn the lock screen back on.
                     if (mode == "guardtest") { LockGuard.debugTrip(c); return@guard }
                     if (mode == "guardon") { LockGuard.turnOn(c); return@guard }
+                    // Next alarm test: show it whatever the day (the owner's may be days away), "alarmday" = normal.
+                    if (mode == "alarmany" || mode == "alarmday") { alarmAnyDay = mode == "alarmany"; refreshAlarm(); return@guard }
+                    // New-notification motion test: a silent notification from SystemUI itself, and its removal.
+                    if (mode == "notiftest" || mode == "notifclear") { testNotif(c, mode == "notiftest"); return@guard }
                     // Player AOD revert test: `--es mode playertimeout --es arg 60000` (ms; 0 = the real 10 min).
                     if (mode == "playertimeout") { LockPlayer.debugTimeout(i.getStringExtra("arg")?.toLongOrNull() ?: 0L); return@guard }
                     // Fake media pause / play (no audio either way).
@@ -167,6 +171,7 @@ object LockScreen {
         config = c
         if (was && !active) detach()
         refilterNotifications()
+        refreshAlarm()
         update()
     }
 
@@ -205,6 +210,8 @@ object LockScreen {
         // Any keyguard transition in flight holds the clock form (see [decideForm]).
         if (state == "STARTED" || state == "RUNNING") { transInFlight = true; transStepAt = SystemClock.uptimeMillis() }
         else { transInFlight = false; transEndAt = SystemClock.uptimeMillis() }
+        if (state == "FINISHED") lastTo = to
+        if (state == "STARTED" && to != "LOCKSCREEN") lastTo = to
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
         if (!active) return@guard
         // Flexiglass reports every scene change away from the lock screen (shade, bouncer, unlock) as
@@ -430,7 +437,8 @@ object LockScreen {
         Digits.loaded()?.let { o.layer.digits = it }
         WallBlur.start(root.context, root.width.takeIf { it > 0 } ?: 1080, root.height.takeIf { it > 0 } ?: 2410)
         o.layer.setDozing(dozing, animate = false)
-        weather?.let { w -> o.layer.weatherTemp = w.first; o.layer.weatherCond = w.second; o.layer.weatherIcon = w.third }
+        weather?.let { w -> o.layer.weatherTemp = w.first; o.layer.weatherCond = w.second; o.layer.weatherIcon = w.third; o.weather.condition = w.second }
+        refreshAlarm()
         rebuildItems()
         o.viewTreeObserver.addOnPreDrawListener(preDraw)
         scan(force = true)
@@ -554,6 +562,48 @@ object LockScreen {
             else -> -1
         }
     }
+    // ---- double-tap empty space to sleep (pass 9 extras)
+    private var dtapAt = 0L
+    private var dtapX = 0f
+    private var dtapY = 0f
+    /** The lock-screen rows (incl. the shelf pill) on the last frame, screen px; top < 0 = none. */
+    private var rowsTopNow = -1f
+    private var rowsBottomNow = -1f
+    /** Last keyguard transition that finished (ALTERNATE_BOUNCER / PRIMARY_BOUNCER = a bouncer is up). */
+    @Volatile private var lastTo = "LOCKSCREEN"
+    @Volatile var dtapInfo = "none"; private set
+
+    /**
+     * A touch down our overlay doesn't take (it goes on to the lock screen). Two of them within 320 ms
+     * and 120 px on empty space turn the screen off: never on notifications, the bar, the discs, the
+     * status bar band, nor with the bouncer / alternate bouncer, shade, cards, player or AOD up.
+     */
+    fun onEmptyDown(x: Float, y: Float): Unit = guard("doubleTap") {
+        val w = overlay?.layer?.width?.takeIf { it > 0 } ?: return@guard
+        val sc = w / 1080f
+        val now = SystemClock.uptimeMillis()
+        val why = when {
+            !active || !config.lockDoubleTapSleep -> "off"
+            !keyguard || dozeLook() || bouncer || shadeOpen || leaving || away > 0f -> "state"
+            lastTo == "ALTERNATE_BOUNCER" || lastTo == "PRIMARY_BOUNCER" || lastTo == "UNDEFINED" -> "bouncer"
+            stackOpen.value || LockPlayer.open.value -> "expanded"
+            y < 150f * sc -> "status bar"
+            discAt(x, y) >= 0 -> "disc"
+            barRectFor(sc).let { r -> y > r.top - 30f * sc && x > r.left - 60f * sc && x < r.right + 60f * sc } -> "bar"
+            rowsTopNow >= 0f && y > rowsTopNow - 16f * sc && y < rowsBottomNow + 16f * sc -> "notification"
+            else -> null
+        }
+        if (why != null) { dtapAt = 0L; dtapInfo = "no: $why"; return@guard }
+        if (dtapAt != 0L && now - dtapAt < 320L && kotlin.math.hypot(x - dtapX, y - dtapY) < 120f * sc) {
+            dtapAt = 0L
+            val pm = ctx?.getSystemService(android.os.PowerManager::class.java) ?: return@guard
+            Hooks.log("lock: double-tap -> sleep at ${x.toInt()},${y.toInt()}")
+            dtapInfo = "slept at ${x.toInt()},${y.toInt()}"
+            runCatching { pm.javaClass.getMethod("goToSleep", java.lang.Long.TYPE).invoke(pm, SystemClock.uptimeMillis()) }
+                .onFailure { Hooks.log("lock: goToSleep failed: $it"); dtapInfo = "failed: $it" }
+        } else { dtapAt = now; dtapX = x; dtapY = y; dtapInfo = "first at ${x.toInt()},${y.toInt()}" }
+    }
+
     /** Every touch down on the lock screen (LockOverlay sees it before the stock buttons). */
     fun onScreenDown(x: Float, y: Float): Unit = guard("screenDown") {
         if (!active || !config.lockButtons || dozeLook() || !keyguard) return@guard
@@ -608,6 +658,9 @@ object LockScreen {
     @Volatile private var forceCompact: Boolean? = null
     private var wokeAt = 0L
     private var dozedAt = 0L
+    /** The awake lock screen is on screen (no AOD look, shade, bouncer, scene change or unlock). */
+    fun awakeLockShowing(): Boolean = keyguard && !dozeLook() && !bouncer && !shadeOpen && away == 0f && !leaving
+
     /** Showing the AOD look: dozing, or asleep / falling asleep per the keyguard transition (AOD paused in the dark). */
     fun dozeLook(): Boolean = dozing || overlay?.layer?.dozeTarget == true
 
@@ -694,6 +747,7 @@ object LockScreen {
         // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
         if (leaving && keyguard && SystemClock.uptimeMillis() - leaveAt > 2500L) endLeave()
         backdropView?.let { b -> if (b.visibility == View.VISIBLE && !b.wants()) b.sync() }
+        maybeChargeAnim()
         val showing = keyguard || dozing
         if (!showing) return
         scan()
@@ -725,6 +779,8 @@ object LockScreen {
                 }
             }
         }
+        rowsTopNow = if (rows > 0) top else -1f
+        rowsBottomNow = if (rows > 0) maxOf(bottom, if (shelf) shelfRect.bottom else bottom) else -1f
         val kids = notifKids(nssl)
         val stackLive = formCalm() && nssl != null && nssl.isShown && nssl.alpha > 0.5f
         val sheetOn = config.lockNotifSheet && !dozing && keyguard && !shadeOpen
@@ -915,6 +971,7 @@ object LockScreen {
             gooDir.intValue = dir
             gooFrom.value = from
             nudgeShove(dir)
+            LockTicks.handoff()
             gooTo(1f)
         }
         update()
@@ -1077,7 +1134,7 @@ object LockScreen {
         if (LockPlayer.open.value) LockPlayer.close()
         stackOpen.value = true
         stackCleanClose.value = false
-        Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Expand)
+        if (LockTicks.enabled) LockTicks.open() else Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Expand)
         applyFold()
         animateStack(1f)
         // The capsule swells and lifts out between the discs: they give way a little and settle.
@@ -1092,7 +1149,7 @@ object LockScreen {
         stackOpen.value = false
         stackCleanClose.value = animate && was && stackT.floatValue >= 0.999f
         if (animate) {
-            if (was) Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse)
+            if (was) { if (LockTicks.enabled) LockTicks.close() else Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse) }
             animateStack(0f)
             // The cards land back in the capsule: the discs take the bump.
             if (was) main.postDelayed({ guard("landKick") { if (!stackOpen.value) discKick(8f) } }, (STACK_OUT_MS * stackT.floatValue * 0.7f).toLong())
@@ -1125,7 +1182,7 @@ object LockScreen {
             Hooks.log("lock: stack collapse (pull dy=${dy.toInt()} vy=${vy.toInt()})")
             stackOpen.value = false
             stackCleanClose.value = true
-            Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse)
+            if (LockTicks.enabled) LockTicks.close() else Island.controller?.haptic(com.omnipixel.hypercapsule.Haptic.Collapse)
             animateStack(0f)
             main.postDelayed({ guard("landKick") { if (!stackOpen.value) discKick(8f) } }, (STACK_OUT_MS * stackT.floatValue * 0.7f).toLong())
             update()
@@ -1327,6 +1384,7 @@ object LockScreen {
     fun onWeather(temp: String?, cond: String?, icon: android.graphics.drawable.Drawable?): Unit = guard("weather") {
         weather = Triple(temp, cond, icon)
         overlay?.layer?.let { it.weatherTemp = temp; it.weatherCond = cond; it.weatherIcon = icon }
+        overlay?.weather?.condition = cond
     }
     private var weather: Triple<String?, String?, android.graphics.drawable.Drawable?>? = null
 
@@ -1335,13 +1393,39 @@ object LockScreen {
     private fun registerTime(ctx: Context) {
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
         }
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) = guard("tick") { minute() }
         }, f)
     }
 
+    @Volatile private var alarmAnyDay = false
+    private var testNotifN = 0
+    /** LOCK_DEBUG notiftest / notifclear: post (silent, low-key) / cancel test notifications from SystemUI. */
+    private fun testNotif(c: Context, post: Boolean) {
+        val nm = c.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (!post) { for (i in 1..testNotifN) nm.cancel("omnipixel_test", i); testNotifN = 0; return }
+        nm.createNotificationChannel(android.app.NotificationChannel("omnipixel_test", "OmniPixel test", android.app.NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null); enableVibration(false) })
+        testNotifN++
+        nm.notify("omnipixel_test", testNotifN, android.app.Notification.Builder(c, "omnipixel_test").setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("OmniPixel test $testNotifN").setContentText("New-notification motion check").setOnlyAlertOnce(true).build())
+    }
+
+    /** Next alarm (AlarmManager's alarm clock) for the date line: "7:30" when it rings within a day. */
+    private fun refreshAlarm() {
+        val l = overlay?.layer ?: return
+        val c = ctx ?: return
+        l.alarmText = if (!active || !config.lockAlarm) null else runCatching {
+            val ac = c.getSystemService(AlarmManager::class.java)?.nextAlarmClock ?: return@runCatching null
+            val dt = ac.triggerTime - System.currentTimeMillis()
+            if (dt < 0 || (dt > 24 * 3600_000L && !alarmAnyDay)) null
+            else android.text.format.DateFormat.format(if (android.text.format.DateFormat.is24HourFormat(c)) "H:mm" else "h:mm", ac.triggerTime).toString()
+        }.getOrNull()
+    }
+
     private fun minute() {
+        refreshAlarm()
         overlay?.layer?.checkTime()
         updateBurnIn()
         scheduleMinute()
@@ -1430,6 +1514,8 @@ object LockScreen {
         append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
         append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
         append(" clock=").append(overlay?.layer?.clockState).append(" away=").append(away).append(" leaving=").append(leaving).append(" draws=").append(overlay?.layer?.draws).append(" dozeDraws=").append(overlay?.layer?.dozeDraws)
+        append(" chargeAnims=").append(chargeAnims)
+        append(" dtap=").append(dtapInfo).append(" alarm=").append(overlay?.layer?.alarmText).append(" wx=").append(overlay?.weather?.debug())
         append(" failures=").append(failures).append(" guard=").append(LockGuard.info)
         append(" compose=").append(composeInfo).append(" | ").append(composeInfo2).append(" ov=").append(overlay?.composeState())
     }
@@ -1460,7 +1546,44 @@ object LockScreen {
     const val BAR_OUT_MS = 220L
 
     /** The bar's show progress as scale / alpha (shared by the canvas capsule and the Compose content). */
-    fun barShowScale(v: Float) = 0.9f + 0.1f * SpringCurve.open(v)
+    fun barShowScale(v: Float) = (0.9f + 0.1f * SpringCurve.open(v)) * chargeSwell()
+
+    // ---- plug-in charging animation (pass 9 extras)
+    /** 0..1 over [CHARGE_ANIM_MS] after a plug-in on the awake lock screen (0 = none running). */
+    val chargePulse = androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var chargeAnim: android.animation.ValueAnimator? = null
+    @Volatile private var plugPendingAt = 0L
+    @Volatile var chargeAnims = 0; private set
+    private const val CHARGE_ANIM_MS = 1600L
+    /** Bar swell: a spring bump to ~x1.12 in ~200 ms, settling by ~720 ms. */
+    fun chargeSwell(): Float {
+        val p = chargePulse.floatValue
+        if (p <= 0f || p >= 0.45f) return 1f
+        val x = p / 0.45f
+        return 1f + 0.12f * (kotlin.math.sin(x * Math.PI.toFloat()) * kotlin.math.exp(-2.2f * x)) / 0.43f
+    }
+    /** Plugged in (Charging): play once the awake lock screen shows (the plug-in usually wakes it). */
+    fun onPlugged() { plugPendingAt = SystemClock.uptimeMillis(); overlay?.layer?.invalidate() }
+    private fun maybeChargeAnim() {
+        val at = plugPendingAt
+        if (at == 0L) return
+        if (SystemClock.uptimeMillis() - at > 4000L) { plugPendingAt = 0L; return }
+        if (!config.lockChargeAnim || !config.lockBar || !awakeLockShowing() || stackOpen.value || LockPlayer.open.value) return
+        plugPendingAt = 0L
+        chargeAnims++
+        Hooks.log("lock: charging animation")
+        LockTicks.charge()
+        chargeAnim?.cancel()
+        chargeAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = CHARGE_ANIM_MS
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a -> guard("chargeAnim") {
+                chargePulse.floatValue = if (a.animatedFraction >= 1f) 0f else a.animatedValue as Float
+                overlay?.layer?.invalidate(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            } }
+            start()
+        }
+    }
     fun barShowAlpha(v: Float) = (v * 1.6f).coerceIn(0f, 1f)
 }
 

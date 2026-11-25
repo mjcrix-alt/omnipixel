@@ -107,7 +107,7 @@ fun SettingsScreen(
                                 cfg.lockStack) { update(cfg.copy(lockStack = it)) }
                             SwitchRow("Goo swipe", "Swiping the bar hands over to the next activity with a liquid bud instead of a fade",
                                 cfg.lockGoo) { update(cfg.copy(lockGoo = it)) }
-                            SwitchRow("Full player", "Touch & hold music in the bar: big album art and controls, the wallpaper takes the album colour",
+                            SwitchRow("Full player", "Touch & hold music in the bar: big album art and controls over a blur of the cover's colours; stays as a dim glow on the always-on display",
                                 cfg.lockPlayer) { update(cfg.copy(lockPlayer = it)) }
                             SwitchRow("Now Playing in the bar", "Songs Pixel recognises (and \"Identify song\") show in the bar, also dim on the always-on display",
                                 cfg.lockNowPlaying) { update(cfg.copy(lockNowPlaying = it)) }
@@ -126,6 +126,18 @@ fun SettingsScreen(
                             cfg.lockNotifSheet) { update(cfg.copy(lockNotifSheet = it)) }
                         SwitchRow("Hide fingerprint icon", "The sensor still unlocks; only the icon is hidden",
                             cfg.lockHideFingerprint) { update(cfg.copy(lockHideFingerprint = it)) }
+                        SwitchRow("Double-tap to sleep", "Double-tap an empty part of the lock screen to turn the screen off",
+                            cfg.lockDoubleTapSleep) { update(cfg.copy(lockDoubleTapSleep = it)) }
+                        SwitchRow("Next alarm", "Your next alarm (within a day) joins the date line",
+                            cfg.lockAlarm) { update(cfg.copy(lockAlarm = it)) }
+                        SwitchRow("Live weather icon", "The weather icon moves gently on the lock screen (rain, clouds, sun…); still on always-on",
+                            cfg.lockWeatherAnim) { update(cfg.copy(lockWeatherAnim = it)) }
+                        SwitchRow("Charging animation", "Plugging in swells the bar, fills the charge ring with a glow and a green glow rises from the bottom",
+                            cfg.lockChargeAnim) { update(cfg.copy(lockChargeAnim = it)) }
+                        SwitchRow("Oppo-style unlock", "The lock screen fades and blurs away in place, then your home screen flies in (needs Pixel Launcher ticked in LSPosed)",
+                            cfg.lockUnlockAnim) { update(cfg.copy(lockUnlockAnim = it)) }
+                        SwitchRow("Light haptic ticks", "Subtle ticks for the bar hand-off, opening cards and the player",
+                            cfg.lockTicks) { update(cfg.copy(lockTicks = it)) }
                     }
                 }
             }
