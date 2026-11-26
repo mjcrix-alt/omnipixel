@@ -110,26 +110,37 @@ object LauncherUnlock {
         if (anim?.isRunning == true) { main.postDelayed(check, 400L); return }
         restoreAll()
         val act = launcher?.get() ?: return
-        val ws = runCatching { XposedHelpers.getObjectField(act, "mWorkspace") as? View }.getOrNull() ?: return
-        val off = kotlin.math.abs(ws.scaleX - 1f) > 0.002f || kotlin.math.abs(ws.scaleY - 1f) > 0.002f
-        log("check: workspace scale=${"%.3f".format(ws.scaleX)}/${"%.3f".format(ws.scaleY)} alpha=${"%.2f".format(ws.alpha)} resumed=${runCatching { XposedHelpers.getBooleanField(act, "mResumed") }.getOrNull()}")
-        if (!off) return
+        val root = act.window?.decorView ?: return
+        // Stock's unlock animation (j8.e, built in prepareForUnlock) scales each page's
+        // ShortcutAndWidgetContainer (and moves the smartspace) from a small start to 1; playUnlockAnimation
+        // or setUnlockAmount(1) ends it. On this build SystemUI's fail-safe setUnlockAmount(1) after a
+        // prepare-without-play finds "Playback controller is null" and the containers stay small (owner
+        // 23:35, ~0.7x). Those containers are the stuck thing: check them, not the workspace.
+        val conts = ArrayList<View>()
+        fun walk(v: View, d: Int) {
+            if (v.javaClass.name.endsWith("ShortcutAndWidgetContainer")) { conts += v; return }
+            if (v is ViewGroup && d < 20) for (i in 0 until v.childCount) walk(v.getChildAt(i), d + 1)
+        }
+        walk(root, 0)
+        val bad = conts.filter { kotlin.math.abs(it.scaleX - 1f) > 0.002f || kotlin.math.abs(it.scaleY - 1f) > 0.002f }
+        val ws = runCatching { XposedHelpers.getObjectField(act, "mWorkspace") as? View }.getOrNull()
+        log("check: ${conts.size} containers, ${bad.size} scaled ${bad.joinToString { "%.3f".format(it.scaleX) }} workspace=${ws?.scaleX}")
+        if (bad.isEmpty() && (ws == null || kotlin.math.abs(ws.scaleX - 1f) <= 0.002f)) return
         val normal = runCatching {
             val st = XposedHelpers.getStaticObjectField(XposedHelpers.findClass("com.android.launcher3.LauncherState", act.classLoader), "NORMAL")
             XposedHelpers.callMethod(act, "isInState", st) as Boolean
         }.getOrDefault(false)
         if (!normal) return
-        val c = controller?.get()
-        if (c != null) {
-            log("check: workspace left scaled after an unlock: ending stock's unlock animation")
-            runCatching { XposedHelpers.callMethod(c, "setUnlockAmount", 1f, true) }.onFailure { log("setUnlockAmount: $it") }
-        }
+        // First the way stock ends it; then, if still small, identity.
+        controller?.get()?.let { c -> runCatching { XposedHelpers.callMethod(c, "setUnlockAmount", 1f, true) }.onFailure { log("setUnlockAmount: $it") } }
         main.postDelayed({
             runCatching {
-                if (kotlin.math.abs(ws.scaleX - 1f) > 0.002f || kotlin.math.abs(ws.scaleY - 1f) > 0.002f) {
-                    log("check: still scaled ${ws.scaleX}: reset to 1")
-                    ws.scaleX = 1f; ws.scaleY = 1f
+                conts.forEach { v ->
+                    if (kotlin.math.abs(v.scaleX - 1f) > 0.002f || kotlin.math.abs(v.scaleY - 1f) > 0.002f) {
+                        log("check: container left at ${v.scaleX}: reset to 1"); v.scaleX = 1f; v.scaleY = 1f
+                    }
                 }
+                ws?.let { if (kotlin.math.abs(it.scaleX - 1f) > 0.002f) { log("check: workspace left at ${it.scaleX}: reset"); it.scaleX = 1f; it.scaleY = 1f } }
             }
         }, 300L)
     }
