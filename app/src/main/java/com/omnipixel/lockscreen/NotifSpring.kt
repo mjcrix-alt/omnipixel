@@ -36,6 +36,23 @@ internal object NotifSpring {
         armedAt = SystemClock.uptimeMillis()
     }
 
+    private var fAppear: java.lang.reflect.Field? = null
+    private var fAppearLooked = false
+    /**
+     * Stock's own appear (ActivatableNotificationView: a clip reveal, mAppearAnimationFraction 0..1, -1 when
+     * none) first draws an empty card for ~250 ms: wait until it is a third done, else the spring is spent
+     * before the card has content.
+     */
+    private fun appearing(v: View): Boolean {
+        if (!fAppearLooked) {
+            fAppearLooked = true
+            var k: Class<*>? = v.javaClass
+            while (k != null && fAppear == null) { fAppear = runCatching { k!!.getDeclaredField("mAppearAnimationFraction").apply { isAccessible = true } }.getOrNull(); k = k.superclass }
+        }
+        val f = runCatching { fAppear?.getFloat(v) }.getOrNull() ?: return false
+        return f >= 0f && f < 0.35f
+    }
+
     private fun isRow(v: View) = v.javaClass.name.endsWith("ExpandableNotificationRow")
 
     /**
@@ -58,7 +75,7 @@ internal object NotifSpring {
                 // frame it first shows.
                 // (Stock's own appear first grows the row from nothing: start once most of it is there, else
                 // the spring is spent before anything is visible.)
-                if (!v.isShown || v.alpha <= 0f || v.height <= 0 || Rows.actualHeight(v) < v.height * 0.7f) continue
+                if (!v.isShown || v.alpha <= 0f || v.height <= 0 || Rows.actualHeight(v) < v.height * 0.7f || appearing(v)) continue
                 seen[v] = true
                 if (armed && rest) { start(v, ROW, now); any = true }
             }

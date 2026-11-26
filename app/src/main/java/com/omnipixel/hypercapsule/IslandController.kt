@@ -576,6 +576,8 @@ class IslandController(val ctx: Context) {
         // A loose cable can report plug-ins every few seconds: one capsule is enough.
         val now = SystemClock.uptimeMillis()
         if (c.oppo && now - lastChargingAt < CHARGING_COOLDOWN_MS) return c.replaceChargingAnimation
+        // A flapping cable (power on / off every few seconds): no capsule for a reconnect (lock screen pass 10).
+        if (runCatching { com.omnipixel.lockscreen.Charging.bouncing() || com.omnipixel.lockscreen.Charging.recentUnplug(15_000L) }.getOrDefault(false)) return c.replaceChargingAnimation
         lastChargingAt = now
         main.post {
             postEvent(if (c.oppo) SystemEventsSource.chargingCapsule(level, SystemEventsSource.isFastCharging(ctx))
