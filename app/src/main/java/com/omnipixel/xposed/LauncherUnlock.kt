@@ -46,11 +46,16 @@ object LauncherUnlock {
             val launcherCls = XposedHelpers.findClass("com.android.launcher3.Launcher", cl)
             XposedHelpers.findAndHookMethod(Activity::class.java, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
-                    if (launcherCls.isInstance(p.thisObject)) launcher = WeakReference(p.thisObject as Activity)
+                    if (!launcherCls.isInstance(p.thisObject)) return
+                    launcher = WeakReference(p.thisObject as Activity)
+                    // Safety net (owner, 23:35: the whole page stuck at ~0.7x after an unlock): back on Home,
+                    // make sure no unlock left anything transformed.
+                    scheduleCheck("resume")
                 }
             })
             XposedBridge.hookAllConstructors(XposedHelpers.findClass(STUB, cl), object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
+                    controller = WeakReference(p.thisObject)
                     val impl = p.thisObject.javaClass
                     if (!hooked.add(impl.name)) return
                     val n = XposedBridge.hookAllMethods(impl, "playUnlockAnimation", object : XC_MethodHook() {
@@ -64,9 +69,18 @@ object LauncherUnlock {
                                 // (Already flying from SystemUI's hint: don't restart it.)
                                 val hinted = lastPlayAt - hintFlyAt < 500L
                                 if (unlocked && enabled && !hinted) main.post { runCatching { flyIn(delay) }.onFailure { log("flyIn: $it") } }
+                                scheduleCheck("play")
                             }.onFailure { log("play hook: $it") }
                         }
                     }).size
+                    // prepareForUnlock puts stock's own unlock animation (the whole workspace, small -> 1)
+                    // at its start; playUnlockAnimation or setUnlockAmount(1) ends it. Watch both.
+                    XposedBridge.hookAllMethods(impl, "prepareForUnlock", object : XC_MethodHook() {
+                        override fun afterHookedMethod(q: MethodHookParam) { lastPrepareAt = android.os.SystemClock.uptimeMillis(); log("prepare"); scheduleCheck("prepare") }
+                    })
+                    XposedBridge.hookAllMethods(impl, "setUnlockAmount", object : XC_MethodHook() {
+                        override fun afterHookedMethod(q: MethodHookParam) { log("setUnlockAmount ${q.args.getOrNull(0)} force=${q.args.getOrNull(1)}") }
+                    })
                     log("unlock controller ${impl.name}: $n playUnlockAnimation hooks")
                 }
             })
@@ -74,6 +88,56 @@ object LauncherUnlock {
     }
 
     @Volatile private var lastPlayAt = 0L
+    @Volatile private var lastPrepareAt = 0L
+    private var controller: WeakReference<Any>? = null
+    private var lastSignalAt = 0L
+
+    private val check = Runnable { runCatching { checkWorkspace() }.onFailure { log("check: $it") } }
+    /** A check ~1.6 s after an unlock signal (re-armed by each signal). */
+    private fun scheduleCheck(why: String) {
+        lastSignalAt = android.os.SystemClock.uptimeMillis()
+        main.removeCallbacks(check); main.postDelayed(check, 1600L)
+    }
+
+    /**
+     * After an unlock: our items must be back at identity (they are restored at the end / on cancel;
+     * snapped here too) and stock's own workspace unlock animation must have finished. If the workspace
+     * is still scaled with nothing running (seen: a prepareForUnlock whose play / setUnlockAmount(1) never
+     * came), end stock's animation the way stock itself does it, setUnlockAmount(1, forceIfAnimating);
+     * only if that leaves it scaled, put the workspace back to 1 directly.
+     */
+    private fun checkWorkspace() {
+        if (anim?.isRunning == true) { main.postDelayed(check, 400L); return }
+        restoreAll()
+        val act = launcher?.get() ?: return
+        val ws = runCatching { XposedHelpers.getObjectField(act, "mWorkspace") as? View }.getOrNull() ?: return
+        val off = kotlin.math.abs(ws.scaleX - 1f) > 0.002f || kotlin.math.abs(ws.scaleY - 1f) > 0.002f
+        log("check: workspace scale=${"%.3f".format(ws.scaleX)}/${"%.3f".format(ws.scaleY)} alpha=${"%.2f".format(ws.alpha)} resumed=${runCatching { XposedHelpers.getBooleanField(act, "mResumed") }.getOrNull()}")
+        if (!off) return
+        val normal = runCatching {
+            val st = XposedHelpers.getStaticObjectField(XposedHelpers.findClass("com.android.launcher3.LauncherState", act.classLoader), "NORMAL")
+            XposedHelpers.callMethod(act, "isInState", st) as Boolean
+        }.getOrDefault(false)
+        if (!normal) return
+        val c = controller?.get()
+        if (c != null) {
+            log("check: workspace left scaled after an unlock: ending stock's unlock animation")
+            runCatching { XposedHelpers.callMethod(c, "setUnlockAmount", 1f, true) }.onFailure { log("setUnlockAmount: $it") }
+        }
+        main.postDelayed({
+            runCatching {
+                if (kotlin.math.abs(ws.scaleX - 1f) > 0.002f || kotlin.math.abs(ws.scaleY - 1f) > 0.002f) {
+                    log("check: still scaled ${ws.scaleX}: reset to 1")
+                    ws.scaleX = 1f; ws.scaleY = 1f
+                }
+            }
+        }, 300L)
+    }
+
+    private var lastItems: List<Item> = emptyList()
+    /** Every item we ever touched back to what it had (cancel / end / re-entry / safety check). */
+    private fun restoreAll() { lastItems.forEach { runCatching { restoreItem(it) } } }
+    private fun restoreItem(it: Item) { it.v.scaleX = it.sx; it.v.scaleY = it.sy; it.v.translationX = it.tx; it.v.translationY = it.ty; if (it.a > 0.01f) it.v.alpha = it.a; it.v.setRenderEffect(null) }
     @Volatile private var hintFlyAt = 0L
 
     /**
@@ -91,6 +155,7 @@ object LauncherUnlock {
                 if (android.os.SystemClock.uptimeMillis() - lastPlayAt < 300L) return@runCatching
                 hintFlyAt = android.os.SystemClock.uptimeMillis()
                 log("hint")
+                scheduleCheck("hint")
                 flyIn(60L)
             }.onFailure { log("hint: $it") }
         }
@@ -129,7 +194,9 @@ object LauncherUnlock {
         val root = act.window?.decorView ?: return
         val views = collect(root)
         if (views.isEmpty()) { log("flyIn: no items"); return }
-        anim?.cancel()
+        // A second trigger: the running one is cancelled and every item snapped back before the new capture
+        // (else a mid-flight scale would be captured as the item's own and kept).
+        anim?.cancel(); restoreAll()
         val w = root.width.toFloat(); val h = root.height.toFloat()
         // Focal point a little above the centre (ColorOS).
         val fx = w / 2f; val fy = h * 0.44f
@@ -156,10 +223,12 @@ object LauncherUnlock {
             val b = BLUR_PX * (1f - pb) * (1f - pb)
             it.v.setRenderEffect(if (b > 0.5f) RenderEffect.createBlurEffect(b, b, Shader.TileMode.DECAL) else null)
         }
-        fun restore(it: Item) { it.v.scaleX = it.sx; it.v.scaleY = it.sy; it.v.translationX = it.tx; it.v.translationY = it.ty; if (it.a > 0.01f) it.v.alpha = it.a; it.v.setRenderEffect(null) }
+        fun restore(it: Item) = restoreItem(it)
+        lastItems = items
         items.forEach { apply(it, 0f) }
         val total = startDelay + 260L + DURATION_MS
-        info = "flyIn ${items.size} items, delay $startDelay"
+        val wsS = runCatching { (XposedHelpers.getObjectField(act, "mWorkspace") as? View)?.scaleX }.getOrNull()
+        info = "flyIn ${items.size} items, delay $startDelay, workspace scale $wsS"
         log(info)
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = total
@@ -173,6 +242,7 @@ object LauncherUnlock {
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationCancel(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } } }
+                override fun onAnimationEnd(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } } }
             })
             start()
         }
