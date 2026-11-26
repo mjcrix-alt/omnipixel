@@ -324,7 +324,7 @@ class PlayerBackdrop(ctx: Context) : View(ctx) {
     var shownAlpha = 0f; private set
     private val black = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
     /** Something to draw: the player shows and the field isn't fully dark (AOD: the stock black is enough). */
-    fun wants() = LockPlayer.fieldAlpha() > 0.002f && LockPlayer.fieldDark() < 0.998f
+    fun wants() = LockPlayer.fieldAlpha() > 0.002f && LockPlayer.fieldDark() < 0.998f && LockScreen.leaveMain.floatValue > 0.002f
     override fun onDraw(canvas: Canvas) {
         try {
             if (!LockScreen.keyguard && !LockScreen.dozing && !LockScreen.leaving) return

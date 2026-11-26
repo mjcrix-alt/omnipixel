@@ -16,6 +16,8 @@ object LockTicks {
     fun close() = play(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.6f)
     /** Plugging in: one tick. */
     fun charge() = play(VibrationEffect.Composition.PRIMITIVE_TICK, 0.7f)
+    /** A new notification springs in on the lock screen: the softest tick. */
+    fun arrive() = play(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.5f)
 
     val enabled get() = LockScreen.config.lockTicks
 

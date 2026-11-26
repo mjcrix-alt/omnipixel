@@ -136,6 +136,10 @@ fun SettingsScreen(
                             cfg.lockChargeAnim) { update(cfg.copy(lockChargeAnim = it)) }
                         SwitchRow("Oppo-style unlock", "The lock screen fades and blurs away in place, then your home screen flies in (needs Pixel Launcher ticked in LSPosed)",
                             cfg.lockUnlockAnim) { update(cfg.copy(lockUnlockAnim = it)) }
+                        SwitchRow("New notification motion", "On the lock screen and always-on only: a new notification springs in at the top (the unlocked shade stays stock)",
+                            cfg.lockNotifSpring) { update(cfg.copy(lockNotifSpring = it)) }
+                        SwitchRow("Album colours on buttons", "While the full-screen player is open, the torch and camera buttons take the cover's colours",
+                            cfg.lockPlayerButtons) { update(cfg.copy(lockPlayerButtons = it)) }
                         SwitchRow("Light haptic ticks", "Subtle ticks for the bar hand-off, opening cards and the player",
                             cfg.lockTicks) { update(cfg.copy(lockTicks = it)) }
                     }

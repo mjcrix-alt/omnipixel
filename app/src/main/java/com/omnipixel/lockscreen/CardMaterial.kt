@@ -35,7 +35,7 @@ internal object CardMaterial {
     private val idCache = HashMap<Int, String>()
 
     fun draw(v: View, c: Canvas): Boolean {
-        if (!NotifStyle.active || !LockScreen.active) return false
+        if (!NotifStyle.active || !LockScreen.cardMaterialOn()) return false
         // Falling asleep the rows fold away for ~0.7 s: a dark card (no blur on AOD), never stock's light fill.
         val dozing = LockScreen.dozing
         val bmp = WallBlur.strong ?: if (dozing) null else return false

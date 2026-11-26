@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -1523,46 +1524,84 @@ private fun ChargingRow(t: Trailing.Charging, geo: OGeo) {
                     )
                 }
             }
-            TwoSides(
-                geo, minSide = h * 1.6f,
+            // ColorOS layout (notes/charging.md, frames/charging): "Charging" on the left of the camera,
+            // "NN%" + a solid battery on the right, both sides the same width so the pill stays centred
+            // on the camera; label from 0.35 h, value to 0.28 h from the ends. No bolt (pass 9 had one,
+            // and the row was wider than the pill's 46 % cap: Compose centred the over-wide row inside
+            // it, which clipped the bolt and made the pill lopsided). A label that doesn't fit its
+            // side fades out before the camera ("Fast chargin…"), as on ColorOS.
+            // ColorOS leaves only the hole itself free (x 511–569 for a 58 px hole), not our wider camera gap.
+            val gap = geo.hole + geo.h * 0.12f
+            val maxSide = ((geo.screenW * 0.46f - gap) / 2f).toInt()
+            ChargeSides(
+                geo, maxSide = maxSide, gapPx = gap,
                 left = {
-                    Row(
-                        Modifier.layoutPad(pad, h * 0.16f).graphicsLayer {
+                    Box(
+                        Modifier.layoutPad(h * 0.3f, h * 0.08f).graphicsLayer {
                             val v = labelIn.value
-                            alpha = v.coerceIn(0f, 1f); translationX = (1f - v) * h * 0.35f
+                            alpha = v.coerceIn(0f, 1f); translationX = (1f - v) * h * 0.25f
                         },
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Image(rememberVectorPainter(Icons.Rounded.Bolt), null,
-                            colorFilter = ColorFilter.tint(CHARGE_GREEN), modifier = Modifier.size((h * 0.36f).toDp()))
-                        Box(Modifier.layoutPad(h * 0.05f, 0f)) {
-                            SwapText(if (fast) "Fast charging" else "Charging", Expressive.text(fs, color = CHARGE_GREEN))
-                        }
+                        SwapText(if (fast) "Fast charging" else "Charging", Expressive.text(fs, color = CHARGE_GREEN))
                     }
                 },
                 right = {
                     Row(
-                        Modifier.layoutPad(h * 0.16f, pad * 0.85f).graphicsLayer {
+                        Modifier.layoutPad(h * 0.08f, h * 0.26f).graphicsLayer {
                             val v = valueIn.value
-                            alpha = v.coerceIn(0f, 1f); translationX = -(1f - v) * h * 0.35f
+                            alpha = v.coerceIn(0f, 1f); translationX = -(1f - v) * h * 0.25f
                         },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RollingText("${t.percent}%", Expressive.text(fs, FontWeight.SemiBold, CHARGE_GREEN, tabular = true))
-                        Canvas(Modifier.layoutPad(h * 0.1f, 0f).size((h * 0.5f).toDp(), (h * 0.27f).toDp())) {
-                            val sw = 1.6f * geo.density
-                            val nub = size.width * 0.09f
-                            val bw = size.width - nub - sw
-                            val cr = CornerRadius(size.height * 0.28f)
-                            drawRoundRect(CHARGE_GREEN.copy(alpha = 0.75f), Offset(sw / 2, sw / 2), Size(bw, size.height - sw), cr, style = Stroke(sw))
-                            val inner = 2.4f * geo.density
-                            drawRoundRect(CHARGE_GREEN, Offset(inner, inner), Size((bw - 2 * inner + sw) * fill.value, size.height - 2 * inner),
-                                CornerRadius(size.height * 0.16f))
-                            drawRoundRect(CHARGE_GREEN.copy(alpha = 0.75f), Offset(bw + sw, size.height * 0.32f), Size(nub, size.height * 0.36f), CornerRadius(nub / 2))
+                        RollingText("${t.percent}%", Expressive.text(fs, color = CHARGE_GREEN, tabular = true))
+                        Canvas(Modifier.layoutPad(h * 0.1f, 0f).size((h * 0.45f).toDp(), (h * 0.27f).toDp())) {
+                            // Solid battery like ColorOS: a dim body filled to the level, small nub.
+                            val nub = size.width * 0.08f
+                            val gapN = size.width * 0.04f
+                            val bw = size.width - nub - gapN
+                            val cr = CornerRadius(size.height * 0.3f)
+                            drawRoundRect(CHARGE_GREEN.copy(alpha = 0.3f), Offset.Zero, Size(bw, size.height), cr)
+                            clipRect(right = bw * fill.value) { drawRoundRect(CHARGE_GREEN, Offset.Zero, Size(bw, size.height), cr) }
+                            drawRoundRect(CHARGE_GREEN.copy(alpha = if (fill.value >= 0.995f) 1f else 0.3f), Offset(bw + gapN, size.height * 0.3f),
+                                Size(nub, size.height * 0.4f), CornerRadius(nub / 2))
                         }
                     }
                 },
             )
+        }
+    }
+}
+
+/**
+ * The charging pill's two sides: equal width (the wider content, at most [maxSide]) so the pill is
+ * symmetric about the camera; left content hugs the left end, right content the right end. Content
+ * wider than its side is clipped with a soft fade at the camera end.
+ */
+@Composable
+private fun ChargeSides(geo: OGeo, maxSide: Int, gapPx: Float, left: @Composable () -> Unit, right: @Composable () -> Unit) {
+    val h = geo.h.roundToInt()
+    val fadePx = geo.h * 0.3f
+    var leftOver by remember { mutableStateOf(false) }
+    var rightOver by remember { mutableStateOf(false) }
+    Layout(content = {
+        Box(Modifier.clipToBounds().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            if (leftOver) {
+                val st = ((size.width - fadePx) / size.width).coerceIn(0f, 1f)
+                drawRect(Brush.horizontalGradient(0f to Color.Black, st to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+            }
+        }) { left() }
+        Box(Modifier.clipToBounds()) { right() }
+    }) { (l, r), _ ->
+        val ln = l.maxIntrinsicWidth(h); val rn = r.maxIntrinsicWidth(h)
+        val side = maxOf(ln, rn, (geo.h * 1.2f).roundToInt()).coerceAtMost(maxSide)
+        leftOver = ln > side; rightOver = rn > side
+        val lp = l.measure(Constraints(minWidth = side, maxWidth = side, maxHeight = h))
+        val rp = r.measure(Constraints(maxWidth = side, maxHeight = h))
+        val gap = gapPx.roundToInt()
+        layout(side * 2 + gap, h) {
+            lp.place(0, (h - lp.height) / 2)
+            rp.place(side * 2 + gap - rp.width, (h - rp.height) / 2)
         }
     }
 }

@@ -138,6 +138,8 @@ object LockScreen {
                         overlay?.layer?.invalidate()
                         return@guard
                     }
+                    // Burn-in test: `--es mode burn --es arg -131` pins the y offset (no arg = stock's zigzag again).
+                    if (mode == "burn") { debugBurnY = i.getStringExtra("arg")?.toFloatOrNull(); updateBurnIn(); return@guard }
                     if (mode == "trace") { traceUntil = SystemClock.uptimeMillis() + 30_000L; return@guard }
                     if (mode == "lookuptest") { NowPlaying.debugLookup(); return@guard }
                     // Crash safety net: trip it as a crash loop would / turn the lock screen back on.
@@ -147,6 +149,8 @@ object LockScreen {
                     if (mode == "alarmany" || mode == "alarmday") { alarmAnyDay = mode == "alarmany"; refreshAlarm(); return@guard }
                     // New-notification motion test: a silent notification from SystemUI itself, and its removal.
                     if (mode == "notiftest" || mode == "notifclear") { testNotif(c, mode == "notiftest"); return@guard }
+                    // Heads-up test (silent, high importance): the unlocked heads-up must stay stock.
+                    if (mode == "notifhun") { testNotif(c, true, hun = true); return@guard }
                     // Player AOD revert test: `--es mode playertimeout --es arg 60000` (ms; 0 = the real 10 min).
                     if (mode == "playertimeout") { LockPlayer.debugTimeout(i.getStringExtra("arg")?.toLongOrNull() ?: 0L); return@guard }
                     // Fake media pause / play (no audio either way).
@@ -181,7 +185,7 @@ object LockScreen {
         if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
-        if (kgChanged && keyguard) formCalmAt = SystemClock.uptimeMillis()
+        if (kgChanged && keyguard) { formCalmAt = SystemClock.uptimeMillis(); NotifSpring.markAll(nsslRef?.get(), aodIconsRef?.get() as? ViewGroup) }
         if (kgChanged && keyguard) { if (leaving) endLeave() else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
@@ -189,13 +193,17 @@ object LockScreen {
             l.checkTime()
         }
         // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
-        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) wokeAt = SystemClock.uptimeMillis() else { dozedAt = SystemClock.uptimeMillis(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
+        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) { wokeAt = SystemClock.uptimeMillis(); iconFadeView = null } else { dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack only lives on the awake lock screen; the player also on AOD (its always-on form, pass 9).
         // Unlocking (leaving) it fades with the rest and is closed once the keyguard has gone.
         if ((!keyguard && !leaving) || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
         else if (dozing) { collapseStack(animate = false); gooFinish(); LockPlayer.sleep() }
-        if (dozeChanged && !dozing && keyguard) LockPlayer.wake()
+        // (Not while unlocking: a fingerprint wake-and-unlock from the AOD player sprang the player back
+        // open while everything faded — item 6. It fades out in its AOD form instead.)
+        if (dozeChanged && !dozing && keyguard && !leaving) LockPlayer.wake()
         if ((keyguard || dozing) && (dozeChanged || kgChanged)) Charging.schedule()
+        // Lock-screen card material and text colours only on the lock screen / AOD (never the unlocked or locked shade).
+        if ((!keyguard && !dozing) || shadeOpen) { if (NotifStyle.active) NotifStyle.update(nsslRef?.get(), false) }
         update()
     }
 
@@ -255,7 +263,7 @@ object LockScreen {
                 // shade's dozing flag comes ~75 ms into a sleep), so the morph runs alongside its fades.
                 // (In a dark room the Pixel pauses AOD: the screen just goes off and the shade's dozing
                 // flag never changes, so these transitions are the only sleep / wake signal there.)
-                from == "LOCKSCREEN" && (to == "AOD" || to == "DOZING") -> { overlay?.layer?.setDozing(true, animate = true); dozedAt = SystemClock.uptimeMillis(); collapseStack(animate = false); LockPlayer.sleep(); update() }
+                from == "LOCKSCREEN" && (to == "AOD" || to == "DOZING") -> { overlay?.layer?.setDozing(true, animate = true); dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); collapseStack(animate = false); LockPlayer.sleep(); update() }
                 (from == "AOD" || from == "DOZING") && to == "LOCKSCREEN" && !leaving -> { overlay?.layer?.setDozing(false, animate = true); wokeAt = SystemClock.uptimeMillis(); LockPlayer.wake(); update() }
             }
             "CANCELED" -> if (goingAway) endLeave()
@@ -276,6 +284,16 @@ object LockScreen {
         val o = overlay ?: return
         if (o.visibility != View.VISIBLE) return
         leaving = true; leaveDone = false; leaveAt = SystemClock.uptimeMillis()
+        // Pixel Launcher fly-in: a wake-and-unlock (biometric from AOD / a dark screen: modes 1, 2, 6) never
+        // asks the launcher for its unlock animation (stock plays the light reveal). Tell it now, only when
+        // the home screen is what the unlock lands on, so it can start before the reveal shows it.
+        if (config.lockUnlockAnim && why.startsWith("bio mode") && why.last() in "126") runCatching {
+            val c = ctx ?: return@runCatching
+            @Suppress("DEPRECATION")
+            val top = c.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName
+            if (top == com.omnipixel.shared.Ipc.LAUNCHER_PKG) c.sendBroadcast(Intent(com.omnipixel.xposed.LauncherUnlock.ACTION_HINT).setPackage(com.omnipixel.shared.Ipc.LAUNCHER_PKG))
+            if (tracing()) Hooks.log("lock: tr flyin hint top=$top")
+        }
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: leave ($why) t=${SystemClock.uptimeMillis() % 100000}")
         // The player (and its colour field) fades with the rest (leaveMain); closed when the leave ends.
         collapseStack(animate = false); gooFinish()
@@ -287,7 +305,7 @@ object LockScreen {
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("leaveEnd") { leaveDone = true; if (!keyguard) LockPlayer.close(animate = false); update() } }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) guard("leaveEnd") { leaveDone = true; applyLeaveBlur(0f); if (!keyguard) LockPlayer.close(animate = false); update() } }
             })
             start()
         }
@@ -309,9 +327,35 @@ object LockScreen {
         leaveMain.floatValue = (1f - (1f - (1f - m) * (1f - m) * (1f - m))) * aw
         // Stock's shortcut buttons no longer draw (hidden in their composable): the discs leave with the rest.
         leaveDisc.floatValue = (1f - m) * (1f - m) * aw
+        applyLeaveBlur(if (leaving && !leaveDone) m else 0f)
+        // The player's colour field fades with the rest: it is its own view (under the Compose lock
+        // screen) and only redraws when told; pass 9 left it drawn whole over the home screen for the
+        // ~0.7 s of a fingerprint unlock from the open player (item 6).
+        backdropView?.let { b -> if (b.wants()) { if (b.visibility != View.VISIBLE) b.visibility = View.VISIBLE; b.invalidate() } else if (b.visibility == View.VISIBLE) b.visibility = View.INVISIBLE }
         overlay?.layer?.invalidate()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
+    /**
+     * Oppo-style unlock, SystemUI side (systemui.md 1h, approved mockup): the lock-screen content
+     * fades and blurs in place, nothing moves. Our overlay, the player's colour field and the stock
+     * notifications blur together (0 -> 30 px at 1080 over the fade). Always cleared when the leave
+     * ends or is cancelled: the notification container is the unlocked shade's too.
+     */
+    private var leaveBlurPx = 0f
+    private fun applyLeaveBlur(m: Float) {
+        val on = m > 0f && config.lockUnlockAnim
+        val w = overlay?.resources?.displayMetrics?.widthPixels ?: 1080
+        val e = if (on) (1f - (1f - m) * (1f - m)) else 0f
+        val r = (e * 30f * w / 1080f).let { if (it < 0.5f) 0f else it }
+        if (r == leaveBlurPx) return
+        leaveBlurPx = r
+        val fx = if (r > 0f) android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.DECAL) else null
+        overlay?.setRenderEffect(fx)
+        backdropView?.setRenderEffect(fx)
+        // (The stack / player fold owns the notifications' effect while it is folded.)
+        if (notifBlur == 0f) notifContainerRef?.get()?.setRenderEffect(fx)
+    }
+
     /** Progress of a scene (shade, bouncer) taking over from the lock screen (0 = ours shows). */
     @Volatile var away = 0f; private set
     private var awayRun = 0f
@@ -460,6 +504,7 @@ object LockScreen {
         stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
         notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f; it.setRenderEffect(null) } }
         notifBlur = 0f
+        NotifSpring.cancelAll()
         restoreStock()
     }
 
@@ -496,7 +541,11 @@ object LockScreen {
                 name.endsWith("DeviceEntryIconView") -> if (c.lockHideFingerprint) hide(v)
                 name.endsWith("AmbientIndicationContainer") -> { ambientRef = WeakReference(v); if (handlesNowPlaying()) hide(v) }
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
-                name.endsWith("NotificationIconContainer") -> aodIconsRef = WeakReference(v)
+                // (Prefer the one on screen: a shown container is never swapped for a hidden one.)
+                name.endsWith("NotificationIconContainer") -> {
+                    val cur = aodIconsRef?.get()
+                    if (cur == null || cur === v || v.isShown || !cur.isAttachedToWindow || !cur.isShown) aodIconsRef = WeakReference(v)
+                }
                 name.endsWith("LaunchableLinearLayout") -> {
                     if (v !in shortcutViews) shortcutViews += v
                     // Our discs replace them (their press / hold scale is mirrored): hidden, so they never
@@ -534,7 +583,7 @@ object LockScreen {
         shrunk.clear()
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
         indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
-        aodIconsRef?.get()?.let { it.translationY = 0f; it.translationX = 0f }
+        aodIconsRef?.get()?.let { it.translationY = 0f; it.translationX = 0f; it.transitionAlpha = 1f }
         indAlphaTo = -1f
         NotifStyle.restoreAll()
     }
@@ -736,6 +785,110 @@ object LockScreen {
         true
     }
 
+    /** The AOD icon row's placement (see [frame]; [iconWatch] runs it alone during a sleep). */
+    private var iconRescanAt = 0L
+    /**
+     * Flexiglass builds a new AOD icon container on each sleep: the old reference goes detached and the
+     * new one fades in at stock's place until our (400 ms throttled) scan finds it. Look again at once.
+     */
+    private fun freshAodIcons() {
+        val cur = aodIconsRef?.get()
+        if (cur != null && cur.isAttachedToWindow && cur.isShown) return
+        val now = SystemClock.uptimeMillis()
+        if (now - iconRescanAt < 32L) return
+        iconRescanAt = now
+        scan(force = true)
+    }
+
+    private fun placeAodIconsOnly() {
+        val l = overlay?.layer ?: return
+        freshAodIcons()
+        val ic = aodIconsRef?.get() as? ViewGroup ?: return
+        val aodIcons = ic.isShown && ic.alpha > 0.01f && (0 until ic.childCount).any { ic.getChildAt(it).visibility == View.VISIBLE }
+        placeAodIcons(l, aodIcons)
+    }
+
+    private var iconTrace = ""
+    private var iconFadeView: java.lang.ref.WeakReference<View>? = null
+    private var iconFadeAt = 0L
+    private fun placeAodIcons(l: LockLayer, aodIcons: Boolean) {
+        val layerW = l.width; val burnXNow = l.burnX
+        aodIconsRef?.get()?.let { ic ->
+            // Placement ignores the container's alpha: stock fades the AOD icons in on the RenderThread
+            // (the View's alpha reads 0 until the fade ends), so pass 9 left them at stock's place for the
+            // whole fade-in and moved them up / to the centre in one frame afterwards (the AOD "flicker").
+            val iconsPlaced = aodIcons || (ic.isShown && (ic as? ViewGroup)?.let { g -> (0 until g.childCount).any { i -> g.getChildAt(i).visibility == View.VISIBLE } } == true)
+            val want = if (dozing && config.lockClock && iconsPlaced) {
+                ic.getLocationOnScreen(locTmp)
+                val base = locTmp[1] - ic.translationY
+                (AOD_ICONS_TOP * l.width / 1080f + l.burnY) - base
+            } else 0f
+            if (kotlin.math.abs(ic.translationY - want) > 0.5f) ic.translationY = want.coerceIn(-600f, 0f)
+            // Player on AOD: its clock is centred, so the icons centre under it too (mockup), with the morph.
+            // (Follows the player's clock: also while a revert moves it back, t 0.8 -> 0.36.)
+            val pk = if (iconsPlaced && LockPlayer.t.floatValue > 0f && LockPlayer.dz.floatValue > 0f)
+                LockPlayer.aodK(0.05f, 0.9f, 0.15f, 0.75f).coerceIn(0f, 1f) * ((LockPlayer.t.floatValue - 0.36f) / 0.44f).coerceIn(0f, 1f) else 0f
+            val wantX = if (pk > 0f && ic is ViewGroup) {
+                // NotificationIconContainer places its icons by translationX (IconState), not by layout:
+                // every child's left is the same, so pass 9 centred the first (oldest) icon and the newer
+                // ones hung off to its right. Use the drawn position (left + translationX, scaled width).
+                var lf = Float.MAX_VALUE; var rf = -Float.MAX_VALUE
+                // (Icons hidden by the container's overflow have alpha 0; if every icon reads 0 they are
+                // all fading in together, so count them all.)
+                val anyOpaque = (0 until ic.childCount).any { val ch = ic.getChildAt(it); ch.visibility == View.VISIBLE && ch.width > 0 && ch.alpha >= 0.01f }
+                for (i in 0 until ic.childCount) {
+                    val ch = ic.getChildAt(i)
+                    if (ch.visibility != View.VISIBLE || ch.width <= 0 || (anyOpaque && ch.alpha < 0.01f)) continue
+                    val x0 = ch.left + ch.translationX
+                    val w = ch.width * ch.scaleX
+                    val px = ch.left + ch.pivotX + ch.translationX
+                    val a = px + (x0 - px) * ch.scaleX
+                    lf = minOf(lf, a); rf = maxOf(rf, a + w)
+                }
+                if (lf < rf) {
+                    ic.getLocationOnScreen(locTmp)
+                    val centre = locTmp[0] - ic.translationX + (lf + rf) / 2f
+                    ((layerW / 2f + burnXNow) - centre) * pk
+                } else 0f
+            } else 0f
+            if (kotlin.math.abs(ic.translationX - wantX) > 0.5f) ic.translationX = wantX.coerceIn(-800f, 800f)
+            // The container is new on each sleep and, placed at once, came in as a one-frame pop: fade it
+            // in (220 ms) from where it sits, through transitionAlpha (stock drives its alpha).
+            if (dozing && iconsPlaced) {
+                val now = SystemClock.uptimeMillis()
+                if (iconFadeView?.get() !== ic) { iconFadeView = java.lang.ref.WeakReference(ic); iconFadeAt = now }
+                val fa = ((now - iconFadeAt) / 220f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                if (ic.transitionAlpha != fa) ic.transitionAlpha = fa
+                if (fa < 1f) { if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons() }
+            } else if (ic.transitionAlpha != 1f) ic.transitionAlpha = 1f
+            if (tracing()) {
+                val ts = "shown=${ic.isShown} a=${"%.2f".format(ic.alpha)} placed=$iconsPlaced ty=${ic.translationY.toInt()} tx=${ic.translationX.toInt()} n=${(ic as? ViewGroup)?.childCount}"
+                if (ts != iconTrace) { iconTrace = ts; Hooks.log("lock: tr icons $ts t=${SystemClock.uptimeMillis() % 100000}") }
+            }
+        }
+    }
+
+    /**
+     * Falling asleep, the AOD icons appear ~0.5 s in and fade in without a traversal of our window,
+     * so the per-frame placement (up under the clock, centred under the player) can miss their first
+     * frames. Run it on every vsync for the first 2 s of a sleep (stops early once awake).
+     */
+    private var iconWatchUntil = 0L
+    private val iconWatch = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(t: Long) {
+            guard("iconWatch") {
+                if (SystemClock.uptimeMillis() > iconWatchUntil || !dozeLook()) return@guard
+                placeAodIconsOnly()
+                android.view.Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
+    private fun watchAodIcons() {
+        val was = SystemClock.uptimeMillis() < iconWatchUntil
+        iconWatchUntil = SystemClock.uptimeMillis() + 2000L
+        if (!was) android.view.Choreographer.getInstance().postFrameCallback(iconWatch)
+    }
+
     private fun frame() {
         val o = overlay ?: return
         val l = o.layer
@@ -749,8 +902,17 @@ object LockScreen {
         backdropView?.let { b -> if (b.visibility == View.VISIBLE && !b.wants()) b.sync() }
         maybeChargeAnim()
         val showing = keyguard || dozing
-        if (!showing) return
+        if (!showing) {
+            // Unlocked: the shade and heads-ups are stock (no card material, stock text colours). Pass 9
+            // returned before the restyle switch below, so the lock-screen material stayed on after an
+            // unlock and the unlocked shade / heads-ups drew the blurred wallpaper (owner, pass 10).
+            if (NotifStyle.active) NotifStyle.update(nsslRef?.get(), false)
+            // New-notification motion: never in the unlocked shade / heads-ups; what arrives now is "seen".
+            NotifSpring.cancelAll(); NotifSpring.markAll(nsslRef?.get(), aodIconsRef?.get() as? ViewGroup)
+            return
+        }
         scan()
+        if (dozeLook()) freshAodIcons()
         l.checkTime()
         // The notification stack: union of the visible rows, and the shelf pill.
         val nssl = nsslRef?.get()
@@ -758,24 +920,29 @@ object LockScreen {
         var shelf = false
         rowSpans.clear()
         if (nssl != null && nssl.isShown && nssl.alpha > 0.01f) {
+            // The stack's real place on screen (its container is translated / moved by Flexiglass during
+            // wake, the shade and the bouncer): pass 9 used nssl.top alone, so the dark separators between
+            // attached cards could land across a card's top edge ("cut-off top notification", item 5).
+            nssl.getLocationOnScreen(locTmp); val nx = locTmp[0].toFloat(); val ny = locTmp[1].toFloat()
+            l.getLocationOnScreen(locTmp); val ox = nx - locTmp[0]; val oy = ny - locTmp[1]
             for (i in 0 until nssl.childCount) {
                 val v = nssl.getChildAt(i)
                 if (v.visibility != View.VISIBLE || v.alpha < 0.01f) continue
                 val cls = v.javaClass.name
                 val h = Rows.actualHeight(v)
                 if (h <= 0) continue
-                val t = nssl.top + v.top + v.translationY + Rows.clipTop(v)
-                val b = nssl.top + v.top + v.translationY + h - Rows.clipBottom(v)
+                val t = oy + v.top + v.translationY + Rows.clipTop(v)
+                val b = oy + v.top + v.translationY + h - Rows.clipBottom(v)
                 if (b - t < 4f) continue
                 if (cls.endsWith("NotificationShelf")) {
                     val w = Rows.shelfWidth(v).takeIf { it > 0f } ?: 300f * l.width / 1080f
-                    shelfRect.set(nssl.left + v.left + v.translationX, t, nssl.left + v.left + v.translationX + w, b)
+                    shelfRect.set(ox + v.left + v.translationX, t, ox + v.left + v.translationX + w, b)
                     shelf = true
                 } else if (cls.endsWith("ExpandableNotificationRow")) {
                     rows++
                     top = minOf(top, t); bottom = maxOf(bottom, b)
                     if (rowSpans.size < 64) { rowSpans += t; rowSpans += b; rowSpans += v.alpha }
-                    left = nssl.left + v.left + v.translationX; right = left + v.width
+                    left = ox + v.left + v.translationX; right = left + v.width
                 }
             }
         }
@@ -797,7 +964,10 @@ object LockScreen {
         // as a light hairline. So: the cards' blur with a darker tint, exactly the gap (no overlap),
         // the full width but the joint's small corners (those notches stay wallpaper, as in stock).
         gapRects.clear()
-        if (rows > 1 && sheetOn && o.translationZ <= 0f) {
+        // Only on a resting stack: a row sliding in / out or a scaled container (wake, shade, bouncer,
+        // new notification spring) has no clean joint to fill.
+        val gapsCalm = !inTransition() && SystemClock.uptimeMillis() - wokeAt > 600L && (notifContainerRef?.get()?.let { it.scaleX == 1f && it.scaleY == 1f } != false) && !NotifSpring.busy()
+        if (rows > 1 && sheetOn && o.translationZ <= 0f && gapsCalm) {
             val n = rowSpans.size / 3
             val order = (0 until n).sortedBy { rowSpans[it * 3] }
             val na = nssl?.alpha ?: 0f
@@ -824,31 +994,14 @@ object LockScreen {
         // (Shake of the discs: onScreenDown / onStockShake; stock's buttons don't draw.)
         // AOD notification icons: Flexiglass puts them ~290 px under our (shorter) clock; bring them
         // up to ~60 px under its date line. Both move with the same burn-in offset.
-        val layerW = l.width; val burnXNow = l.burnX
-        aodIconsRef?.get()?.let { ic ->
-            val want = if (dozing && config.lockClock && aodIcons) {
-                ic.getLocationOnScreen(locTmp)
-                val base = locTmp[1] - ic.translationY
-                (AOD_ICONS_TOP * l.width / 1080f + l.burnY) - base
-            } else 0f
-            if (kotlin.math.abs(ic.translationY - want) > 0.5f) ic.translationY = want.coerceIn(-600f, 0f)
-            // Player on AOD: its clock is centred, so the icons centre under it too (mockup), with the morph.
-            // (Follows the player's clock: also while a revert moves it back, t 0.8 -> 0.36.)
-            val pk = if (aodIcons && LockPlayer.t.floatValue > 0f && LockPlayer.dz.floatValue > 0f)
-                LockPlayer.aodK(0.05f, 0.9f, 0.15f, 0.75f).coerceIn(0f, 1f) * ((LockPlayer.t.floatValue - 0.36f) / 0.44f).coerceIn(0f, 1f) else 0f
-            val wantX = if (pk > 0f && ic is ViewGroup) {
-                var l = Int.MAX_VALUE; var r = Int.MIN_VALUE
-                for (i in 0 until ic.childCount) { val ch = ic.getChildAt(i); if (ch.visibility == View.VISIBLE && ch.width > 0) { l = minOf(l, ch.left); r = maxOf(r, ch.right) } }
-                if (l < r) {
-                    ic.getLocationOnScreen(locTmp)
-                    val centre = locTmp[0] - ic.translationX + (l + r) / 2f
-                    ((layerW / 2f + burnXNow) - centre) * pk
-                } else 0f
-            } else 0f
-            if (kotlin.math.abs(ic.translationX - wantX) > 0.5f) ic.translationX = wantX.coerceIn(-800f, 800f)
-        }
+        placeAodIcons(l, aodIcons)
         l.setCompact(lastCompact, animate = !formSnap); formSnap = false
         NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
+        // New notification spring-in: lock screen at rest / settled AOD only.
+        val springRest = awakeLockShowing() && LockPlayer.t.floatValue == 0f && stackT.floatValue == 0f && SystemClock.uptimeMillis() - wokeAt > 700L
+        val springAod = dozing && SystemClock.uptimeMillis() - dozedAt > 1500L
+        if (shadeOpen || bouncer || leaving) NotifSpring.cancelAll()
+        NotifSpring.scan(nssl, aodIconsRef?.get() as? ViewGroup, springRest, springAod, config.lockNotifSpring)
         // During the wake-in of the card material, keep the rows redrawing (bounded: ~400 ms).
         if (!dozeLook() && wokeAt != 0L && SystemClock.uptimeMillis() - wokeAt < WAKE_MATERIAL_DELAY + WAKE_MATERIAL_MS + 40) {
             // The card backgrounds are the rows' direct children (NotificationBackgroundView).
@@ -1361,6 +1514,8 @@ object LockScreen {
 
     /** Lock-screen rows draw without their backgrounds (they sit on our sheet). */
     fun notifSheetDrawing(): Boolean = NotifStyle.active
+    /** Card material may draw: the lock screen or AOD only (read live by the background hook). */
+    fun cardMaterialOn(): Boolean = active && (keyguard || dozing) && !shadeOpen
 
     /** Island activities only show in the bar: their notifications leave the lock-screen list. */
     fun hideFromLockscreen(key: String): Boolean =
@@ -1403,12 +1558,14 @@ object LockScreen {
     @Volatile private var alarmAnyDay = false
     private var testNotifN = 0
     /** LOCK_DEBUG notiftest / notifclear: post (silent, low-key) / cancel test notifications from SystemUI. */
-    private fun testNotif(c: Context, post: Boolean) {
+    private fun testNotif(c: Context, post: Boolean, hun: Boolean = false) {
         val nm = c.getSystemService(android.app.NotificationManager::class.java) ?: return
         if (!post) { for (i in 1..testNotifN) nm.cancel("omnipixel_test", i); testNotifN = 0; return }
-        nm.createNotificationChannel(android.app.NotificationChannel("omnipixel_test", "OmniPixel test", android.app.NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null); enableVibration(false) })
+        val ch = if (hun) "omnipixel_test_hun" else "omnipixel_test"
+        nm.createNotificationChannel(android.app.NotificationChannel(ch, if (hun) "OmniPixel test (heads-up)" else "OmniPixel test",
+            if (hun) android.app.NotificationManager.IMPORTANCE_HIGH else android.app.NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null); enableVibration(false) })
         testNotifN++
-        nm.notify("omnipixel_test", testNotifN, android.app.Notification.Builder(c, "omnipixel_test").setSmallIcon(android.R.drawable.stat_notify_chat)
+        nm.notify("omnipixel_test", testNotifN, android.app.Notification.Builder(c, ch).setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("OmniPixel test $testNotifN").setContentText("New-notification motion check").setOnlyAlertOnce(true).build())
     }
 
@@ -1464,12 +1621,15 @@ object LockScreen {
             // leave the screen (the bar has its own tighter limit, barBurnY; the player's AOD form sits well inside).
             l.burnX = l.burnX.coerceIn(-ox.toFloat().coerceAtLeast(1f), ox.toFloat().coerceAtLeast(1f))
             l.burnY = l.burnY.coerceIn(-oy.toFloat().coerceAtLeast(1f), oy.toFloat().coerceAtLeast(1f))
-            burnInfo = "x=${l.burnX} y=${l.burnY} barY=${barBurnMax.floatValue} (dimens $ox/$oy)"
+            l.burnRangeY = oy.toFloat()
+            debugBurnY?.let { l.burnY = it }
+            burnInfo = "x=${l.burnX} y=${l.burnY} clockY=${l.clockBurnY()} barY=${barBurnMax.floatValue} (dimens $ox/$oy)"
             burnState.value = l.burnX to l.burnY
             l.invalidate()
         }.onFailure { burnInfo = "failed: $it" }
     }
     @Volatile var burnInfo = "none"
+    @Volatile private var debugBurnY: Float? = null
     /**
      * Largest downward burn-in shift the bar can take and stay on screen (its AOD outline sits ~75 px
      * above the bottom edge; stock's y zigzag reaches +131 px, which cut the outline in half). Set by

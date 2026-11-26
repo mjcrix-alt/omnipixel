@@ -55,6 +55,8 @@ object LauncherHooks {
     private val pendingEmerge = WeakHashMap<Any, String>()
 
     fun install(cl: ClassLoader) {
+        // Lock screen pass 9: the ColorOS unlock fly-in of the home-screen items.
+        safely("unlockFlyIn") { LauncherUnlock.install(cl) }
         safely("context") {
             // Instrumentation always runs this for the app's Application (whether or not the
             // launcher's own onCreate calls super).
@@ -198,6 +200,10 @@ object LauncherHooks {
                 }
             }
         }, IntentFilter(Ipc.ACTION_ISLAND_APPS), Context.RECEIVER_EXPORTED)
+        // Lock screen pass 10: SystemUI's unlock hint for the fly-in (wake-and-unlock skips playUnlockAnimation).
+        ctx.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, i: Intent) { runCatching { LauncherUnlock.onUnlockHint() } }
+        }, IntentFilter(LauncherUnlock.ACTION_HINT), Context.RECEIVER_EXPORTED)
         // The launcher may have (re)started after SystemUI: ask for the current list.
         ctx.sendBroadcast(Intent(Ipc.ACTION_REQUEST_ISLAND_APPS).setPackage(Ipc.SYSTEMUI_PKG))
         // OmniPixel settings for launcher-side features (e.g. App animations).
@@ -214,6 +220,7 @@ object LauncherHooks {
             }.onFailure { log("config: $it") }.getOrNull()
             val cfg = com.omnipixel.shared.Config.fromJson(json)
             com.omnipixel.shared.Motion.appMotion = cfg.enabledAppMotion()
+            LauncherUnlock.enabled = cfg.lockScreen && cfg.lockUnlockAnim
             log("config: appMotion=${com.omnipixel.shared.Motion.appMotion}${if (json == null) " (defaults)" else ""}")
         }.start()
     }

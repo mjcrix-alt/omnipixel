@@ -164,6 +164,8 @@ data class Config(
     val lockChargeAnim: Boolean = true,
     /** Oppo-style unlock: lock content fades and blurs, home screen flies in. */
     val lockUnlockAnim: Boolean = true,
+    val lockNotifSpring: Boolean = true,
+    val lockPlayerButtons: Boolean = true,
     /** Light haptic ticks for the bar hand-off, cards and player. */
     val lockTicks: Boolean = true,
     // Calibration around the punch-hole (dp).
@@ -214,6 +216,8 @@ data class Config(
         put("lockWeatherAnim", lockWeatherAnim)
         put("lockChargeAnim", lockChargeAnim)
         put("lockUnlockAnim", lockUnlockAnim)
+        put("lockNotifSpring", lockNotifSpring)
+        put("lockPlayerButtons", lockPlayerButtons)
         put("lockTicks", lockTicks)
         put("showRemoteMedia", showRemoteMedia)
         put("shadeMediaOppo", shadeMediaOppo)
@@ -281,6 +285,8 @@ data class Config(
                     lockWeatherAnim = o.optBoolean("lockWeatherAnim", d.lockWeatherAnim),
                     lockChargeAnim = o.optBoolean("lockChargeAnim", d.lockChargeAnim),
                     lockUnlockAnim = o.optBoolean("lockUnlockAnim", d.lockUnlockAnim),
+                    lockNotifSpring = o.optBoolean("lockNotifSpring", d.lockNotifSpring),
+                    lockPlayerButtons = o.optBoolean("lockPlayerButtons", d.lockPlayerButtons),
                     lockTicks = o.optBoolean("lockTicks", d.lockTicks),
                     showRemoteMedia = o.optBoolean("showRemoteMedia", d.showRemoteMedia),
                     shadeMediaOppo = o.optBoolean("shadeMediaOppo", d.shadeMediaOppo),

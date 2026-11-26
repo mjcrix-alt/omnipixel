@@ -592,7 +592,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                 if (showButtons || barRect != null) drawBottom(canvas)
                 if (showClock && digits != null && cur[1] >= 0) {
                     canvas.save()
-                    canvas.translate(burnX * dozeT, burnY * dozeT)
+                    canvas.translate(burnX * dozeT, clockBurnY() * dozeT)
                     drawPlayerGlow(canvas)
                     drawClock(canvas, now)
                     drawDateLine(canvas)
@@ -612,6 +612,38 @@ class LockLayer(ctx: Context) : View(ctx) {
         } catch (t: Throwable) {
             LockScreen.fail("draw", t)
         }
+    }
+
+    /** Stock's y burn-in amplitude (±px, burn_in_prevention_offset_y), set with [burnY]. */
+    var burnRangeY = 0f
+    private var cutBottom = -1f
+    /** Bottom of the top display cutout (camera hole) in px, 0 if none. */
+    private fun cutoutBottom(): Float {
+        if (cutBottom < 0f) {
+            val c = runCatching { rootWindowInsets?.displayCutout ?: context.display?.cutout }.getOrNull()
+            // The hole itself (Pixels report a bounding rect from the screen's top edge down past it).
+            if (c != null) cutBottom = com.omnipixel.shared.IslandGeometry.holeRect(c)?.bottom?.toFloat() ?: 0f
+        }
+        return cutBottom.coerceAtLeast(0f)
+    }
+
+    /**
+     * The clock block's y burn-in. The big (no-notification) form's date line sits 198 px down; stock's
+     * zigzag reaches −131 px, which put the line through the camera hole (owner, pass 10). For the big
+     * form the same zigzag is squeezed into a band whose top keeps the line clear of the cutout (it still
+     * moves over its whole range, just less far up). Compact / player forms keep the plain offset.
+     */
+    fun clockBurnY(): Float {
+        val r = burnRangeY
+        if (r <= 0f) return burnY
+        val big = (1f - compactT.coerceIn(0f, 1f)) * (1f - (playerT / 0.36f).coerceIn(0f, 1f))
+        if (big <= 0f) return burnY
+        val cut = cutoutBottom()
+        if (cut <= 0f) return burnY
+        // Highest the date line may go: its text box top (yTop, 198 px) stays 14 px below the cutout.
+        val lo = maxOf(-r, cut + 14f * s - 198f * s).coerceAtMost(r)
+        val mapped = lo + (burnY.coerceIn(-r, r) + r) / (2f * r) * (r - lo)
+        return burnY + (mapped - burnY) * big
     }
 
     /** Bottom of the clock block (date line included) in px, for placing the card stack under it. */
@@ -815,6 +847,42 @@ class LockLayer(ctx: Context) : View(ctx) {
     }
 
     private val btnRect = RectF()
+    private var discFieldBmp: android.graphics.Bitmap? = null
+    private var discFieldShader: BitmapShader? = null
+    private val discMat = Matrix()
+    private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    /**
+     * Full-screen player open: the torch / camera discs take the cover's colours (owner, pass 10). The
+     * same source as the player's background: its blurred colour field, seen through the disc where it
+     * sits, plus a darkened tint of the cover's dominant colour so the white glyph stays legible. Comes
+     * and goes with the field (opening / closing / pull), gone on AOD with the field's darkening.
+     */
+    private fun drawPlayerDisc(c: Canvas, r: RectF, discA: Float) {
+        if (!LockScreen.config.lockPlayerButtons) return
+        val k = LockPlayer.fieldAlpha() * (1f - LockPlayer.fieldDark()) * discA
+        if (k <= 0.003f) return
+        val f = PlayerArt.field ?: return
+        if (f !== discFieldBmp) { discFieldBmp = f; discFieldShader = BitmapShader(f, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+        val sh = discFieldShader ?: return
+        // The field is drawn full screen by PlayerBackdrop; sample it at the disc's place, a little
+        // brighter so the disc reads as a lens over it rather than a hole.
+        discMat.setScale(width / f.width.toFloat(), height / f.height.toFloat())
+        sh.setLocalMatrix(discMat)
+        discPaint.shader = sh; discPaint.colorFilter = DISC_LIFT
+        discPaint.alpha = a(k)
+        val rad = r.width() / 2
+        c.drawRoundRect(r, rad, rad, discPaint)
+        discPaint.shader = null; discPaint.colorFilter = null
+        val dom = PlayerArt.colors?.dominant ?: Color.rgb(30, 30, 40)
+        val hsv = FloatArray(3); Color.colorToHSV(dom, hsv)
+        hsv[1] = (hsv[1] * 0.9f).coerceAtMost(0.75f); hsv[2] = hsv[2].coerceIn(0.18f, 0.32f)
+        tintPaint.color = Color.HSVToColor(hsv); tintPaint.alpha = a(0.5f * k)
+        c.drawRoundRect(r, rad, rad, tintPaint)
+        // A faint rim keeps the disc's edge on bright covers.
+        rimPaint.strokeWidth = 1.5f * s; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.14f * k)
+        c.drawOval(r.left + 0.75f * s, r.top + 0.75f * s, r.right - 0.75f * s, r.bottom - 0.75f * s, rimPaint)
+    }
     private val barMorph = RectF()
 
     /** The charging fill (gradient + fast-charge shimmer) inside [clip]. */
@@ -863,6 +931,7 @@ class LockLayer(ctx: Context) : View(ctx) {
                 btnRect.offset(LockScreen.discDx(if (left < width / 2) 0 else 1), 0f)
                 val on = torchOn && left < width / 2
                 drawBlurShape(c, btnRect, btnRect.width() / 2, Color.argb(107, 20, 34, 54), discA)
+                drawPlayerDisc(c, btnRect, discA)
                 if (on) { tintPaint.color = Color.WHITE; tintPaint.alpha = a(0.92f * discA); c.drawOval(btnRect, tintPaint) }
             }
             discPass = false
@@ -938,6 +1007,9 @@ class LockLayer(ctx: Context) : View(ctx) {
          * At 282 it left a ~250 px hole between the clock and the stack.
          */
         const val COMPACT_DY = 158f
+        /** Player discs: the field a touch brighter (x1.12 + 10). */
+        private val DISC_LIFT = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            1.12f, 0f, 0f, 0f, 10f, 0f, 1.12f, 0f, 0f, 10f, 0f, 0f, 1.12f, 0f, 10f, 0f, 0f, 0f, 1f, 0f)))
         /** No digit (the 12 h hour's leading place). */
         const val BLANK = -9
         /** Player clock: px per font unit (at 1080) and its baseline. */
