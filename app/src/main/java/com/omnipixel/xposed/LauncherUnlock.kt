@@ -167,7 +167,21 @@ object LauncherUnlock {
                 hintFlyAt = android.os.SystemClock.uptimeMillis()
                 log("hint")
                 scheduleCheck("hint")
-                flyIn(60L)
+                // The launcher's window isn't shown yet when the hint arrives (items not on screen): start on
+                // its first frame instead, before it draws, so nothing is seen in place first (max 1.5 s).
+                val root = launcher?.get()?.window?.decorView ?: return@runCatching
+                val vto = root.viewTreeObserver
+                val until = android.os.SystemClock.uptimeMillis() + 1500L
+                val l = object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        runCatching {
+                            if (android.os.SystemClock.uptimeMillis() > until || android.os.SystemClock.uptimeMillis() - lastPlayAt < 300L) { root.viewTreeObserver.removeOnPreDrawListener(this); return true }
+                            if (collect(root).isNotEmpty()) { root.viewTreeObserver.removeOnPreDrawListener(this); flyIn(60L) }
+                        }.onFailure { runCatching { root.viewTreeObserver.removeOnPreDrawListener(this) } }
+                        return true
+                    }
+                }
+                if (collect(root).isNotEmpty()) flyIn(60L) else vto.addOnPreDrawListener(l)
             }.onFailure { log("hint: $it") }
         }
     }
