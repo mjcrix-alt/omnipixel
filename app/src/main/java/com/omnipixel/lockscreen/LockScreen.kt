@@ -837,6 +837,28 @@ object LockScreen {
 
     private var iconTrace = ""
     private val iconFadeAts = java.util.WeakHashMap<View, Long>()
+    /** The full player is open (its AOD form shows / is about to): the AOD icons centre under its clock. */
+    private fun playerAodIcons() = config.lockClock && LockPlayer.t.floatValue > 0f
+    /**
+     * Player AOD (pass 12). Stock shows the AOD icons through a Compose AnimatedVisibility fadeIn (a
+     * spring, ~300 ms). While its alpha is < 1 that layer is drawn offscreen, clipped to its own
+     * bounds, i.e. the row's stock place at the left: our centred row (translated ~310 px right) was
+     * cut away for the whole fade and popped in, at full opacity, the frame the fade ended; and a row
+     * not placed yet showed for a frame or two at the left. So in the player's AOD the container is
+     * hidden from its first layout (before its first frame), and fades in itself (transitionAlpha)
+     * only once stock's fade is over ([PLAYER_ICON_HOLD] after it first shows), already centred.
+     */
+    fun onIconContainerLayout(v: View) = guard("iconLayout") {
+        if (!active || !dozeLook() || !playerAodIcons()) return@guard
+        val r = rootRef?.get() ?: return@guard
+        if (v.rootView !== r.rootView) return@guard
+        aodIconsAll[v] = true
+        if (v !in iconFadeAts && v.transitionAlpha != 0f) v.transitionAlpha = 0f
+        if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons()
+    }
+    private const val PLAYER_ICON_HOLD = 400L
+    private const val ICON_FADE_MS = 220f
+    private const val PLAYER_ICON_FADE_MS = 260f
     private fun placeAodIcons(l: LockLayer, aodIcons: Boolean) {
         // The tracked container, plus any other attached one that is shown (placed the same way before it draws).
         val main0 = aodIconsRef?.get()
@@ -896,12 +918,15 @@ object LockScreen {
             if (dozing && iconsPlaced) {
                 val now = SystemClock.uptimeMillis()
                 val at0 = iconFadeAts.getOrPut(ic) { now }
-                val fa = ((now - at0) / 220f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                // Player AOD: wait out stock's (clipped) Compose fade, then fade in centred (see onIconContainerLayout).
+                val player = pk > 0f || playerAodIcons()
+                val fa = if (player) ((now - at0 - PLAYER_ICON_HOLD) / PLAYER_ICON_FADE_MS).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                    else ((now - at0) / ICON_FADE_MS).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
                 if (ic.transitionAlpha != fa) ic.transitionAlpha = fa
                 if (fa < 1f) { if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons() }
             } else if (ic.transitionAlpha != 1f) ic.transitionAlpha = 1f
             if (tracing()) {
-                val ts = "shown=${ic.isShown} a=${"%.2f".format(ic.alpha)} placed=$iconsPlaced ty=${ic.translationY.toInt()} tx=${ic.translationX.toInt()} n=${(ic as? ViewGroup)?.childCount}"
+                val ts = "id=${System.identityHashCode(ic) % 10000} shown=${ic.isShown} a=${"%.2f".format(ic.alpha)} ta=${"%.1f".format(ic.transitionAlpha)} w=${ic.width} placed=$iconsPlaced ty=${ic.translationY.toInt()} tx=${ic.translationX.toInt()} n=${(ic as? ViewGroup)?.childCount}"
                 if (ts != iconTrace) { iconTrace = ts; Hooks.log("lock: tr icons $ts t=${SystemClock.uptimeMillis() % 100000}") }
             }
         }

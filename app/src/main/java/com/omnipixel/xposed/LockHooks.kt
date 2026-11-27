@@ -147,6 +147,15 @@ object LockHooks {
             }).size
             check(n > 0) { "FailureAnimation invokeSuspend not found" }
         }
+        hook("lockAodIconsLayout", report) {
+            // Player AOD: a new AOD icon container is hidden from its first layout (before its first
+            // frame) until LockScreen places it and fades it in (see LockScreen.onIconContainerLayout).
+            val cls = XposedHelpers.findClass("com.android.systemui.statusbar.phone.NotificationIconContainer", cl)
+            XposedHelpers.findAndHookMethod(cls, "onLayout", Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, after { p ->
+                    LockScreen.onIconContainerLayout(p.thisObject as View)
+                })
+        }
         hook("lockNotifBg", report) {
             val cls = XposedHelpers.findClass(NOTIF_BG, cl)
             XposedHelpers.findAndHookMethod(cls, "onDraw", android.graphics.Canvas::class.java, before { p ->
