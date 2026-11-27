@@ -270,6 +270,16 @@ object LauncherUnlock {
                 val kids = (0 until g.childCount).map { g.getChildAt(it) }
                 val ok = if (vis) kids.filter { onScreen(it) } else emptyList()
                 diag += "${v.parent?.javaClass?.simpleName}:${if (vis) "on" else "off"}:${ok.size}/${kids.size}@$depth "
+                // The dock under a panel drawn by another module (Pixel Launcher Enhanced's dock glass: a
+                // sibling overlay that draws the panel at the hotseat's rect through the hotseat's matrix, at
+                // the hotseat's alpha): fly the whole hotseat as one item, so the panel comes in with its
+                // icons (scaled / faded with them) instead of standing there empty while they fly in.
+                val hs = v.parent as? ViewGroup
+                if (ok.isNotEmpty() && hs != null && hs.javaClass.name.endsWith(".Hotseat") && dockPanel(hs) != null) {
+                    diag += "(dock as one: ${dockPanel(hs)?.javaClass?.name}) "
+                    out += hs
+                    return
+                }
                 out += ok
                 return
             }
@@ -279,6 +289,26 @@ object LauncherUnlock {
         walk(root, 0)
         log("collect: $diag")
         return out
+    }
+
+    /**
+     * A view drawing a panel behind the dock that isn't the launcher's: a plain View sibling of the hotseat
+     * (or of its parent) from another class loader, inserted before it (Pixel Launcher Enhanced's dock glass).
+     */
+    private fun dockPanel(hs: ViewGroup): View? {
+        val mine = hs.javaClass.classLoader
+        var host: View = hs
+        repeat(2) {
+            val p = host.parent as? ViewGroup ?: return null
+            val idx = p.indexOfChild(host)
+            for (i in 0 until p.childCount) {
+                val c = p.getChildAt(i)
+                if (i >= idx || c is ViewGroup || c.visibility != View.VISIBLE) continue
+                if (c.javaClass.classLoader !== mine && !c.javaClass.name.startsWith("android.")) return c
+            }
+            host = p
+        }
+        return null
     }
 
     private fun flyIn(startDelay: Long) {
@@ -297,9 +327,17 @@ object LauncherUnlock {
         val maxD = hypot(w / 2f, h * 0.56f)
         val items = views.map { v ->
             v.getLocationOnScreen(loc)
-            val cx = loc[0] + v.width / 2f - v.translationX; val cy = loc[1] + v.height / 2f - v.translationY
+            val unit = v.javaClass.name.endsWith(".Hotseat")
+            // (Scale is about the view's pivot: the centre for items; the hotseat's may be set by stock.)
+            val cx = loc[0] + (if (unit) v.pivotX else v.width / 2f) - v.translationX
+            val cy = loc[1] + (if (unit) v.pivotY else v.height / 2f) - v.translationY
             val d = hypot(cx - fx, cy - fy)
-            Item(v, (cx - fx) * (SCALE - 1f), (cy - fy) * (SCALE - 1f), 40L + (220f * (d / maxD).coerceIn(0f, 1f)).toLong(),
+            if (unit) Item(v, (cx - fx) * (SCALE - 1f), (cy - fy) * (SCALE - 1f), 40L + (220f * (d / maxD).coerceIn(0f, 1f)).toLong(),
+                // The hotseat as one unit: its own resting values (stock's ring never touches it); a scale
+                // far from 1 is not a rest state, so 1.
+                v.scaleX.takeIf { kotlin.math.abs(it - 1f) < 0.05f } ?: 1f, v.scaleY.takeIf { kotlin.math.abs(it - 1f) < 0.05f } ?: 1f,
+                v.translationX, v.translationY, v.alpha)
+            else Item(v, (cx - fx) * (SCALE - 1f), (cy - fy) * (SCALE - 1f), 40L + (220f * (d / maxD).coerceIn(0f, 1f)).toLong(),
                 // Base = identity (a home item at rest), never what is on screen now: a capture of stock's ring
                 // start state (0.65, pulled in) was restored at our end and left the page "zoomed out".
                 1f, 1f, 0f, 0f, 1f)
