@@ -858,7 +858,7 @@ class LockLayer(ctx: Context) : View(ctx) {
      * sits, plus a darkened tint of the cover's dominant colour so the white glyph stays legible. Comes
      * and goes with the field (opening / closing / pull), gone on AOD with the field's darkening.
      */
-    private fun drawPlayerDisc(c: Canvas, r: RectF, discA: Float) {
+    private fun drawPlayerDisc(c: Canvas, r: RectF, discA: Float, radius: Float = r.width() / 2) {
         if (!LockScreen.config.lockPlayerButtons) return
         val k = LockPlayer.fieldAlpha() * (1f - LockPlayer.fieldDark()) * discA
         if (k <= 0.003f) return
@@ -871,7 +871,7 @@ class LockLayer(ctx: Context) : View(ctx) {
         sh.setLocalMatrix(discMat)
         discPaint.shader = sh; discPaint.colorFilter = DISC_LIFT
         discPaint.alpha = a(k)
-        val rad = r.width() / 2
+        val rad = radius
         c.drawRoundRect(r, rad, rad, discPaint)
         discPaint.shader = null; discPaint.colorFilter = null
         val dom = PlayerArt.colors?.dominant ?: Color.rgb(30, 30, 40)
@@ -881,7 +881,7 @@ class LockLayer(ctx: Context) : View(ctx) {
         c.drawRoundRect(r, rad, rad, tintPaint)
         // A faint rim keeps the disc's edge on bright covers.
         rimPaint.strokeWidth = 1.5f * s; rimPaint.color = Color.WHITE; rimPaint.alpha = a(0.14f * k)
-        c.drawOval(r.left + 0.75f * s, r.top + 0.75f * s, r.right - 0.75f * s, r.bottom - 0.75f * s, rimPaint)
+        c.drawRoundRect(r.left + 0.75f * s, r.top + 0.75f * s, r.right - 0.75f * s, r.bottom - 0.75f * s, rad, rad, rimPaint)
     }
     private val barMorph = RectF()
 
@@ -972,6 +972,9 @@ class LockLayer(ctx: Context) : View(ctx) {
             // each side, burn-in offset): the rect, offset, fill and rim all follow dozeT together.
             val o = barMorph.apply { set(r); inset(-30f * sc * dozeT, 0f); offset(burnX * dozeT, barBurnY * dozeT) }
             drawBlurShape(c, o, o.height() / 2, Color.argb(117, 20, 34, 54), barA)
+            // Full player open: the capsule takes the cover's colour field like the discs (it showed the
+            // hidden wallpaper's blue; owner, pass 10).
+            if (dozeT < 0.003f) drawPlayerDisc(c, o, barA, o.height() / 2)
         }
         drawnFill = chargeFill
         if (dozeT > 0.003f && showA > 0.003f) {

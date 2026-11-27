@@ -208,6 +208,7 @@ object LockPlayer {
         if (t.floatValue < 1f) { anim?.cancel(); setT(1f) }
         if (!waking && (dz.floatValue >= 1f || dzAnim?.isRunning == true)) return@guard
         waking = false
+        startGlowGate()
         animateDz(1f, SLEEP_MS)
         Hooks.log("lock: player -> aod form")
     }
@@ -279,7 +280,45 @@ object LockPlayer {
     fun fieldDark(): Float = aodK(0f, 0.85f, 0f, 0.6f).coerceIn(0f, 1f)
 
     /** AOD glow opacity (0..1 of its own peak): in with the sleep, out with the wake / revert. */
-    fun glowAlpha(): Float = aodK(0.15f, 0.85f, 0f, 0.5f) * phase(t.floatValue, 0.3f, 0.6f)
+    fun glowAlpha(): Float = aodK(0.15f, 0.85f, 0f, 0.5f) * phase(t.floatValue, 0.3f, 0.6f) * glowGate
+
+    /**
+     * Panel doze-mode gate (pass 11, owner: the bubble "flickers" as the screen goes to AOD). ~4 s after the
+     * power key DozeService puts the panel from its normal mode into LP_DOZE ("SetPixelPowerMode NBM ->
+     * LP_DOZE"); a dim colour gradient visibly jumps there while stock's white AOD text barely changes.
+     * Screen recordings can't see the panel mode (they were clean), so this is a mitigation: while asleep
+     * the glow holds a flat, low level until the display reports DOZE / DOZE_SUSPEND, then fades to its
+     * normal level over 600 ms, so its level never changes across the mode switch itself.
+     */
+    @Volatile var glowGate = 1f; private set
+    private const val GATE_MIN = 0.3f
+    private var gateAnim: ValueAnimator? = null
+    private var gateUntil = 0L
+    private val gatePoll = object : Runnable {
+        override fun run() {
+            LockScreen.guard("glowGate") {
+                if (!LockScreen.dozing && !LockScreen.dozeLook()) return@guard
+                val st = runCatching { (LockScreen.context()?.getSystemService(android.hardware.display.DisplayManager::class.java))?.getDisplay(0)?.state }.getOrNull()
+                val dozeMode = st == android.view.Display.STATE_DOZE || st == android.view.Display.STATE_DOZE_SUSPEND
+                if (dozeMode || SystemClock.uptimeMillis() > gateUntil) {
+                    Hooks.log("lock: player glow gate -> panel ${if (dozeMode) "doze ($st)" else "timeout"}")
+                    gateAnim?.cancel()
+                    gateAnim = ValueAnimator.ofFloat(glowGate, 1f).apply {
+                        duration = 600L; interpolator = android.view.animation.DecelerateInterpolator()
+                        addUpdateListener { v -> LockScreen.guard("glowGateAnim") { glowGate = v.animatedValue as Float; LockScreen.layer()?.invalidate() } }
+                        start()
+                    }
+                } else gateHandler.postDelayed(this, 100L)
+            }
+        }
+    }
+    private val gateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun startGlowGate() {
+        gateAnim?.cancel(); gateHandler.removeCallbacks(gatePoll)
+        glowGate = GATE_MIN
+        gateUntil = SystemClock.uptimeMillis() + 9_000L
+        gateHandler.postDelayed(gatePoll, 300L)
+    }
 
     // ---------------------------------------------------------------- pull to close
 
