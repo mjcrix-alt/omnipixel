@@ -204,6 +204,13 @@ object LauncherHooks {
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, i: Intent) { runCatching { LauncherUnlock.onUnlockHint() } }
         }, IntentFilter(LauncherUnlock.ACTION_HINT), Context.RECEIVER_EXPORTED)
+        // Test hook (adb only, DUMP): `am broadcast -a com.omnipixel.LAUNCHER_DEBUG --es mode flyoff|flyon` toggles the
+        // fly-in until the next config load (A/B against stock's own unlock animation).
+        ctx.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, i: Intent) {
+                runCatching { when (i.getStringExtra("mode")) { "flyoff" -> LauncherUnlock.enabled = false; "flyon" -> LauncherUnlock.enabled = true }; log("debug fly-in enabled=${LauncherUnlock.enabled}") }
+            }
+        }, IntentFilter("com.omnipixel.LAUNCHER_DEBUG"), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
         // The launcher may have (re)started after SystemUI: ask for the current list.
         ctx.sendBroadcast(Intent(Ipc.ACTION_REQUEST_ISLAND_APPS).setPackage(Ipc.SYSTEMUI_PKG))
         // OmniPixel settings for launcher-side features (e.g. App animations).

@@ -140,6 +140,8 @@ object LockScreen {
                     }
                     // Burn-in test: `--es mode burn --es arg -131` pins the y offset (no arg = stock's zigzag again).
                     if (mode == "burn") { debugBurnY = i.getStringExtra("arg")?.toFloatOrNull(); updateBurnIn(); return@guard }
+                    // Unlock-animation test override: `--es mode unlockanim --es arg on|off` (no arg = the setting).
+                    if (mode == "unlockanim") { debugUnlockAnim = i.getStringExtra("arg")?.let { it == "on" }; return@guard }
                     if (mode == "trace") { traceUntil = SystemClock.uptimeMillis() + 30_000L; return@guard }
                     if (mode == "lookuptest") { NowPlaying.debugLookup(); return@guard }
                     // Crash safety net: trip it as a crash loop would / turn the lock screen back on.
@@ -287,12 +289,12 @@ object LockScreen {
         // Pixel Launcher fly-in: a wake-and-unlock (biometric from AOD / a dark screen: modes 1, 2, 6) never
         // asks the launcher for its unlock animation (stock plays the light reveal). Tell it now, only when
         // the home screen is what the unlock lands on, so it can start before the reveal shows it.
-        if (config.lockUnlockAnim && why.startsWith("bio mode") && why.last() in "126") runCatching {
+        if (unlockAnimOn() && why.startsWith("bio mode") && why.last() in "126") runCatching {
             val c = ctx ?: return@runCatching
-            @Suppress("DEPRECATION")
-            val top = c.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName
-            if (top == com.omnipixel.shared.Ipc.LAUNCHER_PKG) c.sendBroadcast(Intent(com.omnipixel.xposed.LauncherUnlock.ACTION_HINT).setPackage(com.omnipixel.shared.Ipc.LAUNCHER_PKG))
-            if (tracing()) Hooks.log("lock: tr flyin hint top=$top")
+            // (SystemUI can't see other apps' tasks here: getRunningTasks returned nothing and no hint went
+            // out. The launcher checks itself whether Home is the destination.)
+            c.sendBroadcast(Intent(com.omnipixel.xposed.LauncherUnlock.ACTION_HINT).setPackage(com.omnipixel.shared.Ipc.LAUNCHER_PKG))
+            if (tracing()) Hooks.log("lock: tr flyin hint sent")
         }
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: leave ($why) t=${SystemClock.uptimeMillis() % 100000}")
         // The player (and its colour field) fades with the rest (leaveMain); closed when the leave ends.
@@ -343,7 +345,7 @@ object LockScreen {
      */
     private var leaveBlurPx = 0f
     private fun applyLeaveBlur(m: Float) {
-        val on = m > 0f && config.lockUnlockAnim
+        val on = m > 0f && unlockAnimOn()
         val w = overlay?.resources?.displayMetrics?.widthPixels ?: 1080
         val e = if (on) (1f - (1f - m) * (1f - m)) else 0f
         val r = (e * 30f * w / 1080f).let { if (it < 0.5f) 0f else it }
@@ -1630,6 +1632,8 @@ object LockScreen {
     }
     @Volatile var burnInfo = "none"
     @Volatile private var debugBurnY: Float? = null
+    @Volatile private var debugUnlockAnim: Boolean? = null
+    private fun unlockAnimOn() = debugUnlockAnim ?: config.lockUnlockAnim
     /**
      * Largest downward burn-in shift the bar can take and stay on screen (its AOD outline sits ~75 px
      * above the bottom edge; stock's y zigzag reaches +131 px, which cut the outline in half). Set by

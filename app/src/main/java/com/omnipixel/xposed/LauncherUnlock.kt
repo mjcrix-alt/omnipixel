@@ -53,6 +53,29 @@ object LauncherUnlock {
                     scheduleCheck("resume")
                 }
             })
+            // Stock's unlock "ring appear" (RingAppearAnimation, R8 name j8.e): prepareForUnlock sets every
+            // home item to alpha 0 / scale 0.65 / pulled toward the centre, and playUnlockAnimation animates
+            // them back. Our fly-in drives the same item properties: the two fought, and our end restored the
+            // ring's start values (owner: "zoomed out" page). With our fly-in on, stock's per-item ring is not
+            // built (its smartspace / scrim parts still are), so items stay at identity outside our animation.
+            runCatching {
+                val vwp = XposedHelpers.findClass("com.google.android.apps.nexuslauncher.RingAppearAnimation\$ViewWithPivot", cl)
+                val ring = (runCatching { vwp.declaringClass }.getOrNull() ?: XposedHelpers.findClass("j8.e", cl))
+                check(ring.declaredMethods.any { it.name == "buildViewRingsWithPivots" }) { "ring class ${ring.name} has no buildViewRingsWithPivots" }
+                var n = 0
+                for (m in ring.declaredMethods) {
+                    val pt = m.parameterTypes
+                    if (pt.size == 6 && pt[0].name.endsWith("PendingAnimation") && pt[5] == Float::class.javaPrimitiveType) {
+                        XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(q: MethodHookParam) {
+                                if (enabled) { q.result = null; ringSkipped++; log("stock ring skipped") }
+                            }
+                        }); n++
+                    }
+                }
+                ringHooked = n > 0
+                log("ring ${ring.name}: $n builder hooks")
+            }.onFailure { log("ring hook: $it") }
             XposedBridge.hookAllConstructors(XposedHelpers.findClass(STUB, cl), object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     controller = WeakReference(p.thisObject)
@@ -88,6 +111,9 @@ object LauncherUnlock {
     }
 
     @Volatile private var lastPlayAt = 0L
+    /** Stock's per-item ring is suppressed (our fly-in owns the items); without it our fly-in stays off. */
+    @Volatile private var ringHooked = false
+    @Volatile private var ringSkipped = 0
     @Volatile private var lastPrepareAt = 0L
     private var controller: WeakReference<Any>? = null
     private var lastSignalAt = 0L
@@ -122,10 +148,37 @@ object LauncherUnlock {
             if (v is ViewGroup && d < 20) for (i in 0 until v.childCount) walk(v.getChildAt(i), d + 1)
         }
         walk(root, 0)
+        // Diagnostics (pass 10 late): every ancestor of the first page's container up to the root, with
+        // its transform, and the first items' own transforms (getScaleX alone missed the owner's case).
+        conts.firstOrNull()?.let { c0 ->
+            val sb = StringBuilder()
+            var v: View? = c0
+            while (v != null) {
+                val m = v.matrix
+                sb.append(v.javaClass.simpleName).append('[').append("%.3f".format(v.scaleX)).append(',').append("%.3f".format(v.scaleY))
+                    .append(" t=").append(v.translationX.toInt()).append('/').append(v.translationY.toInt())
+                    .append(if (m.isIdentity) "" else " M").append(if (v.animationMatrix != null) " AM" else "")
+                    .append(" a=").append("%.2f".format(v.alpha)).append("] ")
+                v = v.parent as? View
+            }
+            log("chain: $sb")
+            val g = c0 as? ViewGroup
+            if (g != null) log("items: " + (0 until minOf(g.childCount, 4)).joinToString { i -> val ch = g.getChildAt(i); "${ch.javaClass.simpleName}[${"%.3f".format(ch.scaleX)} t=${ch.translationX.toInt()}/${ch.translationY.toInt()} a=${"%.2f".format(ch.alpha)}${if (ch.animationMatrix != null) " AM" else ""}]" })
+            val r = android.graphics.Rect(); c0.getGlobalVisibleRect(r); log("page rect on screen: $r")
+        }
+        if (!secondPass) { secondPass = true; main.postDelayed({ runCatching { checkWorkspace() }; secondPass = false }, 3000L) }
+        // Items left off identity (stock's ring start state, or anything else) on a resting Home: repair.
+        val offItems = ArrayList<View>()
+        for (c in conts) if (c is ViewGroup) for (i in 0 until c.childCount) {
+            val ch = c.getChildAt(i)
+            if (kotlin.math.abs(ch.scaleX - 1f) > 0.002f || kotlin.math.abs(ch.scaleY - 1f) > 0.002f || kotlin.math.abs(ch.translationX) > 0.5f ||
+                kotlin.math.abs(ch.translationY) > 0.5f || (ch.alpha < 0.99f && ch.visibility == View.VISIBLE) || ch.animationMatrix != null) offItems += ch
+        }
+        log("check: ${offItems.size} items off identity${offItems.firstOrNull()?.let { " e.g. ${"%.3f".format(it.scaleX)} t=${it.translationX.toInt()}/${it.translationY.toInt()} a=${"%.2f".format(it.alpha)}" } ?: ""}")
         val bad = conts.filter { kotlin.math.abs(it.scaleX - 1f) > 0.002f || kotlin.math.abs(it.scaleY - 1f) > 0.002f }
         val ws = runCatching { XposedHelpers.getObjectField(act, "mWorkspace") as? View }.getOrNull()
         log("check: ${conts.size} containers, ${bad.size} scaled ${bad.joinToString { "%.3f".format(it.scaleX) }} workspace=${ws?.scaleX}")
-        if (bad.isEmpty() && (ws == null || kotlin.math.abs(ws.scaleX - 1f) <= 0.002f)) return
+        if (bad.isEmpty() && offItems.isEmpty() && (ws == null || kotlin.math.abs(ws.scaleX - 1f) <= 0.002f)) return
         val normal = runCatching {
             val st = XposedHelpers.getStaticObjectField(XposedHelpers.findClass("com.android.launcher3.LauncherState", act.classLoader), "NORMAL")
             XposedHelpers.callMethod(act, "isInState", st) as Boolean
@@ -135,6 +188,14 @@ object LauncherUnlock {
         controller?.get()?.let { c -> runCatching { XposedHelpers.callMethod(c, "setUnlockAmount", 1f, true) }.onFailure { log("setUnlockAmount: $it") } }
         main.postDelayed({
             runCatching {
+                offItems.forEach { ch ->
+                    if (kotlin.math.abs(ch.scaleX - 1f) > 0.002f || kotlin.math.abs(ch.translationX) > 0.5f || kotlin.math.abs(ch.translationY) > 0.5f || ch.alpha < 0.99f) {
+                        ch.scaleX = 1f; ch.scaleY = 1f; ch.translationX = 0f; ch.translationY = 0f
+                        if (ch.visibility == View.VISIBLE) ch.alpha = 1f
+                        ch.animationMatrix = null; ch.setRenderEffect(null)
+                    }
+                }
+                if (offItems.isNotEmpty()) log("check: ${offItems.size} items reset to identity")
                 conts.forEach { v ->
                     if (kotlin.math.abs(v.scaleX - 1f) > 0.002f || kotlin.math.abs(v.scaleY - 1f) > 0.002f) {
                         log("check: container left at ${v.scaleX}: reset to 1"); v.scaleX = 1f; v.scaleY = 1f
@@ -145,6 +206,7 @@ object LauncherUnlock {
         }, 300L)
     }
 
+    private var secondPass = false
     private var lastItems: List<Item> = emptyList()
     /** Every item we ever touched back to what it had (cancel / end / re-entry / safety check). */
     private fun restoreAll() { lastItems.forEach { runCatching { restoreItem(it) } } }
@@ -164,8 +226,13 @@ object LauncherUnlock {
         main.post {
             runCatching {
                 if (android.os.SystemClock.uptimeMillis() - lastPlayAt < 300L) return@runCatching
+                // Only when Home is what the unlock lands on (the launcher may see every task).
+                @Suppress("DEPRECATION")
+                val top = runCatching { launcher?.get()?.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName }.getOrNull()
+                val me = launcher?.get()?.packageName
+                log("hint top=$top")
+                if (top != null && top != me) return@runCatching
                 hintFlyAt = android.os.SystemClock.uptimeMillis()
-                log("hint")
                 scheduleCheck("hint")
                 // The launcher's window isn't shown yet when the hint arrives (items not on screen): start on
                 // its first frame instead, before it draws, so nothing is seen in place first (max 1.5 s).
@@ -215,6 +282,7 @@ object LauncherUnlock {
     }
 
     private fun flyIn(startDelay: Long) {
+        if (!ringHooked) { log("flyIn: off (stock ring not hooked: the two would fight)"); return }
         val act = launcher?.get() ?: run { log("flyIn: no launcher"); return }
         val root = act.window?.decorView ?: return
         val views = collect(root)
@@ -232,7 +300,9 @@ object LauncherUnlock {
             val cx = loc[0] + v.width / 2f - v.translationX; val cy = loc[1] + v.height / 2f - v.translationY
             val d = hypot(cx - fx, cy - fy)
             Item(v, (cx - fx) * (SCALE - 1f), (cy - fy) * (SCALE - 1f), 40L + (220f * (d / maxD).coerceIn(0f, 1f)).toLong(),
-                v.scaleX, v.scaleY, v.translationX, v.translationY, v.alpha)
+                // Base = identity (a home item at rest), never what is on screen now: a capture of stock's ring
+                // start state (0.65, pulled in) was restored at our end and left the page "zoomed out".
+                1f, 1f, 0f, 0f, 1f)
         }
         fun apply(it: Item, p: Float) {
             val e = 1f - (1f - p) * (1f - p) * (1f - p)
