@@ -27,6 +27,7 @@ internal object Charging {
     private var voltageMv = 0
     private var pluggedAt = 0L
     private var unpluggedAt = 0L
+    private var seenFirst = false
     private var lastAnimAt = 0L
     @Volatile private var lastBounceAt = 0L
     private const val BOUNCE_MS = 15_000L
@@ -51,7 +52,12 @@ internal object Charging {
         val lv = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
         voltageMv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
-        val wasPlugged = plugged
+        // The first (sticky) broadcast after a SystemUI start is the current state, not a plug-in: it neither
+        // animates nor starts the once-a-minute limit (it made a real plug-in within a minute of a restart bounce).
+        val first = !seenFirst
+        val wasPlugged = if (first) p else plugged
+        seenFirst = true
+        if (first && p) { pluggedAt = SystemClock.uptimeMillis() - PLUG_MS; main.removeCallbacks(poll); main.post(poll) }
         val changed = p != plugged || lv != level || (st == BatteryManager.BATTERY_STATUS_FULL) != full
         plugged = p; level = lv; full = st == BatteryManager.BATTERY_STATUS_FULL || (p && lv >= 100)
         fast = p && runCatching { SystemEventsSource.isFastCharging(ctx!!) }.getOrDefault(false)
@@ -61,6 +67,7 @@ internal object Charging {
         // powered on ~5 s, off ~5 s) played the plug-in animation and its tick on every reconnect. Only a
         // plug-in after >= 15 s unplugged (or the first one) animates, and at most once a minute.
         val bounce = p && !wasPlugged && ((unpluggedAt != 0L && now - unpluggedAt < BOUNCE_MS) || now - lastAnimAt < 60_000L)
+        if (p != wasPlugged) com.omnipixel.xposed.Hooks.log("lock: plug $wasPlugged -> $p bounce=$bounce sinceUnplug=${if (unpluggedAt == 0L) -1 else now - unpluggedAt} sinceAnim=${now - lastAnimAt}")
         if (p && !wasPlugged && !bounce) lastAnimAt = now
         if (p && !wasPlugged && bounce) lastBounceAt = now
         if (p && !wasPlugged) { pluggedAt = SystemClock.uptimeMillis(); if (!bounce) LockScreen.onPlugged(); samples.clear(); watts = null; main.removeCallbacks(poll); main.post(poll); main.postDelayed({ onChange?.invoke() }, PLUG_MS + 50) }

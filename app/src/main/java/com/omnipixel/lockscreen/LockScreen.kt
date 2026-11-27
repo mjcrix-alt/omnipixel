@@ -195,7 +195,7 @@ object LockScreen {
             l.checkTime()
         }
         // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
-        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) { wokeAt = SystemClock.uptimeMillis(); iconFadeView = null } else { dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
+        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) { wokeAt = SystemClock.uptimeMillis(); iconFadeAts.clear() } else { dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack only lives on the awake lock screen; the player also on AOD (its always-on form, pass 9).
         // Unlocking (leaving) it fades with the rest and is closed once the keyguard has gone.
         if ((!keyguard && !leaving) || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
@@ -545,6 +545,7 @@ object LockScreen {
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
                 // (Prefer the one on screen: a shown container is never swapped for a hidden one.)
                 name.endsWith("NotificationIconContainer") -> {
+                    aodIconsAll.put(v, true)
                     val cur = aodIconsRef?.get()
                     if (cur == null || cur === v || v.isShown || !cur.isAttachedToWindow || !cur.isShown) aodIconsRef = WeakReference(v)
                 }
@@ -793,13 +794,37 @@ object LockScreen {
      * Flexiglass builds a new AOD icon container on each sleep: the old reference goes detached and the
      * new one fades in at stock's place until our (400 ms throttled) scan finds it. Look again at once.
      */
+    /** Every AOD icon container seen (Flexiglass may show a new one while the old is still attached). */
+    private val aodIconsAll = java.util.WeakHashMap<View, Boolean>()
     private fun freshAodIcons() {
         val cur = aodIconsRef?.get()
-        if (cur != null && cur.isAttachedToWindow && cur.isShown) return
+        // During a sleep look every frame (a new container can appear while the old one still counts as shown).
+        if (cur != null && cur.isAttachedToWindow && cur.isShown && SystemClock.uptimeMillis() > iconWatchUntil) return
         val now = SystemClock.uptimeMillis()
         if (now - iconRescanAt < 32L) return
         iconRescanAt = now
         scan(force = true)
+        // The AOD icons can also live outside the holders scan() looks at (seen: a container drawn at stock's
+        // place while the one we placed sat elsewhere): find every NotificationIconContainer in the window.
+        rootRef?.get()?.let { r -> findIconContainers(r, 0) }
+    }
+    private var iconDiagAt = 0L
+    private fun findIconContainers(v: View, d: Int) {
+        val n = v.javaClass.name
+        if (tracing() && d == 0 && SystemClock.uptimeMillis() - iconDiagAt > 1500L) {
+            iconDiagAt = SystemClock.uptimeMillis()
+            val sb = StringBuilder()
+            fun walkD(x: View, dd: Int) {
+                if (x.isShown && (x.javaClass.name.contains("Icon") || x.javaClass.name.contains("Shelf"))) {
+                    x.getLocationOnScreen(locTmp); sb.append(x.javaClass.simpleName).append('@').append(locTmp[0]).append('/').append(locTmp[1]).append(':').append(x.width).append('x').append(x.height).append(" a=").append("%.2f".format(x.alpha)).append(" tx=").append(x.translationX.toInt()).append("; ")
+                }
+                if (x is ViewGroup && dd < 24) for (i in 0 until x.childCount) walkD(x.getChildAt(i), dd + 1)
+            }
+            walkD(v, 0)
+            Hooks.log("lock: tr icon views: $sb")
+        }
+        if (n.endsWith("NotificationIconContainer")) { aodIconsAll[v] = true; return }
+        if (v is ViewGroup && d < 24) for (i in 0 until v.childCount) findIconContainers(v.getChildAt(i), d + 1)
     }
 
     private fun placeAodIconsOnly() {
@@ -811,11 +836,23 @@ object LockScreen {
     }
 
     private var iconTrace = ""
-    private var iconFadeView: java.lang.ref.WeakReference<View>? = null
-    private var iconFadeAt = 0L
+    private val iconFadeAts = java.util.WeakHashMap<View, Long>()
     private fun placeAodIcons(l: LockLayer, aodIcons: Boolean) {
+        // The tracked container, plus any other attached one that is shown (placed the same way before it draws).
+        val main0 = aodIconsRef?.get()
+        aodIconsAll.keys.toList().forEach { v ->
+            if (v === main0 || !v.isAttachedToWindow || !v.isShown) return@forEach
+            // Never the status bar's own icon row: only containers sitting below it (untranslated top).
+            v.getLocationOnScreen(locTmp)
+            if (locTmp[1] - v.translationY < 260f * l.width / 1080f) return@forEach
+            placeAodIconsIn(l, v, aodIcons || ((v as? ViewGroup)?.childCount ?: 0) > 0)
+        }
+        main0?.let { placeAodIconsIn(l, it, aodIcons) }
+    }
+
+    private fun placeAodIconsIn(l: LockLayer, icv: View, aodIcons: Boolean) {
         val layerW = l.width; val burnXNow = l.burnX
-        aodIconsRef?.get()?.let { ic ->
+        icv.let { ic ->
             // Placement ignores the container's alpha: stock fades the AOD icons in on the RenderThread
             // (the View's alpha reads 0 until the fade ends), so pass 9 left them at stock's place for the
             // whole fade-in and moved them up / to the centre in one frame afterwards (the AOD "flicker").
@@ -858,8 +895,8 @@ object LockScreen {
             // in (220 ms) from where it sits, through transitionAlpha (stock drives its alpha).
             if (dozing && iconsPlaced) {
                 val now = SystemClock.uptimeMillis()
-                if (iconFadeView?.get() !== ic) { iconFadeView = java.lang.ref.WeakReference(ic); iconFadeAt = now }
-                val fa = ((now - iconFadeAt) / 220f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                val at0 = iconFadeAts.getOrPut(ic) { now }
+                val fa = ((now - at0) / 220f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
                 if (ic.transitionAlpha != fa) ic.transitionAlpha = fa
                 if (fa < 1f) { if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons() }
             } else if (ic.transitionAlpha != 1f) ic.transitionAlpha = 1f
@@ -1732,7 +1769,10 @@ object LockScreen {
         val at = plugPendingAt
         if (at == 0L) return
         if (SystemClock.uptimeMillis() - at > 4000L) { plugPendingAt = 0L; return }
-        if (!config.lockChargeAnim || !config.lockBar || !awakeLockShowing() || stackOpen.value || LockPlayer.open.value) return
+        if (!config.lockChargeAnim || !config.lockBar || !awakeLockShowing() || stackOpen.value || LockPlayer.open.value) {
+            if (tracing()) Hooks.log("lock: tr charge anim waits: anim=${config.lockChargeAnim} bar=${config.lockBar} awake=${awakeLockShowing()} stack=${stackOpen.value} player=${LockPlayer.open.value}")
+            return
+        }
         plugPendingAt = 0L
         chargeAnims++
         Hooks.log("lock: charging animation")
