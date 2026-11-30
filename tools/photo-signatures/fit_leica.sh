@@ -17,5 +17,5 @@ python3 -W ignore "$HERE/fit_lut.py" \
   --pair $P/nbc-lab-chart/pixel_9.jpg:$P/nbc-lab-chart/xiaomi15.jpg:1 --pair $P/nbc-lab-chart/pixel_9pro.jpg:$P/nbc-lab-chart/xiaomi15.jpg:1 \
   --target-dir "$SRC/owner-xiaomi15" --target-dir "$SRC/unpaired/xiaomi15" \
   --pixel-dir "$SRC/unpaired/pixel_10pro" --pixel-dir "$SRC/unpaired/pixel_7a" --pixel-dir "$SRC/unpaired/pixel_9pro" \
-  --mask-bottom 0.12 --shadow "${SHADOW:-0}" --sat "${SAT:-1.0}" -o "$OUT"
-python3 "$HERE/looks.py" --only leica --cube-in "$OUT"
+  --mask-bottom 0.12 --smooth "${SMOOTH:-0.3}" --shadow "${SHADOW:-0}" --sat "${SAT:-1.0}" -o "$OUT"
+[ -n "${NO_BAKE:-}" ] || python3 "$HERE/looks.py" --only leica --cube-in "$OUT"

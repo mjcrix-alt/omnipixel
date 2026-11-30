@@ -49,11 +49,19 @@ internal object Viewfinder {
         override fun surfaceDestroyed(h: SurfaceHolder) {}
     }
 
-    /** Main thread. Finds the SurfaceView in "viewfinder_frame". */
-    fun attach(a: Activity) {
+    /**
+     * Main thread. Finds the SurfaceView in "viewfinder_frame". On a cold start the camera builds its
+     * viewfinder after onResume, so keep looking for a few seconds until it exists.
+     */
+    fun attach(a: Activity, tries: Int = 40) {
+        if (!tryAttach(a) && tries > 0 && !a.isFinishing && !a.isDestroyed)
+            a.window?.decorView?.postDelayed({ attach(a, tries - 1) }, 100)
+    }
+
+    private fun tryAttach(a: Activity): Boolean {
         val id = a.resources.getIdentifier("viewfinder_frame", "id", a.packageName)
-        val frame = (if (id != 0) a.findViewById<View>(id) else null) as? ViewGroup ?: return
-        val sv = findSv(frame) ?: return
+        val frame = (if (id != 0) a.findViewById<View>(id) else null) as? ViewGroup ?: return false
+        val sv = findSv(frame) ?: return false
         if (svRef?.get() !== sv) {
             svRef?.get()?.holder?.removeCallback(callback)
             svRef = WeakReference(sv)
@@ -63,6 +71,7 @@ internal object Viewfinder {
             CamLog.i("viewfinder attached")
         }
         apply()
+        return true
     }
 
     private fun findSv(v: View): SurfaceView? {
@@ -77,6 +86,7 @@ internal object Viewfinder {
         if (l != null) look = l
         if (t == targetMix && (l == null || l === look)) return
         targetMix = t
+        CamLog.i("viewfinder ${look?.id ?: "none"} -> ${"%.2f".format(t)}${if (svRef?.get() == null) " (not attached yet)" else ""}")
         anim?.cancel()
         anim = ValueAnimator.ofFloat(mix, t).apply {
             duration = 280

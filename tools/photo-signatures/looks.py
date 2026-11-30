@@ -68,12 +68,12 @@ def look_leica(x):
     """Leica Vibrant (Xiaomi 15), placeholder until fit_lut.py has real pairs: shadows anchored a
     little deeper than HDR+, rich high-chroma reds/oranges, lush yellow-greens, deep cobalt blues."""
     L, C, h = enc_to_lch(x)
-    L2 = tone(L, contrast=0.16, pivot=0.55, shadows=-0.35, highlights=-0.1)
-    C2 = C * 1.08
+    L2 = tone(L, contrast=0.24, pivot=0.52, shadows=-0.45, highlights=-0.12)
+    C2 = C * 1.16
     red = hue_weight(h, 40, 38)          # reds/oranges
     yg = hue_weight(h, 125, 35)          # yellow-greens
     blue = hue_weight(h, 255, 35)        # blues
-    C2 = C2 * (1 + 0.22 * red + 0.18 * yg + 0.20 * blue)
+    C2 = C2 * (1 + 0.26 * red + 0.24 * yg + 0.32 * blue)
     h2 = h + 4 * yg - 5 * blue * (h > 255) + 3 * blue * (h <= 255) * 0  # pull cyan-blues toward cobalt
     h2 = h2 - 6 * hue_weight(h, 225, 25)  # cyan sky -> cobalt
     L2 = L2 - 0.035 * blue * smoothstep(0.2, 0.7, L) - 0.015 * red * smoothstep(0.3, 0.8, L)
@@ -156,7 +156,7 @@ def look_sony(x, p=None):
 
 LOOKS = [
     dict(id='leica', name='Leica Vibrant', fn=look_leica, hdr=True,
-         source='Xiaomi 15 · Leica Vibrant (placeholder until fitted from real photos)',
+         source='Xiaomi 15 · Leica Vibrant (hand-built; the data fit rang around bright lights)',
          grain=dict(amount=0.0, size=1.0, chroma=0.0),
          soften=dict(sigma=0.0, amount=0.0), sharpen=dict(sigma=0.0, amount=0.0),
          vignette=dict(amount=0.10, radius=0.78, softness=0.6)),
@@ -165,13 +165,15 @@ LOOKS = [
          # Noise 60: heavy 35 mm luminance grain; Sharpness -2: a whisper of softening
          grain=dict(amount=0.060, size=1.35, chroma=0.0),
          soften=dict(sigma=0.9, amount=0.18), sharpen=dict(sigma=0.0, amount=0.0),
-         vignette=dict(amount=0.0, radius=0.8, softness=0.6)),
+         vignette=dict(amount=0.0, radius=0.8, softness=0.6),
+         indoor=dict(strength=0.45, evLow=6.5, evHigh=9.0)),
     dict(id='koda', name='Kodachrome Fuji', fn=look_koda, hdr=True,
          source='Samuel Nam · vivo OriginOS film style',
          # Grain Low, Sharpness -35 (noticeable micro-softening), Vignette +10
          grain=dict(amount=0.022, size=1.1, chroma=0.0),
          soften=dict(sigma=1.5, amount=0.55), sharpen=dict(sigma=0.0, amount=0.0),
-         vignette=dict(amount=0.16, radius=0.72, softness=0.65)),
+         vignette=dict(amount=0.16, radius=0.72, softness=0.65),
+         indoor=dict(strength=0.45, evLow=6.5, evHigh=9.0)),
     dict(id='sony', name='Sony T200', fn=look_sony, hdr=False,
          source='Sony Cyber-shot DSC-T200 · 2007 Super HAD CCD',
          grain=dict(amount=0.0, size=1.0, chroma=0.0),
@@ -193,6 +195,8 @@ def effects_json(lk):
              grain=lk['grain'], soften=lk['soften'], sharpen=lk['sharpen'], vignette=lk['vignette'],
              shadowChroma=lk.get('shadowChroma', dict(amount=0.0, size=1.0, pivot=0.35)),
              downscaleLong=lk.get('downscaleLong', 0), jpegQuality=lk.get('jpegQuality', 97))
+    if 'indoor' in lk:
+        j['indoor'] = lk['indoor']   # dim scenes (EXIF EV100) ease the look toward indoor.strength
     return j
 
 
