@@ -536,12 +536,12 @@ object StatusBarBridge {
             })
         }
         // Undo any per-icon fade an earlier version left on the RenderNode.
-        faded.keys.toList().forEach { v -> RtAnim.cancel(v, RtAnim.ALPHA); v.alpha = 0.99f; v.alpha = 1f }
+        faded.keys.weakSnapshot().forEach { v -> RtAnim.cancel(v, RtAnim.ALPHA); v.alpha = 0.99f; v.alpha = 1f }
         faded.clear()
         // (1) Island activities' icons are taken out of the container's list itself (the
         // NotificationIconsViewData filter in Hooks): hiding the views here kept their slots
         // (gaps) or, at zero width, broke the container's measuring. Undo what older builds did.
-        for (v in islandGone.toList()) {
+        for (v in islandGone.weakSnapshot()) {
             (v.getTag(TAG_WIDTH) as? Int)?.let { w -> v.layoutParams = v.layoutParams?.also { it.width = w } }
             v.visibility = View.VISIBLE
         }
@@ -763,15 +763,15 @@ object StatusBarBridge {
         val (start, end) = sides(statusBar) ?: return
         lastShift.remove(start); lastShift.remove(end)
         unpush()
-        faded.keys.toList().forEach { RtAnim.animate(it, RtAnim.ALPHA, 1f, 150, slideCurve) }
+        faded.keys.weakSnapshot().forEach { RtAnim.animate(it, RtAnim.ALPHA, 1f, 150, slideCurve) }
         faded.clear()
         RtAnim.cancel(start, RtAnim.TRANSLATION_X); RtAnim.cancel(end, RtAnim.TRANSLATION_X)
         start.animate().cancel(); end.animate().cancel()
         spring(start).also { it.maxX = Float.MAX_VALUE }.snap(0f); spring(end).also { it.maxX = Float.MAX_VALUE }.snap(0f)
         // Leaving the OPPO room logic (e.g. switching to Classic): no clip may stay behind.
-        clipState.keys.toList().forEach { v -> clipState.remove(v)?.cancel(); v.clipBounds = null }
+        clipState.keys.weakSnapshot().forEach { v -> clipState.remove(v)?.cancel(); v.clipBounds = null }
         clipNow.clear()
-        iconClip.keys.toList().forEach { v -> iconClip.remove(v)?.cancel(); v.clipBounds = null }
+        iconClip.keys.weakSnapshot().forEach { v -> iconClip.remove(v)?.cancel(); v.clipBounds = null }
         iconClipNow.clear()
         endHiddenNames = emptyList()
     }

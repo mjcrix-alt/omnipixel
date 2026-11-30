@@ -20,6 +20,7 @@ import com.omnipixel.hypercapsule.LiveActivity
 import com.omnipixel.shared.ActivityKind
 import com.omnipixel.shared.Config
 import com.omnipixel.xposed.Hooks
+import com.omnipixel.xposed.weakSnapshot
 import java.lang.ref.WeakReference
 
 /**
@@ -577,12 +578,12 @@ object LockScreen {
     }
 
     private fun restoreStock() {
-        hidden.keys.toList().forEach { runCatching { it.alpha = 1f } }
+        hidden.keys.weakSnapshot().forEach { runCatching { it.alpha = 1f } }
         hidden.clear()
         classified.clear()
-        collapsed.toList().forEach { runCatching { it.requestLayout() } }
+        collapsed.weakSnapshot().forEach { runCatching { it.requestLayout() } }
         collapsed.clear()
-        shrunk.keys.toList().forEach { runCatching { it.requestLayout() } }
+        shrunk.keys.weakSnapshot().forEach { runCatching { it.requestLayout() } }
         shrunk.clear()
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
         indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
@@ -862,7 +863,7 @@ object LockScreen {
     private fun placeAodIcons(l: LockLayer, aodIcons: Boolean) {
         // The tracked container, plus any other attached one that is shown (placed the same way before it draws).
         val main0 = aodIconsRef?.get()
-        aodIconsAll.keys.toList().forEach { v ->
+        aodIconsAll.keys.weakSnapshot().forEach { v ->
             if (v === main0 || !v.isAttachedToWindow || !v.isShown) return@forEach
             // Never the status bar's own icon row: only containers sitting below it (untranslated top).
             v.getLocationOnScreen(locTmp)

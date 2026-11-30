@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
+import com.omnipixel.xposed.weakSnapshot
 import java.util.WeakHashMap
 
 /**
@@ -104,7 +105,7 @@ internal object NotifSpring {
 
     /** Stop at once and clear (unlock, shade, bouncer, detach). */
     fun cancelAll() {
-        running.keys.toList().forEach { runCatching { it.animationMatrix = null; it.invalidate() } }
+        running.keys.weakSnapshot().forEach { runCatching { it.animationMatrix = null; it.invalidate() } }
         running.clear(); kind.clear()
     }
 
