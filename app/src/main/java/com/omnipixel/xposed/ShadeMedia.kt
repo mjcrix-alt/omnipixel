@@ -27,6 +27,7 @@ object ShadeMedia {
 
     private const val DATA = "com.android.systemui.media.remedia.data.model.MediaDataModel"
     private const val CARD_VM = "com.android.systemui.media.remedia.ui.viewmodel.MediaViewModel\$toCardViewModel\$1"
+    private const val CARD_ACTIONS_FIELD = "\$cardAdditionalActions"
     private const val NAV_SHOWING = "com.android.systemui.media.remedia.ui.viewmodel.MediaNavigationViewModel\$Showing"
     private const val ICON_TYPE = "com.android.systemui.media.remedia.shared.model.AppIconType"
 
@@ -43,7 +44,22 @@ object ShadeMedia {
         }
         part("shadeMediaActions") {
             val vm = XposedHelpers.findClass(CARD_VM, cl)
-            XposedHelpers.findAndHookMethod(vm, "getAdditionalActions", after { p -> if (enabled) p.result = java.util.ArrayList<Any>() })
+            if (vm.declaredMethods.any { it.name == "getAdditionalActions" }) {
+                XposedHelpers.findAndHookMethod(vm, "getAdditionalActions", after { p -> if (enabled) p.result = java.util.ArrayList<Any>() })
+            } else {
+                // A17 QPR3 Beta 4: R8 inlined the getter (and toCardViewModel itself); the composable
+                // reads the captured field. Clear it on every card MediaViewModel hands out.
+                val field = vm.getDeclaredField(CARD_ACTIONS_FIELD).apply { isAccessible = true }
+                XposedHelpers.findAndHookMethod("com.android.systemui.media.remedia.ui.viewmodel.MediaViewModel", cl, "getCards",
+                    after { p ->
+                        if (!enabled) return@after
+                        (p.result as? List<*>)?.forEach { card ->
+                            if (card != null && vm.isInstance(card) && (field.get(card) as? List<*>)?.isNotEmpty() == true) {
+                                field.set(card, java.util.ArrayList<Any>())
+                            }
+                        }
+                    })
+            }
             XposedHelpers.findAndHookMethod(vm, "getDeviceSuggestionChip", after { p -> if (enabled) p.result = null })
         }
         part("shadeMediaBar") {
