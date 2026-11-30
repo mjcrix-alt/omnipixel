@@ -4,8 +4,8 @@
 #
 # The overlay is rebuilt on every boot from THIS build's own /system/etc font configs (post-fs-data
 # runs before the metamodule mounts anything, so they are still stock), so an OTA can never leave an
-# old config mounted over a new system. Only the "sans-serif" family changes (Roboto -> Google Sans
-# Flex); every other family and fallback stays the build's own.
+# old config mounted over a new system. Only the families built on Roboto-Regular.ttf change (to
+# Google Sans Flex); every other family and fallback stays the build's own.
 #
 # State in /data/adb/omnipixel:
 #   font_flex      "1" = the user turned it on (written by the app)
@@ -36,13 +36,14 @@ font_autooff() { # $1 = module dir, $2 = reason
   font_clear_overlay "$1"
 }
 
-# Rewrites the <family name="sans-serif"> block of a font config to Google Sans Flex.
+# Rewrites the Roboto families of a font config (sans-serif, sans-serif-condensed and roboto: the
+# system default, condensed, and what apps get for "Roboto" / Typeface.DEFAULT) to Google Sans Flex.
 # fonts.xml lists ital 0/1 per weight: mapped to the font's slnt axis (0 / -10). font_fallback.xml
 # declares supportedAxes="wght,ital": Google Sans Flex has no ital axis, so only wght is declared
 # (italic then falls back to a synthetic slant instead of silently rendering upright).
 font_patch_xml() { # $1 = stock xml, $2 = output, $3 = 1: add the Roboto fallback family
   awk '
-    /<family name="sans-serif">/ { inf = 1 }
+    /<family name="(sans-serif|sans-serif-condensed|roboto)"/ { inf = 1; fam++ }
     inf {
       gsub(/Roboto-Regular\.ttf/, "GoogleSansFlex-Regular.ttf")
       gsub(/supportedAxes="wght,ital"/, "supportedAxes=\"wght\"")
@@ -54,7 +55,7 @@ font_patch_xml() { # $1 = stock xml, $2 = output, $3 = 1: add the Roboto fallbac
       # Roboto stays as the first fallback: Google Sans Flex lacks some glyphs Roboto had (e.g.
       # U+2010 / U+2011 hyphens: the Wi-Fi label in Settings showed a gap). Only the font_fallback.xml
       # supportedAxes syntax is read by SystemFonts on A15+, so only that file gets it.
-      if (fallback) {
+      if (fallback && fam == 1) {
         print "  <family>"
         print "    <font supportedAxes=\"wght,ital\">"
         print "      Roboto-Regular.ttf"
