@@ -149,15 +149,16 @@ internal object Tex {
 }
 
 /** Uniforms of [Shaders.CORE] for a look. [scale] = image short side / 1080. */
-internal fun Prog.lookUniforms(look: Look, lutUnit: Int, full: Pair<Float, Float>, scale: Float, seed: Int, still: Boolean) {
+internal fun Prog.lookUniforms(look: Look, lutUnit: Int, full: Pair<Float, Float>, scale: Float, seed: Int, still: Boolean,
+                                mix: Float = look.fx.strength, fxK: Float = 1f) {
     val fx = look.fx
-    i("uLut", lutUnit); f("uLutN", look.lutSize.toFloat())
+    i("uLut", lutUnit); f("uLutN", look.lutSize.toFloat()); f("uMix", mix)
     u("uSeed", seed)
-    f("uGrain", if (still) fx.grain else 0f)
+    f("uGrain", if (still) fx.grain * fxK else 0f)
     f("uGrainScale", fx.grainSize * scale)
-    f("uChroma", if (still) fx.chromaNoise else 0f)
+    f("uChroma", if (still) fx.chromaNoise * fxK else 0f)
     f("uChromaScale", fx.chromaSize)
     f("uChromaPivot", fx.chromaPivot)
-    f("uVig", fx.vignette); f("uVigRadius", fx.vigRadius); f("uVigSoft", fx.vigSoftness)
+    f("uVig", fx.vignette * fxK); f("uVigRadius", fx.vigRadius); f("uVigSoft", fx.vigSoftness)
     f2("uFull", full.first, full.second)
 }

@@ -180,6 +180,9 @@ internal object JpegMeta {
     /** EXIF DateTimeOriginal (else DateTime), "yyyy:MM:dd HH:mm:ss". */
     fun dateTimeOriginal(orig: ByteArray): String? = runCatching { tiff(orig)?.let { Exif.dateTime(it) } }.getOrNull()
 
+    /** Scene brightness EV100 = log2(N²/t) − log2(ISO/100) from EXIF, or null. */
+    fun sceneEv(orig: ByteArray): Float? = runCatching { tiff(orig)?.let { Exif.sceneEv(it) } }.getOrNull()
+
     /** EXIF orientation (1 if absent). */
     fun orientation(orig: ByteArray): Int = runCatching { tiff(orig)?.let { Exif.orientation(it) } }.getOrNull() ?: 1
 }
@@ -225,6 +228,18 @@ internal object Exif {
         val exifIfd = ifd0[0x8769]?.let { t.u32(it + 8) } ?: return null to null
         val e = entries(t, exifIfd)
         return e[0xA404]?.let { rational(t, it) } to e[0xA405]?.let { rational(t, it) }
+    }
+
+    fun sceneEv(bytes: ByteArray): Float? {
+        val t = tiff(bytes)
+        val ifd0 = entries(t, t.u32(4))
+        val e = ifd0[0x8769]?.let { entries(t, t.u32(it + 8)) } ?: return null
+        val time = e[0x829A]?.let { rational(t, it) } ?: return null
+        val n = e[0x829D]?.let { rational(t, it) } ?: return null
+        val iso = e[0x8827]?.let { t.u16(it + 8) } ?: return null
+        if (time <= 0f || n <= 0f || iso <= 0) return null
+        val ev = (Math.log((n * n / time).toDouble()) - Math.log(iso / 100.0)) / Math.log(2.0)
+        return ev.toFloat().takeIf { it.isFinite() }
     }
 
     fun orientation(bytes: ByteArray): Int {

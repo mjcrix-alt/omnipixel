@@ -40,6 +40,9 @@ internal object Grader {
     private var progA: Prog? = null; private var progA2: Prog? = null
     private var progBlur: Prog? = null; private var progC: Prog? = null; private var progGain: Prog? = null
     private var lutTex = 0; private var lutFor: Look? = null
+    /** This photo's colour strength and spatial-effect factor (dim scenes ease the look). */
+    private var curMix = 1f; private var curFxK = 1f
+    @Volatile var lastSceneEv: Float? = null; private set
     private var maxTex = 4096
     /** ns: region decode, upload, GPU passes + readback, copy into the output. */
     private val prof = LongArray(4)
@@ -90,6 +93,9 @@ internal object Grader {
 
         var gpuNs = 0L
         prof.fill(0)
+        val ev = JpegMeta.sceneEv(orig); lastSceneEv = ev
+        val k = look?.fx?.sceneK(ev) ?: 1f
+        curMix = (look?.fx?.strength ?: 1f) * k; curFxK = k
         var ts = System.nanoTime()
         val decoded = BitmapFactory.decodeByteArray(orig, 0, orig.size, BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888; inMutable = true
@@ -186,7 +192,7 @@ internal object Grader {
                 GLES30.glViewport(0, 0, W, th)
                 val pa = if (blur) progA2!! else progA!!
                 pa.use(); pa.m4("uTex", flipTex); pa.i("uSrc", 0)
-                pa.lookUniforms(look, 1, W.toFloat() to H.toFloat(), scale, seed, still = true)
+                pa.lookUniforms(look, 1, W.toFloat() to H.toFloat(), scale, seed, still = true, mix = curMix, fxK = curFxK)
                 pa.f2("uOrigin", 0f, top.toFloat())
                 pa.draw()
                 if (blur) {
@@ -204,9 +210,9 @@ internal object Grader {
                     val pc = progC!!; pc.use(); pc.m4("uTex", coreM)
                     GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texA); pc.i("uSrc", 0)
                     GLES30.glActiveTexture(GLES30.GL_TEXTURE2); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texB2); pc.i("uBlur", 2)
-                    pc.lookUniforms(look, 1, W.toFloat() to H.toFloat(), scale, seed, still = true)
+                    pc.lookUniforms(look, 1, W.toFloat() to H.toFloat(), scale, seed, still = true, mix = curMix, fxK = curFxK)
                     val soft = fx.softenSigma > 0f && fx.softenAmount > 0f
-                    pc.f("uSoften", if (soft) fx.softenAmount else 0f); pc.f("uSharpen", if (soft) 0f else fx.sharpenAmount)
+                    pc.f("uSoften", if (soft) fx.softenAmount * curFxK else 0f); pc.f("uSharpen", if (soft) 0f else fx.sharpenAmount)
                     pc.f2("uOrigin", 0f, y.toFloat())
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboO); GLES30.glViewport(0, 0, W, core)
                     pc.draw()
@@ -259,7 +265,7 @@ internal object Grader {
             val p = progGain!!; p.use()
             p.m4("uTex", floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f))
             p.i("uBase", 0); p.i("uGain", 2); p.i("uGainAlpha", if (mono) 1 else 0)
-            p.lookUniforms(look, 1, gw.toFloat() to gh.toFloat(), 1f, 0, still = false)
+            p.lookUniforms(look, 1, gw.toFloat() to gh.toFloat(), 1f, 0, still = false, mix = curMix)
             p.f("uVig", 0f)   // vignette scales SDR and HDR alike: the gain doesn't change
             p.f3("uLogMin", gi.logMin); p.f3("uLogMax", gi.logMax); p.f3("uGamma", gi.gamma)
             p.f3("uEpsSdr", gi.offSdr); p.f3("uEpsHdr", gi.offHdr)

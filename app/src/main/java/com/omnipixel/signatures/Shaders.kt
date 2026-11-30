@@ -22,6 +22,7 @@ precision highp float;
 precision highp sampler3D;
 uniform sampler3D uLut;
 uniform float uLutN;
+uniform float uMix;         // look strength: 0 = untouched, 1 = as designed, >1 = stronger
 uniform uint uSeed;
 uniform float uGrain;        // encoded units at mid-grey
 uniform float uGrainScale;   // grain cell in pixels of this image
@@ -45,7 +46,8 @@ vec3 oetf(vec3 c) {
 }
 vec3 lookLut(vec3 enc) {
   vec3 c = clamp(enc, 0.0, 1.0) * ((uLutN - 1.0) / uLutN) + 0.5 / uLutN;
-  return texture(uLut, c).rgb;
+  vec3 e = clamp(enc, 0.0, 1.0);
+  return e + (texture(uLut, c).rgb - e) * uMix;
 }
 // HDR (linear, may exceed 1): grade the colour at its own brightness ratio, keep the headroom.
 vec3 lookHdr(vec3 lin) {

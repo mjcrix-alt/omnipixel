@@ -18,7 +18,7 @@
   "amount": 0.0
  },
  "vignette": {
-  "amount": 0.1,
+  "amount": 0.14,
   "radius": 0.78,
   "softness": 0.6
  },
@@ -28,5 +28,6 @@
   "pivot": 0.35
  },
  "downscaleLong": 0,
- "jpegQuality": 97
+ "jpegQuality": 97,
+ "strength": 1.6
 }

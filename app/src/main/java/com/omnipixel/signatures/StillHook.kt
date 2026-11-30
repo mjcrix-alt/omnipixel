@@ -131,7 +131,7 @@ internal object StillHook {
                 runCatching { cr.openFileDescriptor(uri, "rwt")?.use { fd -> java.io.FileOutputStream(fd.fileDescriptor).use { it.write(orig) } } }
                 return
             }
-            CamLog.i("graded $name signature=$lookId stamp=${shot.stamp.id} ${res.w}x${res.h} hdr=${res.hdr} zoom=${"%.2f".format(zoom)} gpu=${res.gpuMs}ms total=${res.totalMs}ms held=${System.currentTimeMillis() - t0}ms ${orig.size / 1024}->${res.bytes.size / 1024} KB")
+            CamLog.i("graded $name signature=$lookId stamp=${shot.stamp.id} ev=${Grader.lastSceneEv?.let { "%.1f".format(it) }} ${res.w}x${res.h} hdr=${res.hdr} zoom=${"%.2f".format(zoom)} gpu=${res.gpuMs}ms total=${res.totalMs}ms held=${System.currentTimeMillis() - t0}ms ${orig.size / 1024}->${res.bytes.size / 1024} KB")
         } catch (t: Throwable) {
             CamLog.w("publish hook error (photo untouched)", t)
         }

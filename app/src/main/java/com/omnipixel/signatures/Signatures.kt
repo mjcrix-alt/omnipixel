@@ -28,7 +28,19 @@ data class SignatureFx(
     val vignette: Float, val vigRadius: Float, val vigSoftness: Float,
     val chromaNoise: Float, val chromaSize: Float, val chromaPivot: Float,
     val downscaleLong: Int, val jpegQuality: Int,
+    /** Colour strength (1 = the LUT as made, >1 pushes further). */
+    val strength: Float = 1f,
+    /** Dim scenes (indoors, night): the look eases to [indoorStrength] at EV100 <= [indoorEvLow], full at >= [indoorEvHigh]. */
+    val indoorStrength: Float = 1f, val indoorEvLow: Float = 6.5f, val indoorEvHigh: Float = 9f,
 ) {
+    /** 0..1 multiplier for a scene of [ev] (EV100 from EXIF; null = unknown, full look). */
+    fun sceneK(ev: Float?): Float {
+        if (ev == null || ev.isNaN() || indoorStrength >= 1f) return 1f
+        val t = ((ev - indoorEvLow) / (indoorEvHigh - indoorEvLow)).coerceIn(0f, 1f)
+        val s = t * t * (3 - 2 * t)
+        return indoorStrength + (1f - indoorStrength) * s
+    }
+
     val needsBlur get() = (softenSigma > 0f && softenAmount > 0f) || (sharpenSigma > 0f && sharpenAmount > 0f)
     val blurSigma get() = if (softenSigma > 0f && softenAmount > 0f) softenSigma else sharpenSigma
 
@@ -36,7 +48,7 @@ data class SignatureFx(
         fun parse(o: JSONObject): SignatureFx {
             fun obj(k: String) = o.optJSONObject(k) ?: JSONObject()
             val g = obj("grain"); val s = obj("soften"); val sh = obj("sharpen"); val v = obj("vignette")
-            val c = obj("shadowChroma")
+            val c = obj("shadowChroma"); val ind = obj("indoor")
             return SignatureFx(
                 g.optDouble("amount", 0.0).toFloat(), g.optDouble("size", 1.0).toFloat(), g.optDouble("chroma", 0.0).toFloat(),
                 s.optDouble("sigma", 0.0).toFloat(), s.optDouble("amount", 0.0).toFloat(),
@@ -44,6 +56,9 @@ data class SignatureFx(
                 v.optDouble("amount", 0.0).toFloat(), v.optDouble("radius", 0.8).toFloat(), v.optDouble("softness", 0.6).toFloat(),
                 c.optDouble("amount", 0.0).toFloat(), c.optDouble("size", 1.0).toFloat(), c.optDouble("pivot", 0.35).toFloat(),
                 o.optInt("downscaleLong", 0), o.optInt("jpegQuality", 97).coerceIn(50, 100),
+                o.optDouble("strength", 1.0).toFloat().coerceIn(0f, 3f),
+                ind.optDouble("strength", 1.0).toFloat().coerceIn(0f, 1f),
+                ind.optDouble("evLow", 6.5).toFloat(), ind.optDouble("evHigh", 9.0).toFloat().let { if (it <= ind.optDouble("evLow", 6.5).toFloat()) ind.optDouble("evLow", 6.5).toFloat() + 0.1f else it },
             )
         }
     }

@@ -28,5 +28,10 @@
   "pivot": 0.35
  },
  "downscaleLong": 0,
- "jpegQuality": 97
+ "jpegQuality": 97,
+ "indoor": {
+  "strength": 0.45,
+  "evLow": 6.5,
+  "evHigh": 9.0
+ }
 }

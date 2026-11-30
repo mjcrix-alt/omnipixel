@@ -92,7 +92,8 @@ internal object Viewfinder {
         val (m, o) = if (diag > 0f) FloatArray(9) { if (it % 4 == 0) diag else 0f } to ZERO
         else if (l == null || mix <= 0.001f) IDENTITY to ZERO else {
             val (fm, fo) = fits.getOrPut(l.id + "@" + System.identityHashCode(l)) { fit(l) }
-            FloatArray(9) { IDENTITY[it] + (fm[it] - IDENTITY[it]) * mix } to FloatArray(3) { fo[it] * mix }
+            val k = mix * l.fx.strength
+            FloatArray(9) { IDENTITY[it] + (fm[it] - IDENTITY[it]) * k } to FloatArray(3) { fo[it] * k }
         }
         runCatching {
             val sc = sv.surfaceControl ?: return
