@@ -319,6 +319,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.barGestu
         }
         @Suppress("UNREACHABLE_CODE") 0
     }
+    if (res != 2) com.omnipixel.xposed.Hooks.log("lock: bar gesture ${when (res) { null -> "hold"; 1 -> "tap"; else -> "vertical/cancel" }}")
     when (res) {
         null -> {
             onLongPress()

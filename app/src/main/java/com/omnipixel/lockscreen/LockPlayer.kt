@@ -133,8 +133,11 @@ object LockPlayer {
     fun tryOpen(item: BarItem): Boolean {
         var ok = false
         LockScreen.guard("playerOpen") {
-            val a = (item as? BarItem.Act)?.a ?: return@guard
-            if (!LockScreen.config.lockPlayer || a.media == null || !LockScreen.keyguard || LockScreen.dozing || open.value) return@guard
+            val a = (item as? BarItem.Act)?.a ?: run { Hooks.log("lock: player not opened: ${item.javaClass.simpleName} is no activity"); return@guard }
+            if (!LockScreen.config.lockPlayer || a.media == null || !LockScreen.keyguard || LockScreen.dozing || open.value) {
+                Hooks.log("lock: player not opened: setting=${LockScreen.config.lockPlayer} media=${a.media != null} keyguard=${LockScreen.keyguard} dozing=${LockScreen.dozing} open=${open.value}")
+                return@guard
+            }
             LockScreen.collapseStack(animate = false)
             mediaId = a.id; act.value = a
             PlayerArt.show(art(a), animate = false)
