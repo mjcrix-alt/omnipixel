@@ -24,6 +24,7 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
     private var status by mutableStateOf<String?>(null)
     private var safeMode by mutableStateOf(false)
+    private var font by mutableStateOf<FontState?>(null)
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -68,6 +69,8 @@ class MainActivity : ComponentActivity() {
                         // Give SystemUI a moment to receive the re-arm broadcast before killing it.
                         restartSystemUi(delayMs = 750)
                     },
+                    font = font,
+                    onFont = ::setFont,
                 )
             }
         }
@@ -77,6 +80,22 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         registerReceiver(statusReceiver, IntentFilter(Ipc.ACTION_STATUS), RECEIVER_EXPORTED)
         ping()
+        refreshFont()
+    }
+
+    private fun refreshFont() {
+        thread(name = "font-state") { Root.fontState().let { s -> runOnUiThread { font = s } } }
+    }
+
+    private fun setFont(on: Boolean) {
+        thread(name = "font-set") {
+            val error = Root.setFont(on)
+            runOnUiThread {
+                Toast.makeText(this, error ?: if (on) "Google Sans Flex after the next reboot" else "Stock font after the next reboot",
+                    if (error != null) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+            }
+            refreshFont()
+        }
     }
 
     override fun onStop() {

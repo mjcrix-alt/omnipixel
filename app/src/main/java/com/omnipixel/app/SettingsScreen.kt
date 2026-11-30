@@ -69,6 +69,8 @@ fun SettingsScreen(
     onPreview: (String) -> Unit,
     onRestartSystemUi: () -> Unit,
     onRearm: () -> Unit,
+    font: FontState? = null,
+    onFont: (Boolean) -> Unit = {},
 ) {
     var cfg by remember { mutableStateOf(initial) }
     /** Calibration values while a slider is being dragged (drives the preview live). */
@@ -86,6 +88,34 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { StatusCard(status, safeMode, onPing, onRestartSystemUi, onRearm) }
+            item { FeatureHeader("System font", "Through the OmniPixel root module; no separate font module needed.") }
+            item {
+                SettingCard {
+                    val on = font?.wanted == true
+                    SwitchRow(
+                        "System font: Google Sans Flex",
+                        when {
+                            font == null -> "Needs root and the OmniPixel root module"
+                            on && !font.mounted -> "Applies after a reboot"
+                            !on && font.mounted -> "Stock font after a reboot"
+                            else -> "Replaces Roboto everywhere. Applies after a reboot"
+                        },
+                        on,
+                    ) { if (font != null) onFont(it) }
+                    font?.autoOff?.let { line ->
+                        // "YYYY-MM-DD HH:MM reason" from the module's boot guard.
+                        val parts = line.split(' ', limit = 3)
+                        val text = if (parts.size == 3) "Turned off automatically on ${parts[0]} ${parts[1]}: ${parts[2]}. The phone restarted with the stock font."
+                        else "Turned off automatically: $line"
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    }
+                }
+            }
             item { FeatureHeader("App animations", "ColorOS-style app open and close in Pixel Launcher.") }
             item {
                 SettingCard {

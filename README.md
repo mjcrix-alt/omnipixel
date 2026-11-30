@@ -63,6 +63,14 @@ Safety nets:
   hook off (`omnipixel.safe=1`). Its **Action** button in the root manager turns all hooks off or
   back on by hand.
 
+System font (Settings → System font → "System font: Google Sans Flex", root module needed): the
+root module mounts Google Sans Flex (SIL OFL 1.1, from google/fonts) as the system's sans-serif,
+with font configs rebuilt on every boot from the running build's own files (Roboto stays as the
+fallback for glyphs Google Sans Flex lacks). Applies after a reboot. If system_server can't come up
+with it (two restarts before the boot finishes, no boot within 8 minutes, or a restart within 2
+minutes after it), the module turns it off and reboots with the stock font; the app says so. It
+replaces separate font modules (remove those).
+
 Upgrading from the old HyperCapsule app (`com.hypercapsule`): OmniPixel imports its island
 settings on first launch (with root); then uninstall HyperCapsule.
 

@@ -10,3 +10,6 @@ captures/
 *.apk
 *.aab
 out/
+
+# Google Sans Flex is fetched by CI (root-module/fonts/README.md); never commit the binary
+root-module/fonts/*.ttf

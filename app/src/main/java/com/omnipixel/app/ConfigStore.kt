@@ -51,8 +51,41 @@ class ConfigProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
 
+/**
+ * System font state, owned by the root module (/data/adb/omnipixel): [wanted] = the switch,
+ * [mounted] = Google Sans Flex is the system's sans-serif right now, [autoOff] = why the module's
+ * boot guard turned it off (null if it didn't). Null from [Root.fontState] = no root / no module.
+ */
+data class FontState(val wanted: Boolean, val mounted: Boolean, val autoOff: String?)
+
 /** Root helpers (the phone is rooted; LSPosed needs it anyway). */
 object Root {
+    private const val MODULE_FONT_SH = "/data/adb/modules/omnipixel/font.sh"
+
+    /** Reads the root module's font state. Blocking, root. */
+    fun fontState(): FontState? = runCatching {
+        val (code, out) = exec("[ -f $MODULE_FONT_SH ] || exit 3; sh $MODULE_FONT_SH status")
+        if (code != 0) return null
+        val kv = out.lines().mapNotNull { l -> l.indexOf('=').takeIf { it > 0 }?.let { l.substring(0, it) to l.substring(it + 1).trim() } }.toMap()
+        FontState(kv["wanted"] == "1", kv["mounted"] == "1", kv["autooff"]?.takeIf { it.isNotBlank() })
+    }.getOrNull()
+
+    /**
+     * Turns the system font on / off for the next boot (the module builds or drops the overlay in
+     * post-fs-data). Turning it on clears an earlier automatic switch-off. Blocking, root.
+     */
+    fun setFont(on: Boolean): String? = runCatching {
+        val cmd = if (on) "mkdir -p /data/adb/omnipixel && echo 1 > /data/adb/omnipixel/font_flex && rm -f /data/adb/omnipixel/font_autooff /data/adb/omnipixel/font_pending"
+        else "echo 0 > /data/adb/omnipixel/font_flex"
+        val (code, out) = exec("[ -f $MODULE_FONT_SH ] || exit 3; $cmd")
+        when (code) {
+            0 -> null
+            3 -> "Install or update the OmniPixel root module first"
+            null -> "Timed out waiting for root"
+            else -> "Couldn't save (exit $code) ${out.take(120)}"
+        }
+    }.getOrElse { "Couldn't save: ${it.message}" }
+
     /**
      * Picture-in-picture off (app-op ignore) for [off], back to default for [on]. Blocking, root.
      * Used for "Go into the island instead of picture-in-picture".
