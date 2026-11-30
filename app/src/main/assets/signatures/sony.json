@@ -1,0 +1,32 @@
+{
+ "id": "sony",
+ "name": "Sony T200",
+ "source": "Sony Cyber-shot DSC-T200 \u00b7 2007 Super HAD CCD",
+ "lut": "sony.lut",
+ "hdr": false,
+ "grain": {
+  "amount": 0.0,
+  "size": 1.0,
+  "chroma": 0.0
+ },
+ "soften": {
+  "sigma": 0.0,
+  "amount": 0.0
+ },
+ "sharpen": {
+  "sigma": 1.1,
+  "amount": 0.85
+ },
+ "vignette": {
+  "amount": 0.06,
+  "radius": 0.8,
+  "softness": 0.6
+ },
+ "shadowChroma": {
+  "amount": 0.028,
+  "size": 1.0,
+  "pivot": 0.35
+ },
+ "downscaleLong": 3264,
+ "jpegQuality": 84
+}

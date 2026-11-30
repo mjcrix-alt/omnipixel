@@ -37,6 +37,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Apply "into the island instead of PiP" (default on for Maps) once root is available.
         ConfigStore.load(this).noPipApps.takeIf { it.isNotEmpty() }?.let { apps -> Thread { Root.setPip(apps, emptyList()) }.start() }
+        // Photo Signatures: keep Pixel Camera's switch (a global setting) and custom looks in step.
+        ConfigStore.load(this).photoSignatures.let { on -> Thread { Root.setPhotoSignatures(on) }.start() }
         // First launch after the rename: bring over the island settings from HyperCapsule.
         if (!ConfigStore.hasSaved(this)) Thread {
             val json = Root.readOldHyperCapsuleConfig() ?: return@Thread
@@ -57,9 +59,11 @@ class MainActivity : ComponentActivity() {
                     cutout = remember { runCatching { IslandGeometry.holeRect(display?.cutout) }.getOrNull() },
                     statusBarPx = remember { statusBarHeightPx() },
                     onChange = { c ->
-                        val old = ConfigStore.load(this).noPipApps
+                        val oldCfg = ConfigStore.load(this)
+                        val old = oldCfg.noPipApps
                         ConfigStore.save(this, c)
                         if (old != c.noPipApps) Thread { Root.setPip(c.noPipApps - old, old - c.noPipApps) }.start()
+                        if (oldCfg.photoSignatures != c.photoSignatures) Thread { Root.setPhotoSignatures(c.photoSignatures)?.let { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } } }.start()
                     },
                     onPing = ::ping,
                     onPreview = { ConfigStore.broadcast(this, Ipc.ACTION_PREVIEW, it) },

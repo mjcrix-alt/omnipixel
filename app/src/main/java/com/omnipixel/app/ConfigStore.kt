@@ -87,6 +87,25 @@ object Root {
     }.getOrElse { "Couldn't save: ${it.message}" }
 
     /**
+     * Photo Signatures on/off for Pixel Camera: a global setting the camera reads (it can't see our
+     * provider), plus custom signatures copied from /sdcard/OmniPixel/PhotoSignatures into the camera's own
+     * files dir (it may not read other apps' files). Blocking, root. Null = ok, else a message.
+     */
+    fun setPhotoSignatures(on: Boolean): String? = runCatching {
+        val cam = "com.google.android.GoogleCamera"
+        val v = if (on) 1 else 0
+        val dst = "/data/media/0/Android/data/$cam/files/OmniPixel"
+        val src = "/data/media/0/OmniPixel/PhotoSignatures"
+        val cmd = "settings put global omnipixel_photo_signatures $v; " +
+            "u=${'$'}(stat -c %u /data/data/$cam 2>/dev/null); " +
+            "if [ -n \"${'$'}u\" ]; then mkdir -p $dst/PhotoSignatures; echo $v > $dst/enabled; rm -f $dst/PhotoSignatures/*; " +
+            "for f in $src/*.cube $src/*.json; do [ -f \"${'$'}f\" ] && cp \"${'$'}f\" $dst/PhotoSignatures/; done; " +
+            "chown -R ${'$'}u:1078 /data/media/0/Android/data/$cam/files; chmod -R ug+rwX /data/media/0/Android/data/$cam/files; restorecon -R /data/media/0/Android/data/$cam 2>/dev/null; fi; true"
+        val (code, out) = exec(cmd)
+        if (code == 0) null else "Couldn't apply ${com.omnipixel.shared.Names.SIGNATURES} (exit $code) ${out.take(120)}"
+    }.getOrElse { "Couldn't apply ${com.omnipixel.shared.Names.SIGNATURES}: ${it.message}" }
+
+    /**
      * Picture-in-picture off (app-op ignore) for [off], back to default for [on]. Blocking, root.
      * Used for "Go into the island instead of picture-in-picture".
      */

@@ -1,0 +1,32 @@
+{
+ "id": "leica",
+ "name": "Leica Vibrant",
+ "source": "Xiaomi 15 \u00b7 Leica Vibrant (placeholder until fitted from real photos)",
+ "lut": "leica.lut",
+ "hdr": true,
+ "grain": {
+  "amount": 0.0,
+  "size": 1.0,
+  "chroma": 0.0
+ },
+ "soften": {
+  "sigma": 0.0,
+  "amount": 0.0
+ },
+ "sharpen": {
+  "sigma": 0.0,
+  "amount": 0.0
+ },
+ "vignette": {
+  "amount": 0.1,
+  "radius": 0.78,
+  "softness": 0.6
+ },
+ "shadowChroma": {
+  "amount": 0.0,
+  "size": 1.0,
+  "pivot": 0.35
+ },
+ "downscaleLong": 0,
+ "jpegQuality": 97
+}

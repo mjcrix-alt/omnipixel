@@ -10,6 +10,7 @@ object Ipc {
     const val SYSTEMUI_PKG = "com.android.systemui"
     const val LAUNCHER_PKG = "com.google.android.apps.nexuslauncher"
     const val CLOCK_PKG = "com.google.android.deskclock"
+    const val CAMERA_PKG = "com.google.android.GoogleCamera"
     const val AUTHORITY = "com.omnipixel.config"
     val CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/config")
 
@@ -128,6 +129,8 @@ data class Config(
     val noPipApps: Set<String> = setOf("com.google.android.apps.maps"),
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
+    /** OmniPixel "Photo Signatures": signature switcher and grading inside Pixel Camera (needs Pixel Camera in LSPosed scope). */
+    val photoSignatures: Boolean = true,
     /** OmniPixel "Lock screen": master switch for our keyguard (clock, bar, buttons, notification sheet). */
     val lockScreen: Boolean = true,
     /** Our xMorph-style clock and date / weather replace the stock clock and At a Glance. */
@@ -198,6 +201,7 @@ data class Config(
         put("hideForegroundApp", hideForegroundApp)
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
+        put("photoSignatures", photoSignatures)
         put("lockScreen", lockScreen)
         put("lockClock", lockClock)
         put("lockHideFingerprint", lockHideFingerprint)
@@ -267,6 +271,7 @@ data class Config(
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
+                    photoSignatures = o.optBoolean("photoSignatures", d.photoSignatures),
                     lockScreen = o.optBoolean("lockScreen", d.lockScreen),
                     lockClock = o.optBoolean("lockClock", d.lockClock),
                     lockHideFingerprint = o.optBoolean("lockHideFingerprint", d.lockHideFingerprint),

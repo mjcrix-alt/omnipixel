@@ -6,6 +6,9 @@ KernelSU-format root module. Features:
 - **HyperCapsule** — a dynamic island for Pixel SystemUI in two styles: OPPO (ColorOS 16
   "Fluid Cloud" motion) or Classic (Hyper Island–style), with Material You colours. It runs inside SystemUI, so unlike an accessibility overlay the status
   bar actually makes room for it, and it can replace the stock charging animation.
+- **Photo Signatures** — Leica Vibrant, DirtyArse Leica, Kodachrome Fuji and Sony T200 signatures,
+  chosen in Pixel Camera's own Photo settings sheet, applied to the finished photo after HDR+ (Ultra HDR
+  kept), plus an optional date stamp (Digicam / Modern). See [Photo Signatures](#photo-signatures).
 - Coming next: ColorOS-style motion (app open/close, unlock, shade and Quick Settings).
 
 The rest of this section describes HyperCapsule.
@@ -73,6 +76,29 @@ replaces separate font modules (remove those).
 
 Upgrading from the old HyperCapsule app (`com.hypercapsule`): OmniPixel imports its island
 settings on first launch (with root); then uninstall HyperCapsule.
+
+## Photo Signatures
+
+Pixel Camera (`com.google.android.GoogleCamera`) must be ticked in OmniPixel's LSPosed/Vector scope.
+Settings → Photo Signatures switches the feature (the app writes the global setting
+`omnipixel_photo_signatures` with root, because Pixel Camera can't see OmniPixel's provider).
+
+- **Where you choose:** a "Photo signature" row (swatches: Off, Leica Vibrant, DirtyArse Leica, Kodachrome
+  Fuji, Sony T200) and a "Date stamp" row (Off / Digicam / Modern) at the top of Pixel Camera's own Photo
+  settings sheet (bottom-left button). A dot on that button shows a signature is on; the viewfinder shows the
+  name when switching.
+- **What it does to the photo:** Google's processing (HDR+, Night Sight, Super Res Zoom) is untouched. When
+  Pixel Camera publishes the finished photo (MediaStore `IS_PENDING` 1 → 0), the publish is held while the
+  photo is graded on the GPU, written into the still-pending item, then published. Ultra HDR: the HDR
+  rendition is rebuilt from Google's gainmap, graded with the same LUT, and a new gainmap is encoded with
+  Google's metadata. EXIF (orientation, GPS, time, camera data, a graded thumbnail) and Google's extended XMP
+  are copied over. Any failure, or more than 8 s, publishes Google's original untouched.
+- **Never applied:** Motion Photos and Portrait/depth shots (v1), and signatures above 30x zoom (or when the zoom
+  is unknown). The date stamp still applies above 30x.
+- **Viewfinder:** Pixel Camera's viewfinder is a zero-copy native layer, so the live preview is a SurfaceFlinger
+  colour transform fitted to the signature's LUT plus its vignette (no copy, no added latency). Video mode: off.
+- **Custom signatures:** `<id>.cube` (65³) / `<id>.json` in `/sdcard/OmniPixel/PhotoSignatures/`, then switch the
+  feature off and on in OmniPixel (copied into Pixel Camera's own files dir). Tools: `tools/photo-signatures/`.
 
 ## Building
 

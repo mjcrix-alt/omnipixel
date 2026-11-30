@@ -18,7 +18,12 @@ spec is the mockup artifact linked in memory.
   notifications, foreground app.
 - `app/` — settings UI (`MainActivity`, `SettingsScreen`, grouped by feature), `ConfigProvider`
   (SystemUI reads config from it), root helper (incl. one-time import from old HyperCapsule).
-- `shared/` — config model + IPC action names (`Ipc`), island geometry.
+- `signatures/` — Photo Signatures, runs **inside Pixel Camera's process**: `PhotoSignatures` (entry),
+  `StillHook` (MediaStore publish hold), `Grader` + `Shaders` + `Gl` (GLES 3.0 still pipeline, Ultra HDR
+  gainmap), `JpegMeta` (EXIF/XMP/MPF), `Stamp` (date stamp), `SignatureUi` (sheet rows, dot, tag),
+  `Viewfinder` (SurfaceFlinger colour transform), `Signatures` (look store + camera config), `TestHarness`
+  (debug only). Framework hooks + stable resource names only; never Google Camera's obfuscated classes.
+- `shared/` — config model + IPC action names (`Ipc`), island geometry, `Names` (user-visible feature names).
 - `root-module/` — module.prop (`@VERSION@` filled by CI), customize.sh (installs the APK),
   post-fs-data.sh (boot-loop guard → `omnipixel.safe`), service.sh, action.sh (kill switch).
 

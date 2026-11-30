@@ -2,11 +2,17 @@ package com.omnipixel.xposed
 
 import com.omnipixel.shared.Ipc
 import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.IXposedHookZygoteInit
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.io.File
 
-class HookEntry : IXposedHookLoadPackage {
+class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
+    /** The module APK path (Photo Signatures reads its LUTs from the APK's assets). */
+    override fun initZygote(p: IXposedHookZygoteInit.StartupParam) {
+        com.omnipixel.signatures.SignatureStore.modulePath = p.modulePath
+    }
+
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
         // Root module kill switch (boot-loop guard or the Action button): stand down everywhere
         // except SystemUI's tiny status receiver, so the app can still show why.
@@ -31,6 +37,16 @@ class HookEntry : IXposedHookLoadPackage {
             if (lp.processName == Ipc.CLOCK_PKG && clockInstalled.compareAndSet(false, true)) {
                 try { ClockHooks.install() } catch (t: Throwable) {
                     XposedBridge.log("OmniPixel: clock hooks failed: $t")
+                }
+            }
+            return
+        }
+        if (lp.packageName == Ipc.CAMERA_PKG) {
+            if (rootSafe) return
+            // Pixel Camera (only if ticked in LSPosed): Photo Signatures. Main process only.
+            if (lp.processName == Ipc.CAMERA_PKG && cameraInstalled.compareAndSet(false, true)) {
+                try { com.omnipixel.signatures.PhotoSignatures.install() } catch (t: Throwable) {
+                    XposedBridge.log("OmniPixel: camera hooks failed: $t")
                 }
             }
             return
@@ -69,6 +85,7 @@ class HookEntry : IXposedHookLoadPackage {
         private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
         private val launcherInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
         private val clockInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val cameraInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 }
 

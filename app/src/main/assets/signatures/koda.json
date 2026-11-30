@@ -1,0 +1,32 @@
+{
+ "id": "koda",
+ "name": "Kodachrome Fuji",
+ "source": "Samuel Nam \u00b7 vivo OriginOS film style",
+ "lut": "koda.lut",
+ "hdr": true,
+ "grain": {
+  "amount": 0.022,
+  "size": 1.1,
+  "chroma": 0.0
+ },
+ "soften": {
+  "sigma": 1.5,
+  "amount": 0.55
+ },
+ "sharpen": {
+  "sigma": 0.0,
+  "amount": 0.0
+ },
+ "vignette": {
+  "amount": 0.16,
+  "radius": 0.72,
+  "softness": 0.65
+ },
+ "shadowChroma": {
+  "amount": 0.0,
+  "size": 1.0,
+  "pivot": 0.35
+ },
+ "downscaleLong": 0,
+ "jpegQuality": 97
+}

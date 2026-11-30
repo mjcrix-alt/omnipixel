@@ -55,3 +55,28 @@ Then search `out/sources` for the class/method names in the table above and upda
 count after 30 s of uptime. Three quick starts in a row (a crash loop) and the module only
 installs the startup hook plus a small receiver; the app shows **Safe mode** with a
 **Re-arm & restart SystemUI** button. Disabling the module in LSPosed and rebooting always works too.
+
+# Pixel Camera hooks (Photo Signatures)
+
+Mapped on Pixel Camera 10.4.117 (Pixel 7a, Android 17 QPR3 Beta 4). Only framework methods are hooked and
+Google Camera's views are found by resource **name**; nothing depends on its obfuscated classes.
+
+| Hook | Target | Purpose | If it breaks |
+|---|---|---|---|
+| `context` | `android.app.Instrumentation#callApplicationOnCreate` | App context, config, warm-up | Nothing happens (stock camera) |
+| `activity` | `android.app.Instrumentation#callActivityOnResume` / `#callActivityOnPause` (`Activity#onResume` is inlined) | Sheet rows, dot, viewfinder attach, zoom/mode polling | No UI (photos still follow the saved choice) |
+| `capture` | `android.content.ContentResolver#insert` (images, `is_pending=1`) | Remembers signature, stamp and zoom at capture | Photos are left untouched |
+| `publish` | `android.content.ContentResolver#applyBatch` (update op with `is_pending=0`; values via `ContentProviderOperation#resolveValueBackReferences`) and `#update` | Holds Pixel Camera's publish while the photo is graded | Photos are left untouched |
+
+Views used (by resource name): `options_entry_button` (dot; "Video settings" content description = video
+mode), `options_menu_internal_list` (our two rows go first), `bottom_options_text`, `viewfinder_frame`
+(its `SurfaceView`), `compose_zoom` (zoom toggle labels read through the accessibility node provider).
+
+Pixel Camera's viewfinder: preview frames go to a PRIVATE `ImageReader` (never touched) and native code
+(`libgcastartup`) draws them into a child layer it creates on the viewfinder SurfaceView's window
+(`ASurfaceControl_createFromWindow`, `ASurfaceTransaction_setBuffer`, layer `buffer-flinger`). The preview
+tint is `SurfaceControl.Transaction#setColorTransform` (hidden) on the SurfaceView's SurfaceControl, which
+the child layer inherits; SurfaceFlinger applies it to encoded values.
+
+Saving: insert pending `_PXL_<uuid>.jpg` → write → rewrite final → `applyBatch` rename + `is_pending=0` on
+Pixel Camera's `MediaFS-IO` thread. The grade runs on our own GL thread; the shutter path is never blocked.

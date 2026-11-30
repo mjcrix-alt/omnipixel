@@ -123,6 +123,14 @@ fun SettingsScreen(
                         cfg.appMotion) { update(cfg.copy(appMotion = it)) }
                 }
             }
+            item { FeatureHeader(com.omnipixel.shared.Names.SIGNATURES, "Leica, film and 2007-CCD signatures chosen in Pixel Camera's own Photo settings. Google's HDR+, Night Sight, zoom and Ultra HDR stay; only the signature is added.") }
+            item {
+                SettingCard {
+                    SwitchRow(com.omnipixel.shared.Names.SIGNATURES,
+                        "In Pixel Camera: a \"${com.omnipixel.shared.Names.SIGNATURE_ROW}\" row at the top of Photo settings, a live viewfinder tint and graded photos. Needs Pixel Camera ticked in this module's LSPosed scope. Custom signatures: put <id>.cube / <id>.json in /sdcard/OmniPixel/PhotoSignatures, then switch this off and on",
+                        cfg.photoSignatures) { update(cfg.copy(photoSignatures = it)) }
+                }
+            }
             item { FeatureHeader("Lock screen", "Your xMorph clock with glass hours, a bottom bar for live activities, blurred buttons and a blurred notification sheet. Lock screen and always-on display.") }
             item {
                 SettingCard {

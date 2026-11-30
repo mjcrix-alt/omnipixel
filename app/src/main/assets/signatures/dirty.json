@@ -1,0 +1,32 @@
+{
+ "id": "dirty",
+ "name": "DirtyArse Leica",
+ "source": "Samuel Nam \u00b7 Xiaomi Leica custom style",
+ "lut": "dirty.lut",
+ "hdr": true,
+ "grain": {
+  "amount": 0.06,
+  "size": 1.35,
+  "chroma": 0.0
+ },
+ "soften": {
+  "sigma": 0.9,
+  "amount": 0.18
+ },
+ "sharpen": {
+  "sigma": 0.0,
+  "amount": 0.0
+ },
+ "vignette": {
+  "amount": 0.0,
+  "radius": 0.8,
+  "softness": 0.6
+ },
+ "shadowChroma": {
+  "amount": 0.0,
+  "size": 1.0,
+  "pivot": 0.35
+ },
+ "downscaleLong": 0,
+ "jpegQuality": 97
+}

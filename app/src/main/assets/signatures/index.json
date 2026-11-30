@@ -1,0 +1,11 @@
+{
+ "version": 1,
+ "maxZoom": 30.0,
+ "mainFocal35": 24.0,
+ "looks": [
+  "leica",
+  "dirty",
+  "koda",
+  "sony"
+ ]
+}
