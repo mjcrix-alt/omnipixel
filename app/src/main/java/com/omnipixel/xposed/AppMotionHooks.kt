@@ -74,8 +74,10 @@ object AppMotionHooks {
                 for (a in set.childAnimations) {
                     val oa = a as? android.animation.ObjectAnimator ?: continue
                     val pvh = oa.values?.singleOrNull() ?: continue
-                    if (!pvh.propertyName.orEmpty().contains("scale", ignoreCase = true) &&
-                        oa.propertyName?.contains("scale", ignoreCase = true) != true) continue
+                    val pn = (pvh.propertyName.orEmpty() + " " + oa.propertyName.orEmpty()).lowercase()
+                    // Pill style: the home stays visible (icons get squished, not faded out).
+                    if (pn.contains("alpha")) { oa.setFloatValues(1f, 1f); n++; continue }
+                    if (!pn.contains("scale")) continue
                     // Opening (scale going down from 1): zoom in instead.
                     oa.setFloatValues(1f, Motion.OPEN_HOME_SCALE); n++
                 }
@@ -177,6 +179,10 @@ object AppMotionHooks {
                         closeFrame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
                             android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (pm.closeRadius(wD, hD, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
                         closeHD = hD
+                        // Squish the icons around the pill as it comes in; they settle as it lands.
+                        val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f)
+                        pushIcons(android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), big * (1f - tp).coerceAtLeast(0f).let { kotlin.math.sqrt(it) })
+                        if (tp >= 1f) resetIcons()
                         if (el >= pm.CLOSE_MS && !st.ended) {
                             st.ended = true
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -380,6 +386,10 @@ object AppMotionHooks {
                 val l = p.thisObject
                 val fv = runCatching { XposedHelpers.getObjectField(l, "val\$floatingView") }.getOrNull() as? android.view.View ?: return@after
                 val dl = fv.parent as? android.view.ViewGroup ?: return@after
+                if (launcherRef?.get() == null) launcherRef = java.lang.ref.WeakReference(XposedHelpers.callMethod(fv, "getContext").let {
+                    var c: android.content.Context? = it as android.content.Context
+                    while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+                    c ?: it })
                 val prog = (p.args[0] as? Float) ?: return@after
                 // Pixel sends a few frames at progress 0 before the launch moves: start with the icon's pop.
                 if (prog <= 0f && l !in openBlurT0) return@after
@@ -503,6 +513,66 @@ object AppMotionHooks {
     private val openT0 = java.util.WeakHashMap<Any, Long>()
 
     private val HOLD = android.view.animation.Interpolator { 0f }
+
+    /** Home icons being pushed, with their resting centres on screen. */
+    private val pushed = java.util.WeakHashMap<android.view.View, FloatArray>()
+    private var pushCollectedAt = 0L
+    private var loggedPush = false
+    @Volatile private var launcherRef: java.lang.ref.WeakReference<Any>? = null
+
+    private fun homeIcons(): List<android.view.View> {
+        val l = launcherRef?.get() ?: depthCtl?.let { runCatching { XposedHelpers.getObjectField(it, "mContainer") }.getOrNull() } ?: return emptyList()
+        val out = ArrayList<android.view.View>()
+        fun addFrom(container: Any?) {
+            val g = container as? android.view.ViewGroup ?: return
+            for (i in 0 until g.childCount) g.getChildAt(i)?.let { if (it.visibility == android.view.View.VISIBLE) out.add(it) }
+        }
+        runCatching {
+            val ws = XposedHelpers.callMethod(l, "getWorkspace") as android.view.ViewGroup
+            val page = ws.getChildAt(XposedHelpers.callMethod(ws, "getCurrentPage") as Int) as android.view.ViewGroup
+            addFrom(page.getChildAt(0))
+        }.onFailure { if (!loggedPush) log("push ws: $it (${l.javaClass.name})") }
+        runCatching { addFrom((XposedHelpers.callMethod(l, "getHotseat") as android.view.ViewGroup).getChildAt(0)) }
+            .onFailure { if (!loggedPush) log("push hs: $it") }
+        return out
+    }
+
+    /** Push the home's icons away from [pill] (screen px) by [amount] (0..1). */
+    private fun pushIcons(pill: android.graphics.RectF, amount: Float) {
+        if (!pill.isEmpty && amount > 0.001f) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (pushed.isEmpty() || now - pushCollectedAt > 2000L) {
+                pushCollectedAt = now
+                for (v in homeIcons()) if (v !in pushed) {
+                    val loc = IntArray(2); v.getLocationOnScreen(loc)
+                    pushed[v] = floatArrayOf(loc[0] - v.translationX + v.width / 2f, loc[1] - v.translationY + v.height / 2f)
+                }
+            }
+        }
+        if (pushed.isEmpty()) { if (!loggedPush) { loggedPush = true; log("push: no home icons found (depthCtl=${depthCtl != null})") }; return }
+        if (!loggedPush) { loggedPush = true; log("push: ${pushed.size} icons") }
+        val pm = com.omnipixel.shared.PillMotion
+        val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels.toFloat()
+        val hw = (pill.width() / 2f).coerceAtLeast(1f); val hh = (pill.height() / 2f).coerceAtLeast(1f)
+        for ((v, c) in pushed) {
+            val dx = c[0] - pill.centerX(); val dy = c[1] - pill.centerY()
+            // Distance from the pill's edge, in screen widths.
+            val gx = (kotlin.math.abs(dx) - hw).coerceAtLeast(0f); val gy = (kotlin.math.abs(dy) - hh).coerceAtLeast(0f)
+            val gap = kotlin.math.sqrt(gx * gx + gy * gy) / sw
+            val f = if (amount <= 0.001f) 0f else pm.pushAt(gap) * amount
+            val len = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+            v.translationX = dx / len * pm.PUSH * sw * f
+            v.translationY = dy / len * pm.PUSH * sw * f
+            val sq = 1f - pm.PUSH_SQUASH * f
+            v.scaleX = sq; v.scaleY = sq
+        }
+    }
+
+    private fun resetIcons() {
+        if (pushed.isEmpty()) return
+        for (v in pushed.keys) { v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f }
+        pushed.clear()
+    }
     private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float)
     @Volatile private var pillFrame: PillFrame? = null
     @Volatile private var closeFrame: PillFrame? = null
@@ -537,10 +607,14 @@ object AppMotionHooks {
         val cy = top + h / 2f
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
+        // Squish the icons around the pill; they settle back as the card covers the home.
+        val fadeIn = ((now - t0) / 30f).coerceIn(0f, 1f)
+        val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
+        pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
         val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
         val card = pm.CARD_RADIUS * W
-        val k = ((wp - 0.70f) / 0.30f).coerceIn(0f, 1f)
+        val k = (((now - t0).toFloat() - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
         val rs = minOf(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)))
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
         return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer)
@@ -640,6 +714,7 @@ object AppMotionHooks {
     }
 
     private fun clearOpenBlur() {
+        resetIcons()
         if (openBlurred.isEmpty()) return
         openBlurred.forEach { runCatching { it.setRenderEffect(null) } }
         openBlurred.clear(); openBlurR = 0f
