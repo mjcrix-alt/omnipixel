@@ -479,6 +479,18 @@ object AppMotionHooks {
                     p.result = p.thisObject
                 })
         }
+        safely("homeDuringDrag") {
+            // Pill style: the home's pages stay visible (blurred) behind the card while the finger is
+            // down, like the reference; Pixel's "app in front" state fades them to 0.
+            val ls = XposedHelpers.findClass("com.android.launcher3.LauncherState", cl)
+            val def = XposedHelpers.getStaticObjectField(ls, "DEFAULT_ALPHA_PROVIDER")
+            var n = 0
+            for (c in listOf("com.android.launcher3.uioverrides.states.OverviewState", "com.android.launcher3.uioverrides.states.BackgroundAppState"))
+                n += runCatching { XposedBridge.hookAllMethods(XposedHelpers.findClass(c, cl), "getWorkspacePageAlphaProvider", after { p ->
+                    if (Motion.appMotion && p.thisObject.javaClass.simpleName == "BackgroundAppState") p.result = def
+                }).size }.getOrDefault(0)
+            check(n > 0) { "getWorkspacePageAlphaProvider not found" }
+        }
         safely("tileShape") {
             // The flying icon keeps the icon's own shape (ColorOS: the squircle grows into a rounded
             // card). With a path-based icon shape (the owner's rounded squares) Pixel's reveal morphed
