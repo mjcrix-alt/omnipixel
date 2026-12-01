@@ -292,6 +292,8 @@ object PillMotion {
     private val HS = floatArrayOf(0.153f, 0.245f, 0.34f, 0.42f, 0.47f, 0.52f, 0.60f, 0.65f, 0.70f, 0.77f, 0.84f, 0.89f, 0.96f, 1f)
     private val CS = floatArrayOf(0.14f, 0.27f, 0.47f, 0.57f, 0.60f, 0.63f, 0.70f, 0.73f, 0.77f, 0.85f, 0.90f, 0.97f, 0.99f, 1f)
     const val OPEN_SPAN_MS = 279f
+    /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
+    const val OPEN_LEAD_MS = 11f
     /** Open: pill width / height as fractions of the screen and its centre's progress icon -> screen centre. */
     val openW = TableCurve(T.indices.map { T[it] to WS[it] }, OPEN_SPAN_MS)
     val openH = TableCurve(T.indices.map { T[it] to HS[it] }, OPEN_SPAN_MS)

@@ -896,7 +896,10 @@ object AppMotionHooks {
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
         }
         val t0 = pillT0.getOrPut(l) { now }
-        val u = ((now - t0).toFloat() / com.omnipixel.shared.PillMotion.OPEN_SPAN_MS).coerceIn(0f, 1f)
+        // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
+        // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
+        val el = (now - t0).toFloat().let { if (it > 0f) it + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS else it }
+        val u = (el / com.omnipixel.shared.PillMotion.OPEN_SPAN_MS).coerceIn(0f, 1f)
         val pm = com.omnipixel.shared.PillMotion
         val W = win.width().toFloat(); val H = win.height().toFloat()
         // Absolute screen fractions (never smaller than the icon), centre gliding from the icon to the screen's.
@@ -918,7 +921,7 @@ object AppMotionHooks {
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
         val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
         val card = pm.CARD_RADIUS * W
-        val k = (((now - t0).toFloat() - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
+        val k = ((el - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
         val rs = minOf(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)))
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
