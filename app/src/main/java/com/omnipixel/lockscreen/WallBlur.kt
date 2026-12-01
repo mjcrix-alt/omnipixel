@@ -68,6 +68,7 @@ object WallBlur {
         val g = q.copy(Bitmap.Config.ARGB_8888, true); stackBlur(g, 5)
         val e = Bitmap.createScaledBitmap(q, w / 8, h / 8, true).copy(Bitmap.Config.ARGB_8888, true); stackBlur(e, 10)
         info = "ok which=$which src=${src.width}x${src.height} crop=${crop.toShortString()}"
+        Hooks.log("lock: wallpaper blur $info")
         post(g, e)
     }
 
@@ -92,16 +93,41 @@ object WallBlur {
      * the wallpaper surface is scrolled by [xOffset] (verified against a screenshot).
      */
     private fun cropFor(wm: WallpaperManager, which: Int, src: Bitmap): Rect {
+        // The wallpaper's own per-display crop first (the picker's zoom/position: on the 7a the
+        // lock screen shows a zoomed part of a wide image, and the full-height guess below put
+        // the sunset from the top of the image behind the notifications).
+        perDisplayCrop(wm, which, src)?.let { return it }
         val aspect0 = screenW / screenH.toFloat()
         if (src.width / src.height.toFloat() > aspect0) {
             val cw = (src.height * aspect0).toInt()
             val l = ((src.width - cw) * xOffset).toInt()
             return Rect(l, 0, l + cw, src.height)
         }
+        val aspect = screenW / screenH.toFloat()
+        return if (src.width / src.height.toFloat() > aspect) {
+            val cw = (src.height * aspect).toInt(); val l = (src.width - cw) / 2
+            Rect(l, 0, l + cw, src.height)
+        } else {
+            val ch = (src.width / aspect).toInt(); val t = (src.height - ch) / 2
+            Rect(0, t, src.width, t + ch)
+        }
+    }
+
+    private fun perDisplayCrop(wm: WallpaperManager, which: Int, src: Bitmap): Rect? {
         runCatching {
             val m = WallpaperManager::class.java.getMethod("getBitmapCrops", List::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
             @Suppress("UNCHECKED_CAST")
             val r = (m.invoke(wm, listOf(Point(screenW, screenH)), which, false) as? List<Rect>)?.firstOrNull()
+            Hooks.log("lock: wallpaper crops for ${screenW}x$screenH: $r (src ${src.width}x${src.height}) x=$xOffset")
+            // A crop wider than the screen (the picker's region for a scrolling wallpaper): the
+            // wallpaper surface is that region at the screen's height, scrolled by xOffset (A17 lock
+            // screen: x offset 0, i.e. its left part).
+            val ar = screenW / screenH.toFloat()
+            if (r != null && !r.isEmpty && r.right <= src.width && r.bottom <= src.height && r.width() / r.height().toFloat() > ar + 0.03f) {
+                val cw = (r.height() * ar).toInt()
+                val l = r.left + ((r.width() - cw) * xOffset).toInt()
+                return Rect(l, r.top, l + cw, r.bottom)
+            }
             // Only a crop with the screen's shape is a real per-display crop (else: centre-crop below).
             if (r != null && !r.isEmpty && kotlin.math.abs(r.width() / r.height().toFloat() - screenW / screenH.toFloat()) < 0.03f) {
                 // Crops are in the original image's coordinates; the drawable may be scaled.
@@ -113,15 +139,8 @@ object WallBlur {
                     Rect((r.left * sx).toInt(), (r.top * sx).toInt(), (r.right * sx).toInt(), (r.bottom * sx).toInt())
                 } else r
             }
-        }
-        val aspect = screenW / screenH.toFloat()
-        return if (src.width / src.height.toFloat() > aspect) {
-            val cw = (src.height * aspect).toInt(); val l = (src.width - cw) / 2
-            Rect(l, 0, l + cw, src.height)
-        } else {
-            val ch = (src.width / aspect).toInt(); val t = (src.height - ch) / 2
-            Rect(0, t, src.width, t + ch)
-        }
+        }.onFailure { Hooks.log("lock: wallpaper crop: $it") }
+        return null
     }
 
     /** Stack blur (Mario Klingemann), in place. Small bitmaps only. */
