@@ -165,6 +165,7 @@ object AppMotionHooks {
                         else {
                             val cur = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
                             cardW = cur.width() / android.content.res.Resources.getSystem().displayMetrics.widthPixels.coerceAtLeast(1)
+                            if (android.os.SystemClock.uptimeMillis() - cardWAt > 300L) releaseW = cardW
                             cardWAt = android.os.SystemClock.uptimeMillis()
                         }
                         if (trace() && p.thisObject !in islandAnims) {
@@ -242,7 +243,7 @@ object AppMotionHooks {
                         // The card's real width on screen (it is already ~half the screen when the finger
                         // lets go, so progress alone swapped too late); progress if no spring is running.
                         val fresh = android.os.SystemClock.uptimeMillis() - cardWAt < 60L
-                        p.result = 1f - (if (fresh) Motion.closeIconInWidth(cardW) else Motion.closeIconIn(prog))
+                        p.result = 1f - (if (fresh) Motion.closeIconInWidth(cardW, releaseW) else Motion.closeIconIn(prog))
                         lastAlpha = p.result as Float
                     } catch (t: Throwable) { log("close icon: $t") }
                 }
@@ -580,6 +581,8 @@ object AppMotionHooks {
     private val islandAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
     @Volatile private var lastAlpha = 1f
     @Volatile private var cardW = 1f
+    /** The card's width when this close started (the crossfade never starts above it: no jump). */
+    @Volatile private var releaseW = 1f
     @Volatile private var cardWAt = 0L
     @Volatile private var islandAt = 0L
     private val closeAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())

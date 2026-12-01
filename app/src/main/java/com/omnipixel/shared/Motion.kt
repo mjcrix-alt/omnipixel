@@ -139,9 +139,15 @@ object Motion {
         return k * k * (3f - 2f * k)
     }
 
-    /** App close: the same for a card [w] of the screen's width: app at 0.46, pure icon tile by 0.30. */
-    fun closeIconInWidth(w: Float): Float {
-        val k = ((0.46f - w) / 0.16f).coerceIn(0f, 1f)
+    /**
+     * App close: the same for a card [w] of the screen's width (ColorOS notes_close: the app starts
+     * turning into its icon tile at ~0.59 wide, pure tile by ~0.40). [start] is the card's width when
+     * the close began: a slow drag lets go at ~0.5, so the fade then starts just below that.
+     */
+    fun closeIconInWidth(w: Float, start: Float = 1f): Float {
+        val from = minOf(0.58f, start - 0.04f)
+        val to = (from - 0.18f).coerceAtLeast(0.24f)
+        val k = ((from - w) / (from - to)).coerceIn(0f, 1f)
         return k * k * (3f - 2f * k)
     }
 
