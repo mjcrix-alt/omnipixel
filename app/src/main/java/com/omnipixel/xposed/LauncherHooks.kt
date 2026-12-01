@@ -131,6 +131,12 @@ object LauncherHooks {
                     // show the app's UI inside the capsule.
                     val black = maxOf(b * b * (3f - 2f * b), lastBlack[factoryObj] ?: 0f)
                     blackLayer(factoryObj, black)
+                    capsule(p.thisObject, cur, p.args[1] as? Float ?: 0f, f)
+                    if (TRACE) runCatching {
+                        val o = p.thisObject
+                        log("runner p=${p.args[1]} tv=${XposedHelpers.getObjectField(o, "mTargetTaskView") != null} crop=${(XposedHelpers.getObjectField(o, "mCropRectF") as RectF).toShortString()} " +
+                            "rad=${XposedHelpers.getFloatField(o, "mStartRadius")}->${XposedHelpers.getFloatField(o, "mEndRadius")} win=${(XposedHelpers.getObjectField(o, "mWindowCurrentRect") as RectF).toShortString()}")
+                    }
                     if (TRACE) log("fly r=${"%.2f".format(ratio)} f=${"%.2f".format(f)} black=${"%.2f".format(black)} rect=${cur.toShortString()} emerged=${emergedFrames[factoryObj]} leash=${factoryLeash[factoryObj]?.isValid} layer=${blackLayers[factoryObj]?.isValid}")
                         val justEmerged = black >= 0.99f && ratio <= EMERGE_RATIO &&
                         pendingEmerge.remove(factoryObj)?.let { emerge(it, cur); emergedFrames[factoryObj] = 0; true } == true
@@ -208,7 +214,7 @@ object LauncherHooks {
         // fly-in until the next config load (A/B against stock's own unlock animation).
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(context: Context, i: Intent) {
-                runCatching { when (i.getStringExtra("mode")) { "flyoff" -> LauncherUnlock.enabled = false; "flyon" -> LauncherUnlock.enabled = true }; log("debug fly-in enabled=${LauncherUnlock.enabled}") }
+                runCatching { when (i.getStringExtra("mode")) { "flyoff" -> LauncherUnlock.enabled = false; "flyon" -> LauncherUnlock.enabled = true; "traceon" -> TRACE = true; "traceoff" -> TRACE = false }; log("debug fly-in enabled=${LauncherUnlock.enabled}") }
             }
         }, IntentFilter("com.omnipixel.LAUNCHER_DEBUG"), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
         // The launcher may have (re)started after SystemUI: ask for the current list.
@@ -255,7 +261,8 @@ object LauncherHooks {
     private val blackLayers = WeakHashMap<Any, SurfaceControl>()
     private val lastBlack = WeakHashMap<Any, Float>()
     private val emergedFrames = WeakHashMap<Any, Int>()
-    private const val TRACE = false
+    /** Per-frame flight log; adb: `am broadcast -a com.omnipixel.LAUNCHER_DEBUG --es mode traceon|traceoff` (DUMP). */
+    @Volatile private var TRACE = false
     private const val HANDOVER_FRAMES = 10
     private val flightPill = WeakHashMap<Any, RectF?>()
     private val tx by lazy { SurfaceControl.Transaction() }
@@ -295,6 +302,47 @@ object LauncherHooks {
         }.onFailure { log("black: $it"); factoryLeash.remove(anim) }
     }
     private val factoryPkg = WeakHashMap<Any, String>()
+
+    /** Runner -> its original crop (the whole window) and stock start/end corner radius. */
+    private class Stock(val crop: RectF, val r0: Float, val r1: Float)
+    private val stock = WeakHashMap<Any, Stock>()
+    private const val CAPSULE_FROM = 0.35f
+    private const val CAPSULE_TO = 0.85f
+
+    /**
+     * Keeps the flying window a true capsule. The launcher maps its full-screen crop onto the flight
+     * rect with ScaleToFit.FILL, so as the rect turns from portrait to the pill's wide shape the
+     * window is squashed unevenly and its (layer-space) corner radius becomes flat ellipses: a
+     * rounded box, not a capsule. Each frame: crop the window to the rect's own aspect (top-anchored,
+     * so the scale stays uniform) and set the radius by geometry, from the stock radius to half the
+     * rect's short side. Runs before the runner reads mCropRectF / mStartRadius / mEndRadius.
+     */
+    private fun capsule(runner: Any, cur: RectF, progress: Float, f: Float) {
+        runCatching {
+            if (cur.width() < 1f || cur.height() < 1f) return
+            val cropF = XposedHelpers.getObjectField(runner, "mCropRectF") as RectF
+            val st = stock.getOrPut(runner) {
+                Stock(RectF(cropF), XposedHelpers.getFloatField(runner, "mStartRadius"), XposedHelpers.getFloatField(runner, "mEndRadius"))
+                    .also { log("capsule: crop=${it.crop.toShortString()} radius ${it.r0}->${it.r1}") }
+            }
+            val full = st.crop
+            val a = cur.width() / cur.height()
+            var cw = full.width(); var ch = cw / a
+            if (ch > full.height()) { ch = full.height(); cw = ch * a }
+            val left = full.left + (full.width() - cw) / 2f
+            cropF.set(left, full.top, left + cw, full.top + ch)
+            (XposedHelpers.getObjectField(runner, "mCropRect") as? android.graphics.Rect)?.let { cropF.roundOut(it) }
+            val scale = cur.width() / cw
+            // Stock radius on screen (as the launcher would have drawn it), blended to a capsule.
+            val stockScreen = (st.r0 + (st.r1 - st.r0) * progress.coerceIn(0f, 1f)) * (cur.width() / full.width())
+            val t = ((f - CAPSULE_FROM) / (CAPSULE_TO - CAPSULE_FROM)).coerceIn(0f, 1f)
+            val k = t * t * (3f - 2f * t)
+            val screen = stockScreen + (minOf(cur.width(), cur.height()) / 2f - stockScreen) * k
+            val layer = minOf(screen / scale, minOf(cw, ch) / 2f)
+            XposedHelpers.setFloatField(runner, "mStartRadius", layer)
+            XposedHelpers.setFloatField(runner, "mEndRadius", layer)
+        }.onFailure { log("capsule: $it") }
+    }
     /**
      * …and the island pops out of the camera early (ColorOS: the dot appears ≈30 ms after the
      * window starts moving), so the growing pill catches the window instead of appearing after.
