@@ -387,7 +387,7 @@ object PillMotion {
 
     /** Close: the app shows until the card is ~1.45x its icon, then turns into the icon by ~1.08x. */
     fun closeIconIn(w: Float, iconW: Float): Float {
-        val k = ((1.32f * iconW - w) / (0.30f * iconW)).coerceIn(0f, 1f)
+        val k = ((1.7f * iconW - w) / (0.4f * iconW)).coerceIn(0f, 1f)
         return k * k * (3f - 2f * k)
     }
 
