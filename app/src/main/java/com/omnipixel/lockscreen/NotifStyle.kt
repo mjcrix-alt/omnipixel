@@ -21,7 +21,8 @@ internal object NotifStyle {
     @Volatile var active = false; private set
     private val texts = WeakHashMap<TextView, ColorStateList>()
     private val tints = WeakHashMap<ImageView, Pair<ColorStateList?, android.graphics.ColorFilter?>>()
-    private val pills = WeakHashMap<View, ColorStateList?>()
+    /** Expand pills -> their own background (put back untouched; see [restoreAll]). */
+    private val pills = WeakHashMap<View, android.graphics.drawable.Drawable?>()
     private var lastWalk = 0L
     private var lastSig = 0
     private var walks = 0
@@ -29,7 +30,6 @@ internal object NotifStyle {
 
     private val WHITE = ColorStateList.valueOf(Color.argb(240, 255, 255, 255))
     private val SOFT = ColorStateList.valueOf(Color.argb(190, 255, 255, 255))
-    private val PILL = ColorStateList.valueOf(Color.argb(36, 255, 255, 255))
 
     fun update(nssl: ViewGroup?, on: Boolean) {
         if (!on || nssl == null) {
@@ -108,8 +108,13 @@ internal object NotifStyle {
         }
         if (v is ViewGroup) {
             if (name(v) == "expand_button_pill") {
-                if (v !in pills) pills[v] = v.backgroundTintList
-                if (v.backgroundTintList != PILL) v.backgroundTintList = PILL
+                // Our own pill drawable instead of tinting the view: clearing a view tint later also
+                // wipes the tint inside stock's drawable (Beta 4: white pills in the dark shade).
+                val bg = v.background
+                if (bg !is OurPill) {
+                    pills[v] = bg
+                    v.background = OurPill()
+                }
             }
             for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
         }
@@ -132,8 +137,32 @@ internal object NotifStyle {
         icons.clear()
         texts.forEach { (v, c) -> runCatching { v.setTextColor(c) } }
         tints.forEach { (v, p) -> runCatching { v.imageTintList = p.first; v.colorFilter = p.second } }
-        pills.forEach { (v, c) -> runCatching { v.backgroundTintList = c } }
+        pills.forEach { (v, d) -> runCatching { if (v.background is OurPill) v.background = d } }
+        // Setting the view tint back to null also wipes the tint stock put on the pill's DRAWABLE
+        // (NotificationExpandButton.updateColors), leaving a solid white pill in the dark shade (owner,
+        // 10 Pro, 2026-12-01). Let each expand button re-apply its own colours.
+        pills.keys.forEach { v -> recolorExpandButton(v) }
+        tints.keys.forEach { v -> recolorExpandButton(v) }
         texts.clear(); tints.clear(); pills.clear()
+    }
+
+    /** The lock screen's expand pill: faint white on the card material. */
+    private class OurPill : android.graphics.drawable.GradientDrawable() {
+        init { setColor(Color.argb(36, 255, 255, 255)); cornerRadius = 999f }
+    }
+
+    private var recolorLogged = false
+    private fun recolorExpandButton(v: View) {
+        var p: View? = v
+        var i = 0
+        while (p != null && i++ < 3) {
+            if (p.javaClass.name.endsWith("NotificationExpandButton")) {
+                runCatching { de.robv.android.xposed.XposedHelpers.callMethod(p, "updateColors") }
+                    .onFailure { if (!recolorLogged) { recolorLogged = true; com.omnipixel.xposed.Hooks.log("notif: expand button recolor failed: $it") } }
+                return
+            }
+            p = p.parent as? View
+        }
     }
 
     fun debug() = "active=$active walks=$walks texts=${texts.size}"
