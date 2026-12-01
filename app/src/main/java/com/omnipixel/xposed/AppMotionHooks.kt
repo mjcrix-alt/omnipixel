@@ -180,6 +180,7 @@ object AppMotionHooks {
                         closeFrame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
                             android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (pm.closeRadius(wD, hD, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK)
                         closeHD = hD
+                        homeBlur(pm.closeBlurHeld(el))
                         // Squish the icons around the pill as it comes in; they settle as it lands.
                         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f)
                         pushIcons(android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), big * (1f - tp).coerceAtLeast(0f).let { kotlin.math.sqrt(it) })
@@ -384,6 +385,7 @@ object AppMotionHooks {
                 XposedHelpers.callMethod(b, "setMatrix", mm)
                 XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
                 XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+                homeBlur((((1f - r.width() / SW) / 0.25f).coerceIn(0f, 1f)))
             }).also { check(it.isNotEmpty()) { "onBuildTargetParams not found" } }
         }
         safely("appOpenHomeBlur") {
@@ -501,6 +503,10 @@ object AppMotionHooks {
                     if (Motion.appMotion && p.thisObject.javaClass.simpleName == "BackgroundAppState") p.result = def
                 }).size }.getOrDefault(0)
             check(n > 0) { "getWorkspacePageAlphaProvider not found" }
+            // ...and the dock (LauncherState.HOTSEAT_ICONS = 1).
+            XposedBridge.hookAllMethods(XposedHelpers.findClass("com.android.launcher3.uioverrides.states.BackgroundAppState", cl), "getVisibleElements", after { p ->
+                if (Motion.appMotion) p.result = (p.result as Int) or 1
+            })
         }
         safely("tileShape") {
             // The flying icon keeps the icon's own shape (ColorOS: the squircle grows into a rounded
@@ -620,6 +626,18 @@ object AppMotionHooks {
             v.scaleX = pm.LAND_SCALE; v.scaleY = pm.LAND_SCALE
             v.animate().scaleX(1f).scaleY(1f).setDuration(pm.LAND_MS).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
         }.onFailure { log("settle: $it") }
+    }
+
+    /** Blur the launcher's views (icons, dock) by [k] of the open's blur, during the drag and the close. */
+    private fun homeBlur(k: Float) {
+        runCatching {
+            val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return
+            val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.ViewGroup
+            if (k <= 0.01f) { clearOpenBlur(); return }
+            val r = k * Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
+            val keep = (0 until dl.childCount).map { dl.getChildAt(it) }.firstOrNull { it.javaClass.simpleName.contains("FloatingIconView") } ?: dl
+            setOpenBlur(dl, keep, r)
+        }.onFailure { if (!loggedPush) log("home blur: $it") }
     }
 
     private fun resetIcons() {
