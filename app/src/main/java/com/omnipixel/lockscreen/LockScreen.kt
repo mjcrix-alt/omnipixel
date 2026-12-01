@@ -198,7 +198,7 @@ object LockScreen {
             l.checkTime()
         }
         // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
-        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) { wokeAt = SystemClock.uptimeMillis(); iconFadeAts.clear() } else { dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
+        if (dozeChanged) { scheduleMinute(); updateBurnIn(); if (!dozing) { wokeAt = SystemClock.uptimeMillis(); iconFadeAts.clear(); hiddenAtLayout.clear() } else { dozedAt = SystemClock.uptimeMillis(); watchAodIcons(); main.postDelayed({ guard("dozeSettle") { overlay?.layer?.invalidate() } }, 1300L) } }
         // The stack only lives on the awake lock screen; the player also on AOD (its always-on form, pass 9).
         // Unlocking (leaving) it fades with the rest and is closed once the keyguard has gone.
         if ((!keyguard && !leaving) || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
@@ -693,6 +693,8 @@ object LockScreen {
         ambientRef?.get()?.let { it.alpha = 1f; it.visibility = View.VISIBLE }
         indicationRef?.get()?.let { it.animate().cancel(); it.translationY = 0f; it.alpha = 1f }
         aodIconsRef?.get()?.let { it.translationY = 0f; it.translationX = 0f; it.transitionAlpha = 1f }
+        hiddenAtLayout.keys.weakSnapshot().forEach { runCatching { it.transitionAlpha = 1f } }
+        hiddenAtLayout.clear()
         indAlphaTo = -1f
         NotifStyle.restoreAll()
     }
@@ -962,14 +964,29 @@ object LockScreen {
      * only once stock's fade is over ([PLAYER_ICON_HOLD] after it first shows), already centred.
      */
     fun onIconContainerLayout(v: View) = guard("iconLayout") {
-        if (!active || !dozeLook() || !playerAodIcons()) return@guard
+        if (!active || !dozeLook() || !config.lockClock) return@guard
         val r = rootRef?.get() ?: return@guard
-        if (v.rootView !== r.rootView) return@guard
+        if (v.rootView !== r.rootView || inShelf(v)) return@guard
         aodIconsAll[v] = true
-        if (v !in iconFadeAts && v.transitionAlpha != 0f) v.transitionAlpha = 0f
+        // Every AOD (not only the player's): an icon row laid out before our placement ran drew a frame
+        // or two at stock's place (~290 px lower) and then jumped up under the clock, already opaque
+        // (the owner's "icons glitch into place" locking the 10 Pro). Hidden from its first layout, it
+        // shows only through placeAodIconsIn's fade, already in place.
+        if (v !in iconFadeAts) { if (v.transitionAlpha != 0f) v.transitionAlpha = 0f; hiddenAtLayout[v] = true }
         if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons()
     }
+    /** Icon rows hidden at layout until placed and faded in (see [onIconContainerLayout]). */
+    private val hiddenAtLayout = java.util.WeakHashMap<View, Boolean>()
+    /** The shelf's own icon row (inside NotificationShelf) is never an AOD row. */
+    private fun inShelf(v: View): Boolean {
+        var p = v.parent
+        var d = 0
+        while (p is View && d < 4) { if (p.javaClass.name.endsWith("NotificationShelf")) return true; p = p.parent; d++ }
+        return false
+    }
     private const val PLAYER_ICON_HOLD = 400L
+    /** Stock's AOD icon fade-in (a ~300 ms spring) is over by then. */
+    private const val ICON_HOLD = 450L
     private const val ICON_FADE_MS = 220f
     private const val PLAYER_ICON_FADE_MS = 260f
     private fun placeAodIcons(l: LockLayer, aodIcons: Boolean) {
@@ -1030,14 +1047,21 @@ object LockScreen {
             // in (220 ms) from where it sits, through transitionAlpha (stock drives its alpha).
             if (dozing && iconsPlaced) {
                 val now = SystemClock.uptimeMillis()
-                val at0 = iconFadeAts.getOrPut(ic) { now }
+                // (Counted from the row's first laid-out, shown frame: stock's fade starts there, not at
+                // the first frame we saw the container with icons but no size yet.)
+                val at0 = iconFadeAts[ic] ?: if (ic.width > 0 && ic.isShown) now.also { iconFadeAts[ic] = it } else now + 100_000L
+                if (ic in iconFadeAts) hiddenAtLayout.remove(ic)
                 // Player AOD: wait out stock's (clipped) Compose fade, then fade in centred (see onIconContainerLayout).
                 val player = pk > 0f || playerAodIcons()
-                val fa = if (player) ((now - at0 - PLAYER_ICON_HOLD) / PLAYER_ICON_FADE_MS).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-                    else ((now - at0) / ICON_FADE_MS).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                // Every AOD row waits out stock's own fade-in first: while it runs, stock draws the row
+                // offscreen clipped to its stock bounds, so our row (moved up under the clock) showed cut
+                // in half and then popped whole the frame stock's fade ended (seen on the 7a, frame by
+                // frame: the owner's "icons glitch into place"). The player's AOD already did this.
+                val hold = if (player) PLAYER_ICON_HOLD else ICON_HOLD
+                val fa = ((now - at0 - hold) / (if (player) PLAYER_ICON_FADE_MS else ICON_FADE_MS)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
                 if (ic.transitionAlpha != fa) ic.transitionAlpha = fa
                 if (fa < 1f) { if (SystemClock.uptimeMillis() > iconWatchUntil) watchAodIcons() }
-            } else if (ic.transitionAlpha != 1f) ic.transitionAlpha = 1f
+            } else if (ic.transitionAlpha != 1f && !(dozeLook() && ic in hiddenAtLayout)) ic.transitionAlpha = 1f
             if (tracing()) {
                 val ts = "id=${System.identityHashCode(ic) % 10000} shown=${ic.isShown} a=${"%.2f".format(ic.alpha)} ta=${"%.1f".format(ic.transitionAlpha)} w=${ic.width} placed=$iconsPlaced ty=${ic.translationY.toInt()} tx=${ic.translationX.toInt()} n=${(ic as? ViewGroup)?.childCount}"
                 if (ts != iconTrace) { iconTrace = ts; Hooks.log("lock: tr icons $ts t=${SystemClock.uptimeMillis() % 100000}") }
