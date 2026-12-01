@@ -287,19 +287,28 @@ object PillMotion {
     // w .197 @0, .214 @16, .23 @32, .30 @48, .42 @78, .51 @96, .58 @113, .65 @130, .75 @179, .82 @212,
     // .90 @247, .97 @263, 1 @279; h .153, .245, .34, .42, .52, .60, .65, .70, .77, .84, .89, .96, 1;
     // centre progress .14, .27, .47, .57, .62, .71, .72, .76, .85, .90, .97, 1.
-    private val T = floatArrayOf(0f, 16f, 32f, 48f, 63f, 78f, 96f, 113f, 135f, 179f, 212f, 247f, 263f, 279f)
-    private val WS = floatArrayOf(0.197f, 0.214f, 0.23f, 0.30f, 0.36f, 0.42f, 0.51f, 0.58f, 0.66f, 0.75f, 0.82f, 0.90f, 0.97f, 1f)
-    private val HS = floatArrayOf(0.153f, 0.245f, 0.34f, 0.42f, 0.47f, 0.52f, 0.60f, 0.65f, 0.70f, 0.77f, 0.84f, 0.89f, 0.96f, 1f)
-    private val CS = floatArrayOf(0.14f, 0.27f, 0.47f, 0.57f, 0.60f, 0.63f, 0.70f, 0.73f, 0.77f, 0.85f, 0.90f, 0.97f, 0.99f, 1f)
-    const val OPEN_SPAN_MS = 279f
+    // Fitted with a smoothing spline (third-difference penalty) through those points, ending at 1 with zero
+    // velocity and acceleration at 340 ms: the raw table kinked at every knot and copied the
+    // measurement noise (velocity bumps, then a hard stop at 279 ms), which read as rigid.
+    // Sampled every 4 ms (scratchpad fl/gen.py).
+    private val OW = floatArrayOf(0.1970f, 0.1986f, 0.2014f, 0.2055f, 0.2108f, 0.2174f, 0.2253f, 0.2344f, 0.2446f, 0.2560f, 0.2685f, 0.2820f, 0.2964f, 0.3117f, 0.3277f, 0.3444f, 0.3616f, 0.3793f, 0.3974f, 0.4156f, 0.4341f, 0.4525f, 0.4709f, 0.4890f, 0.5070f, 0.5245f, 0.5416f, 0.5582f, 0.5742f, 0.5896f, 0.6043f, 0.6183f, 0.6316f, 0.6442f, 0.6561f, 0.6674f, 0.6780f, 0.6880f, 0.6975f, 0.7065f, 0.7151f, 0.7235f, 0.7316f, 0.7396f, 0.7475f, 0.7554f, 0.7634f, 0.7715f, 0.7798f, 0.7883f, 0.7971f, 0.8062f, 0.8156f, 0.8253f, 0.8352f, 0.8455f, 0.8559f, 0.8666f, 0.8773f, 0.8881f, 0.8989f, 0.9095f, 0.9199f, 0.9300f, 0.9396f, 0.9487f, 0.9572f, 0.9649f, 0.9718f, 0.9780f, 0.9832f, 0.9877f, 0.9913f, 0.9942f, 0.9964f, 0.9980f, 0.9991f, 0.9998f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
+    private val OH = floatArrayOf(0.1530f, 0.1780f, 0.2024f, 0.2261f, 0.2493f, 0.2717f, 0.2936f, 0.3148f, 0.3353f, 0.3553f, 0.3746f, 0.3934f, 0.4115f, 0.4292f, 0.4463f, 0.4629f, 0.4792f, 0.4950f, 0.5104f, 0.5254f, 0.5401f, 0.5544f, 0.5683f, 0.5818f, 0.5949f, 0.6075f, 0.6197f, 0.6314f, 0.6426f, 0.6533f, 0.6635f, 0.6732f, 0.6824f, 0.6912f, 0.6995f, 0.7075f, 0.7151f, 0.7224f, 0.7294f, 0.7363f, 0.7430f, 0.7495f, 0.7561f, 0.7626f, 0.7692f, 0.7758f, 0.7826f, 0.7896f, 0.7967f, 0.8040f, 0.8116f, 0.8193f, 0.8273f, 0.8355f, 0.8440f, 0.8526f, 0.8615f, 0.8705f, 0.8797f, 0.8891f, 0.8984f, 0.9078f, 0.9172f, 0.9264f, 0.9353f, 0.9439f, 0.9521f, 0.9597f, 0.9667f, 0.9730f, 0.9786f, 0.9835f, 0.9876f, 0.9910f, 0.9937f, 0.9958f, 0.9973f, 0.9985f, 0.9992f, 0.9997f, 0.9999f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
+    private val OC = floatArrayOf(0.1400f, 0.1853f, 0.2284f, 0.2695f, 0.3085f, 0.3453f, 0.3800f, 0.4125f, 0.4429f, 0.4710f, 0.4970f, 0.5208f, 0.5426f, 0.5624f, 0.5804f, 0.5968f, 0.6116f, 0.6251f, 0.6375f, 0.6489f, 0.6595f, 0.6694f, 0.6787f, 0.6875f, 0.6960f, 0.7041f, 0.7119f, 0.7196f, 0.7271f, 0.7344f, 0.7416f, 0.7488f, 0.7559f, 0.7630f, 0.7700f, 0.7771f, 0.7841f, 0.7912f, 0.7982f, 0.8053f, 0.8124f, 0.8196f, 0.8267f, 0.8340f, 0.8412f, 0.8485f, 0.8558f, 0.8632f, 0.8706f, 0.8780f, 0.8855f, 0.8930f, 0.9005f, 0.9080f, 0.9155f, 0.9229f, 0.9301f, 0.9372f, 0.9441f, 0.9508f, 0.9571f, 0.9631f, 0.9687f, 0.9739f, 0.9786f, 0.9829f, 0.9866f, 0.9899f, 0.9927f, 0.9950f, 0.9968f, 0.9983f, 0.9994f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
+    const val OPEN_SPAN_MS = 340f
     /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
     const val OPEN_LEAD_MS = 11f
-    /** Open: pill width / height as fractions of the screen and its centre's progress icon -> screen centre. */
-    val openW = TableCurve(T.indices.map { T[it] to WS[it] }, OPEN_SPAN_MS)
-    val openH = TableCurve(T.indices.map { T[it] to HS[it] }, OPEN_SPAN_MS)
-    val openC = TableCurve(T.indices.map { T[it] to CS[it] }, OPEN_SPAN_MS)
+    /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
+    fun openW(ms: Float) = dense(OW, ms)
+    fun openH(ms: Float) = dense(OH, ms)
+    fun openC(ms: Float) = dense(OC, ms)
+    /** Linear lookup in a table sampled every 4 ms. */
+    fun dense(v: FloatArray, ms: Float): Float {
+        val x = (ms / 4f).coerceIn(0f, (v.size - 1).toFloat())
+        val i = x.toInt().coerceAtMost(v.size - 2)
+        return v[i] + (v[i + 1] - v[i]) * (x - i)
+    }
     /** After reaching full size the card keeps its round corners and lets them go softly (left phone ~+250..+360 ms). */
-    const val CORNER_HOLD_MS = 265f
+    const val CORNER_HOLD_MS = 285f
     const val CORNER_FADE_MS = 110f
 
     /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
@@ -376,27 +385,23 @@ object PillMotion {
      * -> 1.38 @+69 -> 1.33 @+99 -> 1.25 @+133 -> 1 @+165; height / width 2.15 -> ~1.8-1.9 -> 1.7 at the icon,
      * 1.4 @+35, 1.12 @+69, 1 by ~+125. Home stays blurred until ~+40 and is clear by ~+150.
      */
-    private val WT = floatArrayOf(0f, 18f, 34f, 51f, 68f, 84f, 101f, 118f, 135f, 151f, 170f, 188f, 205f, 223f, 239f, 269f, 303f, 335f)
-    private val WR = floatArrayOf(0.90f, 0.85f, 0.81f, 0.68f, 0.60f, 0.49f, 0.40f, 0.30f, 0.25f, 0.215f, 0.205f, 0.21f, 0.21f, 0.20f, 0.197f, 0.187f, 0.175f, 0.137f)
-    private val wRef = TableCurve(WT.indices.map { WT[it] to WR[it] }, CLOSE_END_TAU)
-    private val aRef = TableCurve(listOf(0f to 2.15f, 18f to 2.09f, 34f to 2.02f, 51f to 1.98f, 68f to 1.88f, 84f to 1.82f, 101f to 1.85f,
-        118f to 1.88f, 135f to 1.8f, 151f to 1.72f, 170f to 1.7f, 188f to 1.58f, 205f to 1.4f, 223f to 1.25f, 239f to 1.12f, 269f to 1.04f, 295f to 1f, 335f to 1f), CLOSE_END_TAU)
-    /** Centre progress (release point -> slot) along the same clock. */
-    private val cRef = TableCurve(listOf(0f to 0f, 51f to 0.05f, 84f to 0.15f, 118f to 0.25f, 151f to 0.4f, 170f to 0.47f, 188f to 0.58f,
-        205f to 0.68f, 239f to 0.76f, 269f to 0.83f, 303f to 0.93f, 335f to 1f), CLOSE_END_TAU)
-    const val CLOSE_END_TAU = 335f
+    // Smoothing-spline fits of those points (end at the slot with zero velocity at 350): every frame's
+    // step now changes smoothly, with a soft settle instead of a hard stop. Width in screen fractions.
+    private val CW = floatArrayOf(0.9000f, 0.8929f, 0.8842f, 0.8739f, 0.8621f, 0.8487f, 0.8338f, 0.8174f, 0.7995f, 0.7802f, 0.7597f, 0.7381f, 0.7155f, 0.6921f, 0.6680f, 0.6434f, 0.6185f, 0.5933f, 0.5680f, 0.5427f, 0.5174f, 0.4925f, 0.4679f, 0.4438f, 0.4203f, 0.3976f, 0.3758f, 0.3550f, 0.3354f, 0.3170f, 0.3000f, 0.2844f, 0.2703f, 0.2578f, 0.2467f, 0.2371f, 0.2290f, 0.2223f, 0.2168f, 0.2125f, 0.2093f, 0.2071f, 0.2056f, 0.2048f, 0.2045f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2044f, 0.2043f, 0.2034f, 0.2025f, 0.2014f, 0.2003f, 0.1992f, 0.1980f, 0.1967f, 0.1953f, 0.1939f, 0.1923f, 0.1906f, 0.1887f, 0.1866f, 0.1843f, 0.1817f, 0.1789f, 0.1758f, 0.1724f, 0.1689f, 0.1651f, 0.1613f, 0.1574f, 0.1535f, 0.1499f, 0.1465f, 0.1436f, 0.1412f, 0.1393f, 0.1381f, 0.1373f, 0.1370f, 0.1370f)
+    private val CA = floatArrayOf(2.1500f, 2.1370f, 2.1235f, 2.1094f, 2.0949f, 2.0798f, 2.0642f, 2.0482f, 2.0319f, 2.0154f, 1.9986f, 1.9819f, 1.9653f, 1.9490f, 1.9332f, 1.9182f, 1.9043f, 1.8916f, 1.8804f, 1.8709f, 1.8631f, 1.8569f, 1.8523f, 1.8490f, 1.8467f, 1.8451f, 1.8438f, 1.8424f, 1.8405f, 1.8377f, 1.8340f, 1.8290f, 1.8227f, 1.8151f, 1.8063f, 1.7961f, 1.7848f, 1.7722f, 1.7584f, 1.7432f, 1.7265f, 1.7082f, 1.6880f, 1.6657f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
+    private val CC = floatArrayOf(0.0000f, 0.0000f, 0.0000f, 0.0007f, 0.0027f, 0.0055f, 0.0091f, 0.0135f, 0.0188f, 0.0248f, 0.0316f, 0.0391f, 0.0473f, 0.0562f, 0.0657f, 0.0757f, 0.0862f, 0.0970f, 0.1082f, 0.1197f, 0.1314f, 0.1433f, 0.1554f, 0.1677f, 0.1802f, 0.1929f, 0.2058f, 0.2191f, 0.2328f, 0.2469f, 0.2614f, 0.2764f, 0.2920f, 0.3081f, 0.3247f, 0.3419f, 0.3597f, 0.3780f, 0.3968f, 0.4161f, 0.4359f, 0.4562f, 0.4768f, 0.4977f, 0.5188f, 0.5399f, 0.5609f, 0.5815f, 0.6015f, 0.6208f, 0.6392f, 0.6566f, 0.6728f, 0.6878f, 0.7017f, 0.7145f, 0.7264f, 0.7373f, 0.7476f, 0.7573f, 0.7667f, 0.7759f, 0.7850f, 0.7942f, 0.8036f, 0.8134f, 0.8236f, 0.8342f, 0.8452f, 0.8568f, 0.8687f, 0.8808f, 0.8932f, 0.9056f, 0.9180f, 0.9300f, 0.9416f, 0.9525f, 0.9626f, 0.9717f, 0.9796f, 0.9862f, 0.9915f, 0.9953f, 0.9979f, 0.9994f, 0.9999f, 1.0000f)
+    const val CLOSE_END_TAU = 350f
     const val CLOSE_ICON_TAU = 170f
-    private fun tf(t: Float) = (t / CLOSE_END_TAU).coerceIn(0f, 1f)
     /** On-screen width (px) at [tau]: screen fractions mapped onto this screen while big, icon tiles when small. */
     fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
-        val w = wRef.getInterpolation(tf(tau))
+        val w = dense(CW, tau)
         val k = ((w - 0.25f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val big = (0.042f + 0.958f * w) * screenW
         val small = tile * w / 0.137f
         return small + (big - small) * k
     }
-    fun closeAspect(tau: Float): Float = aRef.getInterpolation(tf(tau))
-    fun closeCentre(tau: Float): Float = cRef.getInterpolation(tf(tau))
+    fun closeAspect(tau: Float): Float = dense(CA, tau)
+    fun closeCentre(tau: Float): Float = dense(CC, tau)
     /** Where on the curve a card [w] px wide is. */
     fun closeTau0(w: Float, screenW: Float, tile: Float): Float {
         var t = 0f

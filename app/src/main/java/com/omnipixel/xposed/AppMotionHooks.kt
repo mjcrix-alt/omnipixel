@@ -150,7 +150,7 @@ object AppMotionHooks {
                             closeSizeRatio = 10f; closeHeldK = 1f
                             closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
                         }
-                        val now = android.os.SystemClock.uptimeMillis()
+                        val now = frameMs()
                         // ColorOS close: drive size and position from the measured curve (OppoMotion.close),
                         // starting where this card's width sits on it, instead of Pixel's springs.
                         val st = closeTraj.getOrPut(o) {
@@ -253,7 +253,7 @@ object AppMotionHooks {
                             if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
                             val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
                             val dist = kotlin.math.hypot(cur.centerX() - tgt.centerX(), cur.centerY() - tgt.centerY()) / h
-                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK((it.tau0 ?: 0f) + (android.os.SystemClock.uptimeMillis() - it.t0).toFloat()) }
+                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK((it.tau0 ?: 0f) + (frameMs() - it.t0).toFloat()) }
                                 ?: (1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist))
                             depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
                             scheduleBlurFade()
@@ -449,7 +449,7 @@ object AppMotionHooks {
                 val prog = (p.args[0] as? Float) ?: return@after
                 // Pixel sends a few frames at progress 0 (~30 ms) before the launch moves: the reference's
                 // home starts blurring ~35 ms before its pill shows, so the blur starts with those.
-                val t0 = openBlurT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
+                val t0 = openBlurT0.getOrPut(l) { frameMs() }
                 // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
                 // keeps a bright blurred home behind the growing app.
                 if (prog >= 1f) {
@@ -458,7 +458,7 @@ object AppMotionHooks {
                     dl.removeCallbacks(prepareFaceLater); dl.postDelayed(prepareFaceLater, 500L)
                     return@after
                 }
-                val r = Motion.openHomeBlur(android.os.SystemClock.uptimeMillis() - t0) *
+                val r = Motion.openHomeBlur(frameMs() - t0) *
                     Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
                 setOpenBlur(dl, fv, r)
             })
@@ -627,6 +627,14 @@ object AppMotionHooks {
         val name = sf.toString()
         homeTasks().any { name.contains("Task=$it#") }
     }
+
+    /**
+     * The current frame's vsync time (ms). Geometry from the callback's wall clock jittered by however
+     * late the main thread ran that frame, so equal frames got unequal steps (judder); the vsync clock
+     * steps exactly one frame (11.1 ms at 90 Hz) every frame.
+     */
+    private fun frameMs(): Long = runCatching { (XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameTimeNanos") as Long) / 1_000_000L }
+        .getOrElse { android.os.SystemClock.uptimeMillis() }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
 
@@ -981,7 +989,7 @@ object AppMotionHooks {
         val icon = android.graphics.RectF(XposedHelpers.getObjectField(l, "val\$launcherIconBounds") as android.graphics.RectF)
         (XposedHelpers.getObjectField(l, "val\$dragLayerBounds") as? IntArray)?.let { icon.offset(it[0].toFloat(), it[1].toFloat()) }
         if (win.width() <= 0 || win.height() <= 0 || icon.width() <= 0f) return null
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = frameMs()
         if (prog <= 0f && l !in pillT0) {
             // Before the launch moves: the window stays hidden behind the icon.
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
@@ -990,15 +998,17 @@ object AppMotionHooks {
         val t0 = pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
-        val el = (now - t0).toFloat().let { if (it > 0f) it + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS else it }
+        // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
+        // that frame gradually over the first ~120 ms (a jump of a whole frame at once read as a stutter).
+        val el = (now - t0).toFloat().let { e -> val k = (e / 120f).coerceIn(0f, 1f); e + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS * k * k * (3f - 2f * k) }
         val u = (el / com.omnipixel.shared.PillMotion.OPEN_SPAN_MS).coerceIn(0f, 1f)
         val pm = com.omnipixel.shared.PillMotion
         val W = win.width().toFloat(); val H = win.height().toFloat()
         // Absolute screen fractions (never smaller than the icon), centre gliding from the icon to the screen's.
-        val w = maxOf(icon.width(), W * pm.openW.getInterpolation(u)).coerceAtMost(W)
-        val h = maxOf(icon.height(), H * pm.openH.getInterpolation(u)).coerceAtMost(H)
+        val w = (W * pm.openW(el)).coerceAtMost(W)
+        val h = (H * pm.openH(el)).coerceAtMost(H)
         val wp = ((w - icon.width()) / (W - icon.width()).coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val c = pm.openC.getInterpolation(u)
+        val c = pm.openC(el)
         val cx0 = icon.centerX() + (win.exactCenterX() - icon.centerX()) * c
         val cy0 = icon.centerY() + (win.exactCenterY() - icon.centerY()) * c
         // Stay on screen (dock icons, edge columns).
@@ -1007,7 +1017,7 @@ object AppMotionHooks {
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
-        val fadeIn = (el / 16f).coerceIn(0f, 1f)
+        val fadeIn = (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
         pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
