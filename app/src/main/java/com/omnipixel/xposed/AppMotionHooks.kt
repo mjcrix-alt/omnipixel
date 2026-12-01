@@ -112,11 +112,19 @@ object AppMotionHooks {
                     log("stock springs: x=${f("stiffnessX")}/${f("dampingX")} y=${f("stiffnessY")}/${f("dampingY")} size=${f("rectStiffness")}")
                 }
                 Motion.refreshStyle()
-                XposedHelpers.setFloatField(c, "dampingX", f("dampingX") * Motion.CLOSE_DAMPING)
-                XposedHelpers.setFloatField(c, "dampingY", f("dampingY") * Motion.CLOSE_DAMPING)
-                XposedHelpers.setFloatField(c, "stiffnessX", f("stiffnessX") * Motion.CLOSE_POSITION_STIFFNESS)
-                XposedHelpers.setFloatField(c, "stiffnessY", f("stiffnessY") * Motion.CLOSE_POSITION_STIFFNESS)
-                XposedHelpers.setFloatField(c, "rectStiffness", f("rectStiffness") * Motion.CLOSE_SIZE_STIFFNESS)
+                // Debug tuning: setprop debug.omnipixel.close "pos,size,damping" (with the trace on).
+                val o = if (trace()) runCatching {
+                    (XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.close", "") as String)
+                        .split(",").map { it.trim().toFloat() }.takeIf { it.size == 3 }
+                }.getOrNull() else null
+                val pos = o?.get(0) ?: Motion.CLOSE_POSITION_STIFFNESS
+                val size = o?.get(1) ?: Motion.CLOSE_SIZE_STIFFNESS
+                val damp = o?.get(2) ?: Motion.CLOSE_DAMPING
+                XposedHelpers.setFloatField(c, "dampingX", f("dampingX") * damp)
+                XposedHelpers.setFloatField(c, "dampingY", f("dampingY") * damp)
+                XposedHelpers.setFloatField(c, "stiffnessX", f("stiffnessX") * pos)
+                XposedHelpers.setFloatField(c, "stiffnessY", f("stiffnessY") * pos)
+                XposedHelpers.setFloatField(c, "rectStiffness", f("rectStiffness") * size)
             })
         }
         safely("appCloseShape") {
@@ -163,7 +171,7 @@ object AppMotionHooks {
                             val c = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
                             val now = android.os.SystemClock.uptimeMillis()
                             if (now - closeT0 > 1500L) closeT0 = now
-                            log("trace close +${now - closeT0} id=${System.identityHashCode(p.thisObject) % 1000} prog=${XposedHelpers.getFloatField(p.thisObject, "mCurrentScaleProgress")} w=${c.width().toInt()} h=${c.height().toInt()} cx=${c.centerX().toInt()} cy=${c.centerY().toInt()} blurK=$closeHeldK alpha=$lastAlpha")
+                            log("trace close +${now - closeT0} id=${System.identityHashCode(p.thisObject) % 1000} prog=${XposedHelpers.getFloatField(p.thisObject, "mCurrentScaleProgress")} w=${c.width().toInt()} h=${c.height().toInt()} cx=${c.centerX().toInt()} cy=${c.centerY().toInt()} blurK=$closeHeldK alpha=$lastAlpha ${homeState()}")
                         }
                         val saved = p.getObjectExtra("start") as? android.graphics.RectF
                         if (saved != null) (XposedHelpers.getObjectField(p.thisObject, "mStartRect") as android.graphics.RectF).set(saved)
@@ -171,7 +179,9 @@ object AppMotionHooks {
                             val cur = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
                             val tgt = XposedHelpers.getObjectField(p.thisObject, "mTargetRect") as android.graphics.RectF
                             if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
-                            closeHeldK = 1f - Motion.closeBlurOut(closeSizeRatio)
+                            val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
+                            val dist = kotlin.math.hypot(cur.centerX() - tgt.centerX(), cur.centerY() - tgt.centerY()) / h
+                            closeHeldK = 1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist)
                             depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
                             scheduleBlurFade()
                         }
@@ -304,6 +314,38 @@ object AppMotionHooks {
                 p.result = shift
             })
         }
+        safely("homeStill") {
+            // ColorOS keeps the home at full size behind an app (blurred); Pixel shrinks it to ~0.85 in
+            // the "app in front" state and zooms it back over ~500 ms on every close, so the icon slot
+            // drifted under the landing tile. Full size, no shift, for that state.
+            val sat = XposedHelpers.findClass("com.android.launcher3.LauncherState\$ScaleAndTranslation", cl)
+            val hook = after { p ->
+                if (!Motion.appMotion || p.thisObject.javaClass.simpleName != "BackgroundAppState") return@after
+                p.result = XposedHelpers.newInstance(sat, 1f, 0f)
+            }
+            var n = 0
+            for (c in listOf("com.android.launcher3.LauncherState", "com.android.launcher3.uioverrides.states.OverviewState"))
+                for (m in listOf("getWorkspaceScaleAndTranslation", "getHotseatScaleAndTranslation"))
+                    n += XposedBridge.hookAllMethods(XposedHelpers.findClass(c, cl), m, hook).size
+            check(n > 0) { "scale-and-translation methods not found" }
+        }
+        safely("homeNoZoom") {
+            // The zoom itself is ScalingWorkspaceRevealAnim (every swipe home): workspace and hotseat
+            // 0.85 -> 1 over ~1 s. Keep the from-value at the to-value while it is being built.
+            val reveal = XposedHelpers.findClass("com.android.quickstep.util.ScalingWorkspaceRevealAnim", cl)
+            XposedBridge.hookAllConstructors(reveal, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) { buildingReveal = Motion.appMotion }
+                override fun afterHookedMethod(p: MethodHookParam) { buildingReveal = false }
+            })
+            val pending = XposedHelpers.findClass("com.android.launcher3.anim.PendingAnimation", cl)
+            XposedBridge.hookAllMethods(pending, "addFloat", before { p ->
+                if (!buildingReveal || p.args.size != 5) return@before
+                val prop = p.args[1] as? android.util.Property<*, *> ?: return@before
+                if (!prop.name.orEmpty().contains("scale", ignoreCase = true)) return@before
+                if (!loggedReveal) { loggedReveal = true; log("home reveal: ${prop.name} ${p.args[2]} -> ${p.args[3]} held at ${p.args[3]}") }
+                p.args[2] = p.args[3]
+            })
+        }
         safely("tileShape") {
             // The flying icon keeps the icon's own shape (ColorOS: the squircle grows into a rounded
             // card). With a path-based icon shape (the owner's rounded squares) Pixel's reveal morphed
@@ -341,13 +383,21 @@ object AppMotionHooks {
                 val l = p.thisObject
                 fun v(n: String) = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, n), "value") }.getOrDefault(Float.NaN)
                 val t0 = openT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
-                log("trace open +${android.os.SystemClock.uptimeMillis() - t0} p=${p.args[0]} scale=${v("mIconScaleToFitScreen")} cw=${v("mCropRectWidth")} ch=${v("mCropRectHeight")} dx=${v("mDx")} dy=${v("mDy")} ia=${v("mIconAlpha")} blur=${v("mBlurRadius")} depth=${depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() }} cb=${depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() }}")
+                log("trace open +${android.os.SystemClock.uptimeMillis() - t0} p=${p.args[0]} scale=${v("mIconScaleToFitScreen")} cw=${v("mCropRectWidth")} ch=${v("mCropRectHeight")} dx=${v("mDx")} dy=${v("mDy")} ia=${v("mIconAlpha")} blur=${v("mBlurRadius")} depth=${depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() }} cb=${depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() }} ${homeState()}")
             })
         }
         log("installed")
     }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
+    @Volatile private var buildingReveal = false
+    private var loggedReveal = false
+
+    private fun homeState(): String = runCatching {
+        val l = XposedHelpers.getObjectField(depthCtl ?: return "", "mContainer")
+        fun d(v: Any?): String = (v as? android.view.View)?.let { "s=${"%.3f".format(it.scaleX)} ty=${it.translationY.toInt()} a=${"%.2f".format(it.alpha)}" } ?: "-"
+        "ws[${d(XposedHelpers.getObjectField(l, "mWorkspace"))}] hs[${d(XposedHelpers.getObjectField(l, "mHotseat"))}]"
+    }.getOrElse { "home?" }
     private val shapeRatio = java.util.WeakHashMap<Any, Float>()
     private var loggedShape = false
 

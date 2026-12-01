@@ -25,9 +25,9 @@ object Motion {
         val name: String, val openMs: Long, val openPosition: SpringCurve, val openSize: SpringCurve,
         val closePos: Float, val closeSize: Float, val closeDamping: Float,
     )
-    private val FAST = Style("fast", 440L, SpringCurve(13f, 0.92f), SpringCurve(7.6f, 1.0f), 0.7f, 1.8f, 1f)
-    private val SOFT = Style("soft", 600L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 0.5f, 1.1f, 1f)
-    private val FLUID = Style("fluid", 560L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 0.55f, 1.3f, 0.82f)
+    private val FAST = Style("fast", 440L, SpringCurve(13f, 0.92f), SpringCurve(7.6f, 1.0f), 3.2f, 2.4f, 1f)
+    private val SOFT = Style("soft", 600L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 2.2f, 1.7f, 1f)
+    private val FLUID = Style("fluid", 560L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 3.2f, 2.4f, 0.85f)
     @Volatile var style: Style = FAST; private set
     /** Set from OmniPixel's settings (App animations > Animation style) in the launcher process. */
     fun setStyle(index: Int) { style = when (index) { 1 -> SOFT; 2 -> FLUID; else -> FAST } }
@@ -134,7 +134,20 @@ object Motion {
         return k * k * (3f - 2f * k)
     }
 
-    /** App close: softer position springs and a stiffer size spring make the window curve home. */
+    /**
+     * App close: how far home may un-blur when the tile's centre is [d] (fraction of the screen
+     * height) from its slot: none while it is still travelling (a dock icon is a long way down).
+     */
+    fun closeBlurNear(d: Float): Float {
+        val k = ((0.14f - d) / 0.11f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+
+    /**
+     * App close springs (x stock): measured on the 7a with the home held still, fast/fluid land at
+     * ~1.1x the icon ~130 ms after release and settle by ~180 ms (ColorOS notes_close: ~125 / ~195 ms),
+     * position and size arriving together (a dock icon no longer crawls the last stretch).
+     */
     val CLOSE_POSITION_STIFFNESS get() = style.closePos
     val CLOSE_SIZE_STIFFNESS get() = style.closeSize
     val CLOSE_DAMPING get() = style.closeDamping
