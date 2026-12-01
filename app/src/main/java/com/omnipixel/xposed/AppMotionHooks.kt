@@ -140,13 +140,43 @@ object AppMotionHooks {
                     try {
                         val o = p.thisObject
                         if (!Motion.appMotion || o !in closeAnims) return
-                        val prog = XposedHelpers.getFloatField(o, "mCurrentScaleProgress")
                         if (closeAnim?.get() !== o) {
                             closeAnim = java.lang.ref.WeakReference(o)
                             closeSizeRatio = 10f; closeHeldK = 1f
                             closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
                         }
-                        closeProgress = prog; lastCloseFrame = android.os.SystemClock.uptimeMillis()
+                        val now = android.os.SystemClock.uptimeMillis()
+                        // ColorOS close: drive size and position from the measured curve (OppoMotion.close),
+                        // starting where this card's width sits on it, instead of Pixel's springs.
+                        val st = closeTraj.getOrPut(o) {
+                            val sr = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
+                            val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels.coerceAtLeast(1)
+                            val u0 = com.omnipixel.shared.OppoMotion.closeStartFor(sr.width() / sw)
+                            Traj(now, u0, com.omnipixel.shared.OppoMotion.close.getInterpolation(u0), sr.centerX(), sr.centerY())
+                        }
+                        val u = (st.u0 + (now - st.t0) / com.omnipixel.shared.OppoMotion.CLOSE_MS).coerceAtMost(1f)
+                        val c = com.omnipixel.shared.OppoMotion.close.getInterpolation(u)
+                        val tp = if (st.p0 >= 0.999f) 1f else ((c - st.p0) / (1f - st.p0)).coerceIn(0f, 1f)
+                        run {
+                            val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
+                            val start = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
+                            val cx = st.cx + (target.centerX() - st.cx) * tp
+                            val cy = st.cy + (target.centerY() - st.cy) * tp
+                            val h = start.height() + (target.height() - start.height()) * Motion.closeHeight(tp)
+                            XposedHelpers.setFloatField(o, "mCurrentScaleProgress", tp)
+                            XposedHelpers.setFloatField(o, "mCurrentCenterX", cx)
+                            val y = when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - h / 2; 2 -> cy + h / 2; else -> cy }
+                            XposedHelpers.setFloatField(o, "mCurrentY", y)
+                            // Done: finish the springs instead of waiting for them (they are slowed to outlast us).
+                            if (u >= 1f && !st.ended) {
+                                st.ended = true
+                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                    runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
+                                }, 24L)
+                            }
+                        }
+                        val prog = tp
+                        closeProgress = prog; lastCloseFrame = now
                         if (prog <= 0.001f || prog >= 0.98f) return
                         val start = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
                         val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
@@ -291,6 +321,8 @@ object AppMotionHooks {
                 val fv = runCatching { XposedHelpers.getObjectField(l, "val\$floatingView") }.getOrNull() as? android.view.View ?: return@after
                 val dl = fv.parent as? android.view.ViewGroup ?: return@after
                 val prog = (p.args[0] as? Float) ?: return@after
+                // Pixel sends a few frames at progress 0 before the launch moves: start with the icon's pop.
+                if (prog <= 0f && l !in openBlurT0) return@after
                 val t0 = openBlurT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
                 // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
                 // keeps a bright blurred home behind the growing app.
@@ -310,7 +342,14 @@ object AppMotionHooks {
                 if (!Motion.appMotion) return@after
                 val d = (p.args[0] as Float).coerceAtLeast(0f)
                 val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
-                val shift = Motion.dragShift(d * 2400f / h)
+                val target = Motion.dragShift(d * 2400f / h)
+                // ColorOS: the card trails the finger a little, so a quick flick lets go of a big card
+                // and the whole shrink plays after release (OppoMotion.DRAG_LAG_MS).
+                val now = android.os.SystemClock.uptimeMillis()
+                val dt = (now - dragAt).toFloat()
+                val shift = if (dragAt == 0L || dt > 200f || d < 4f) target
+                    else dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
+                dragShift = shift; dragAt = now
                 if (trace()) log("trace drag d=${d.toInt()} stock=${p.result} -> $shift L=${XposedHelpers.getIntField(p.thisObject, "mTransitionDragLength")}")
                 p.result = shift
             })
@@ -402,6 +441,10 @@ object AppMotionHooks {
     }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
+    private class Traj(val t0: Long, val u0: Float, val p0: Float, val cx: Float, val cy: Float) { var ended = false }
+    private val closeTraj = java.util.WeakHashMap<Any, Traj>()
+    private var dragShift = 0f
+    private var dragAt = 0L
     @Volatile private var buildingReveal = false
     private var loggedReveal = false
 

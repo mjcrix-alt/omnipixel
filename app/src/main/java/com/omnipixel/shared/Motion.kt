@@ -25,21 +25,21 @@ object Motion {
         val name: String, val openMs: Long, val openPosition: SpringCurve, val openSize: SpringCurve,
         val closePos: Float, val closeSize: Float, val closeDamping: Float,
     )
-    private val FAST = Style("fast", 440L, SpringCurve(13f, 0.92f), SpringCurve(7.6f, 1.0f), 3.2f, 2.4f, 1f)
-    private val SOFT = Style("soft", 600L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 2.2f, 1.7f, 1f)
-    private val FLUID = Style("fluid", 560L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 3.2f, 2.4f, 0.85f)
+    private val FAST = Style("fast", 440L, SpringCurve(13f, 0.92f), SpringCurve(7.6f, 1.0f), 0.6f, 0.6f, 1f)
+    private val SOFT = Style("soft", 560L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 0.5f, 0.5f, 1f)
+    private val FLUID = Style("fluid", 440L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 0.6f, 0.6f, 1f)
     @Volatile var style: Style = FAST; private set
     /** Set from OmniPixel's settings (App animations > Animation style) in the launcher process. */
     fun setStyle(index: Int) { style = when (index) { 1 -> SOFT; 2 -> FLUID; else -> FAST } }
     fun refreshStyle(): Style = style
 
     /** App open: position settles quickly (~45 % of the launch)… */
-    val openPosition get() = style.openPosition
+    val openPosition: Interpolator get() = OppoMotion.open
     /**
      * …size more slowly, so a small app card reaches the middle first (fast/soft: critically damped,
      * no overshoot, as measured on ColorOS).
      */
-    val openSize: Interpolator get() = popped.getOrPut(style) { PoppedCurve(style.openSize) }
+    val openSize: Interpolator get() = OppoMotion.open
     private val popped = java.util.concurrent.ConcurrentHashMap<Style, Interpolator>()
 
     /**
@@ -75,8 +75,8 @@ object Motion {
     /** Size progress (icon -> full) at which the crossfade starts / ends (card ~0.3 / ~0.5 screen wide). */
     // ColorOS (open_notes): app content 30 % at +48 ms, 100 % at +116 ms after launch start = size
     // progress ~0.23 -> ~0.62 on [openSize]. Earlier (0.16 -> 0.40, ~35 ms) read as the app popping in.
-    private const val ICON_FADE_FROM = 0.22f
-    private const val ICON_FADE_TO = 0.62f
+    private const val ICON_FADE_FROM = 0.24f
+    private const val ICON_FADE_TO = 0.50f
 
     /**
      * App open: home blur. The flying icon tile lives in the launcher window, under the launch's blur
@@ -145,8 +145,8 @@ object Motion {
      * the close began: a slow drag lets go at ~0.5, so the fade then starts just below that.
      */
     fun closeIconInWidth(w: Float, start: Float = 1f): Float {
-        val from = minOf(0.58f, start - 0.04f)
-        val to = (from - 0.18f).coerceAtLeast(0.24f)
+        val from = minOf(OppoMotion.CLOSE_FADE_FROM, start - 0.04f)
+        val to = minOf(OppoMotion.CLOSE_FADE_TO, from - 0.12f).coerceAtLeast(0.24f)
         val k = ((from - w) / (from - to)).coerceIn(0f, 1f)
         return k * k * (3f - 2f * k)
     }
@@ -197,4 +197,74 @@ class SpringCurve(private val omega: Float, private val zeta: Float) : Interpola
         val end = ((x - 0.9) / 0.1).coerceIn(0.0, 1.0)
         return (v * (1 - end) + end).toFloat()
     }
+}
+
+/**
+ * A monotone curve through measured (ms, progress) points, as an Interpolator over [totalMs]
+ * (Fritsch-Carlson cubic, so it never overshoots between points).
+ */
+class TableCurve(points: List<Pair<Float, Float>>, totalMs: Float) : Interpolator {
+    private val x = points.map { it.first / totalMs }.toFloatArray()
+    private val y = points.map { it.second }.toFloatArray()
+    private val m = FloatArray(x.size)
+    init {
+        val n = x.size
+        val d = FloatArray(n - 1) { (y[it + 1] - y[it]) / (x[it + 1] - x[it]) }
+        m[0] = d[0]; m[n - 1] = d[n - 2]
+        for (i in 1 until n - 1) m[i] = if (d[i - 1] * d[i] <= 0f) 0f else (d[i - 1] + d[i]) / 2f
+        for (i in 0 until n - 1) {
+            if (d[i] == 0f) { m[i] = 0f; m[i + 1] = 0f; continue }
+            val a = m[i] / d[i]; val b = m[i + 1] / d[i]
+            val s = a * a + b * b
+            if (s > 9f) { val t = 3f / kotlin.math.sqrt(s); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i] }
+        }
+    }
+    override fun getInterpolation(t: Float): Float {
+        if (t <= x[0]) return y[0]
+        if (t >= x[x.size - 1]) return y[y.size - 1]
+        var i = 0
+        while (t > x[i + 1]) i++
+        val h = x[i + 1] - x[i]; val u = (t - x[i]) / h
+        val h00 = 2 * u * u * u - 3 * u * u + 1; val h10 = u * u * u - 2 * u * u + u
+        val h01 = -2 * u * u * u + 3 * u * u; val h11 = u * u * u - u * u
+        return h00 * y[i] + h10 * h * m[i] + h01 * y[i + 1] + h11 * h * m[i + 1]
+    }
+}
+
+/**
+ * ColorOS app motion measured frame by frame from reference/coloros/recordings/launcher/
+ * open_notes_flick.mp4 (2026-12-01).
+ */
+object OppoMotion {
+    /**
+     * Open: icon -> full-screen progress (card width), ms from the icon starting to grow: a pop to
+     * ~1.8x the icon in ~10 ms, a slow phase while the app fades in, a fast expansion, then the last
+     * few percent (margins and corners) closing slowly.
+     */
+    const val OPEN_MS = 440f
+    val open = TableCurve(listOf(0f to 0f, 10f to 0.20f, 28f to 0.29f, 45f to 0.36f, 77f to 0.47f, 108f to 0.71f,
+        140f to 0.85f, 169f to 0.92f, 238f to 0.955f, 330f to 0.985f, 440f to 1f), OPEN_MS)
+
+    /** Close: card width (fraction of the screen) over ms from the first movement. */
+    const val CLOSE_MS = 240f
+    private val closeW = listOf(0f to 0.96f, 10f to 0.90f, 20f to 0.82f, 30f to 0.74f, 45f to 0.66f, 64f to 0.59f,
+        86f to 0.50f, 108f to 0.45f, 135f to 0.39f, 165f to 0.31f, 190f to 0.24f, 215f to 0.205f, 240f to 0.19f)
+    /** Normalised close progress (0 = full screen, 1 = icon) over the 240 ms. */
+    val close = TableCurve(closeW.map { it.first to (0.96f - it.second) / (0.96f - 0.19f) }, CLOSE_MS)
+
+    /** Where on the close curve (0..1 of its time) a card [w] of the screen wide sits. */
+    fun closeStartFor(w: Float): Float {
+        if (w >= 0.96f) return 0f
+        val p = (0.96f - w) / (0.96f - 0.19f)
+        var lo = 0f; var hi = 1f
+        repeat(20) { val mid = (lo + hi) / 2; if (close.getInterpolation(mid) < p) lo = mid else hi = mid }
+        return lo
+    }
+
+    /** Close crossfade: app fully visible at 0.70 wide, pure icon tile by 0.46 (ColorOS +59..+138 ms). */
+    const val CLOSE_FADE_FROM = 0.70f
+    const val CLOSE_FADE_TO = 0.46f
+
+    /** Drag: the card lags the finger with this time constant (a quick flick lets go of a big card). */
+    const val DRAG_LAG_MS = 110f
 }
