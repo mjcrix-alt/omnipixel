@@ -36,6 +36,8 @@ object AppMotionHooks {
             val n = XposedBridge.hookAllConstructors(XposedHelpers.findClass(LAUNCH_LISTENER, cl), after { p ->
                 if (!Motion.appMotion) return@after
                 val l = p.thisObject
+                val st = Motion.refreshStyle()
+                if (st.name != loggedStyle) { loggedStyle = st.name; log("motion style: ${st.name}") }
                 POSITION.forEach { setCurve(l, it, Motion.openPosition) }
                 SIZE.forEach { setCurve(l, it, Motion.openSize) }
                 setCurve(l, "mIconAlpha", Motion.openIconAlpha)
@@ -103,6 +105,9 @@ object AppMotionHooks {
                     loggedSprings = true
                     log("stock springs: x=${f("stiffnessX")}/${f("dampingX")} y=${f("stiffnessY")}/${f("dampingY")} size=${f("rectStiffness")}")
                 }
+                Motion.refreshStyle()
+                XposedHelpers.setFloatField(c, "dampingX", f("dampingX") * Motion.CLOSE_DAMPING)
+                XposedHelpers.setFloatField(c, "dampingY", f("dampingY") * Motion.CLOSE_DAMPING)
                 XposedHelpers.setFloatField(c, "stiffnessX", f("stiffnessX") * Motion.CLOSE_POSITION_STIFFNESS)
                 XposedHelpers.setFloatField(c, "stiffnessY", f("stiffnessY") * Motion.CLOSE_POSITION_STIFFNESS)
                 XposedHelpers.setFloatField(c, "rectStiffness", f("rectStiffness") * Motion.CLOSE_SIZE_STIFFNESS)
@@ -256,6 +261,7 @@ object AppMotionHooks {
     }
     private val openListeners = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
     private var loggedOpen = false
+    private var loggedStyle = ""
     private var loggedHome = false
     @Volatile private var openHomePending = false
     private val closeAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())

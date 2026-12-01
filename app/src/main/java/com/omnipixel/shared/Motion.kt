@@ -14,16 +14,45 @@ object Motion {
     /** "App animations" switch (read in the launcher process from OmniPixel's settings). */
     @Volatile var appMotion = true
 
-    /** App open: position settles quickly (~45 % of the launch)… */
-    val openPosition = SpringCurve(omega = 13f, zeta = 0.92f)
     /**
-     * …size more slowly, so a small app card reaches the middle first. Critically damped: ColorOS's
-     * open has no overshoot (the card never grows past the screen edge and settles back).
+     * Motion style, switchable without a reinstall for A/B by feel (owner: "faster, not smoother"):
+     * `setprop persist.omnipixel.motion fast|soft|fluid` (root), read at each animation start.
+     * - fast: ColorOS's measured timing (440 ms, critically damped);
+     * - soft: the same shapes stretched (600 ms open, slower close);
+     * - fluid: springier (560 ms open with a ~1-2 % settle, close lands with a little give).
      */
-    val openSize = SpringCurve(omega = 7.6f, zeta = 1.0f)
+    class Style(
+        val name: String, val openMs: Long, val openPosition: SpringCurve, val openSize: SpringCurve,
+        val closePos: Float, val closeSize: Float, val closeDamping: Float,
+    )
+    private val FAST = Style("fast", 440L, SpringCurve(13f, 0.92f), SpringCurve(7.6f, 1.0f), 0.7f, 1.8f, 1f)
+    private val SOFT = Style("soft", 600L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 0.5f, 1.1f, 1f)
+    private val FLUID = Style("fluid", 560L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 0.55f, 1.3f, 0.82f)
+    @Volatile var style: Style = FAST; private set
+    private var styleReadAt = 0L
+    /** Re-read the style property (at most every 500 ms). */
+    fun refreshStyle(): Style {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - styleReadAt < 500L) return style
+        styleReadAt = now
+        val v = runCatching {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java)
+                .invoke(null, "persist.omnipixel.motion", "fast") as String
+        }.getOrDefault("fast")
+        style = when (v) { "soft" -> SOFT; "fluid" -> FLUID; else -> FAST }
+        return style
+    }
+
+    /** App open: position settles quickly (~45 % of the launch)… */
+    val openPosition get() = style.openPosition
+    /**
+     * …size more slowly, so a small app card reaches the middle first (fast/soft: critically damped,
+     * no overshoot, as measured on ColorOS).
+     */
+    val openSize get() = style.openSize
 
     /** App open: the whole launch (stock Pixel 500 ms; ColorOS ~360 ms from launch start). */
-    const val OPEN_MS = 440L
+    val OPEN_MS get() = style.openMs
 
     /**
      * App open: the icon's own tile (background + glyph, stretched as the card) stays fully visible
@@ -71,8 +100,9 @@ object Motion {
     }
 
     /** App close: softer position springs and a stiffer size spring make the window curve home. */
-    const val CLOSE_POSITION_STIFFNESS = 0.7f
-    const val CLOSE_SIZE_STIFFNESS = 1.8f
+    val CLOSE_POSITION_STIFFNESS get() = style.closePos
+    val CLOSE_SIZE_STIFFNESS get() = style.closeSize
+    val CLOSE_DAMPING get() = style.closeDamping
     /** Share of the swipe-up fling velocity the closing card keeps (the rest would fling it past its icon). */
     const val CLOSE_FLING_KEEP_X = 0.5f
     const val CLOSE_FLING_KEEP_Y = 0.25f
