@@ -654,6 +654,16 @@ object AppMotionHooks {
                 }
             })
         }
+        safely("floatingIconGhost") {
+            // Back gesture home: Pixel's own flying icon (a view in the launcher, under our blur) followed
+            // Pixel's rect, not our pill, and showed as a blurred second icon beside our landing icon.
+            // While our icon face is on the pill, it isn't drawn.
+            val fiv = XposedHelpers.findClass("com.android.launcher3.views.FloatingIconView", cl)
+            XposedBridge.hookAllMethods(fiv, "dispatchDraw", before { p ->
+                if (!Motion.appMotion || faces.isEmpty()) return@before
+                if (android.os.SystemClock.uptimeMillis() - iconFaceAt < 150L) p.result = null
+            }).also { check(it.isNotEmpty()) { "FloatingIconView.dispatchDraw not found" } }
+        }
         safely("motionTrace") {
             // Debug (setprop debug.omnipixel.motion 1): per-frame open/close geometry for comparing with
             // the ColorOS measurements (reference/coloros/notes/launcher.md).
