@@ -162,8 +162,10 @@ object AppMotionHooks {
                         val SW = dm.widthPixels.toFloat().coerceAtLeast(1f); val SH = dm.heightPixels.toFloat().coerceAtLeast(1f)
                         val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
                         val start0 = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
-                        val wD = start0.width() + (target.width() - start0.width()) * tp
-                        val hD = minOf(pm.closeHeight(wD, SW, SH, target.width(), target.height()), start0.height())
+                        // Continue exactly from the drag's pill (narrowed width, Pixel's height).
+                        val w0 = start0.width() * pm.narrow(start0.width() / SW)
+                        val wD = w0 + (target.width() - w0) * tp
+                        val hD = pm.closeHeightFrom(wD, start0.height() / w0, target.width(), target.height())
                         val cx = st.cx + (target.centerX() - st.cx) * tp
                         val cy = st.cy + (target.centerY() - st.cy) * tp
                         closeIconW = target.width() / SW
@@ -293,7 +295,7 @@ object AppMotionHooks {
             XposedHelpers.findAndHookMethod(android.app.WallpaperManager::class.java, "setWallpaperZoomOut",
                 android.os.IBinder::class.java, Float::class.javaPrimitiveType, before { p ->
                     if (trace()) log("trace zoom ${p.args[1]}")
-                    if (Motion.appMotion) p.args[1] = 0f
+                    // Pill style: the wallpaper zooms with the home (left phone), so Pixel's zoom stays.
                 })
         }
         safely("appLaunchBlur") {
@@ -341,6 +343,31 @@ object AppMotionHooks {
             XposedHelpers.findAndHookMethod(props, "setWindowCrop", android.graphics.Rect::class.java, before { p -> mine(p)?.let { p.args[0] = it.crop } })
             XposedHelpers.findAndHookMethod(props, "setCornerRadius", Float::class.javaPrimitiveType, before { p -> mine(p)?.let { p.args[0] = it.radius } })
             XposedHelpers.findAndHookMethod(props, "setAlpha", Float::class.javaPrimitiveType, before { p -> if (closeFrame == null) mine(p)?.let { p.args[0] = 1f } })
+        }
+        safely("pillDrag") {
+            // While the finger is down Pixel draws the app as a cropped card (TaskViewSimulator); draw
+            // the same card as the pill instead (whole window squeezed in, narrowing as it shrinks), so
+            // letting go continues without a jump into the close's pill.
+            val tvs = XposedHelpers.findClass("com.android.quickstep.util.TaskViewSimulator", cl)
+            XposedBridge.hookAllMethods(tvs, "onBuildTargetParams", after { p ->
+                if (!Motion.appMotion || closeFrame != null || p.args.size < 1) return@after
+                val b = p.args[0] ?: return@after
+                val o = p.thisObject
+                val m = XposedHelpers.getObjectField(o, "mMatrix") as android.graphics.Matrix
+                val crop = XposedHelpers.getObjectField(o, "mTmpCropRect") as android.graphics.Rect
+                if (crop.isEmpty) return@after
+                val dm = android.content.res.Resources.getSystem().displayMetrics
+                val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
+                val r = android.graphics.RectF(crop); m.mapRect(r)
+                if (r.width() >= SW * 0.995f) return@after
+                val pm = com.omnipixel.shared.PillMotion
+                val w = r.width() * pm.narrow(r.width() / SW); val h = r.height()
+                val sx = w / SW; val sy = h / SH
+                val mm = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(r.centerX() - w / 2, r.top) }
+                XposedHelpers.callMethod(b, "setMatrix", mm)
+                XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
+                XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+            }).also { check(it.isNotEmpty()) { "onBuildTargetParams not found" } }
         }
         safely("appOpenHomeBlur") {
             // ColorOS blurs the home (icons and all) within ~40 ms of the launch, with the growing icon
@@ -498,14 +525,16 @@ object AppMotionHooks {
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
         }
         val t0 = pillT0.getOrPut(l) { now }
-        val u = ((now - t0).toFloat() / 330f).coerceIn(0f, 1f)
+        val u = ((now - t0).toFloat() / (com.omnipixel.shared.PillMotion.OPEN_SPAN_MS * com.omnipixel.shared.PillMotion.OPEN_STRETCH)).coerceIn(0f, 1f)
         val pm = com.omnipixel.shared.PillMotion
         val hp = pm.openH.getInterpolation(u); val wp = pm.openW.getInterpolation(u)
         val W = win.width().toFloat(); val H = win.height().toFloat()
         val w0 = icon.width() * pm.START_W; val h0 = icon.height()
         val w = w0 + (W - w0) * wp; val h = h0 + (H - h0) * hp
-        val cx = icon.centerX() + (win.exactCenterX() - icon.centerX()) * hp
-        val cy = icon.centerY() + (win.exactCenterY() - icon.centerY()) * hp
+        val cx = icon.centerX() + (win.exactCenterX() - icon.centerX()) * wp
+        // Grows down out of the icon: the top stays at the icon's top at first, then rises to the screen's.
+        val top = win.top + (icon.top - win.top) * pm.openTop(hp)
+        val cy = top + h / 2f
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
@@ -588,7 +617,10 @@ object AppMotionHooks {
     private fun setOpenBlur(dl: android.view.ViewGroup, fv: android.view.View, r: Float) {
         if (kotlin.math.abs(r - openBlurR) < 0.5f && openBlurred.isNotEmpty()) return
         openBlurR = r
-        val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+        val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createChainEffect(
+            android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(
+                android.graphics.ColorMatrix().apply { setSaturation(1f + (com.omnipixel.shared.PillMotion.HOME_SATURATION - 1f) * (r / (Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f)).coerceIn(0f, 1f)) })),
+            android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP))
         for (i in 0 until dl.childCount) {
             val c = dl.getChildAt(i)
             if (c === fv || c.visibility != android.view.View.VISIBLE) continue
@@ -597,7 +629,12 @@ object AppMotionHooks {
         if (trace() && r > 0.5f && !loggedViews) { loggedViews = true; log("trace blur views: " + openBlurred.joinToString { "${it.javaClass.simpleName}(a=${it.alpha} ${it.width}x${it.height})" }) }
         // The wallpaper is behind the launcher window: blur it as the launcher's depth blur does (a
         // background blur on the launcher's own surface), so the whole home blurs together.
-        setWallpaperBlur(dl, (r / Motion.OPEN_HOME_BLUR_PX * WALLPAPER_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f).toInt())
+        setWallpaperBlur(dl, (r / Motion.OPEN_HOME_BLUR_PX * com.omnipixel.shared.PillMotion.WALL_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f).toInt())
+        // The wallpaper zooms in with the home (left phone: the whole home, wallpaper too).
+        runCatching {
+            XposedHelpers.callMethod(android.app.WallpaperManager.getInstance(dl.context), "setWallpaperZoomOut", dl.windowToken,
+                (r / (Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f)).coerceIn(0f, 1f))
+        }
         // Never leave the home blurred if the launch is cut short.
         dl.removeCallbacks(clearOpenBlurLater); dl.postDelayed(clearOpenBlurLater, 1500L)
     }
