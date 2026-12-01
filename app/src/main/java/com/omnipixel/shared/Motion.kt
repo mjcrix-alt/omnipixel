@@ -25,6 +25,9 @@ object Motion {
     /** App close: softer position springs and a stiffer size spring make the window curve home. */
     const val CLOSE_POSITION_STIFFNESS = 0.7f
     const val CLOSE_SIZE_STIFFNESS = 1.8f
+    /** Share of the swipe-up fling velocity the closing card keeps (the rest would fling it past its icon). */
+    const val CLOSE_FLING_KEEP_X = 0.5f
+    const val CLOSE_FLING_KEEP_Y = 0.25f
 }
 
 /**

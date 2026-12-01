@@ -43,7 +43,21 @@ object AppMotionHooks {
         }
         safely("appClose") {
             val cfgClass = XposedHelpers.findClass(SPRING_CONFIG, cl)
-            XposedHelpers.findAndHookConstructor(XposedHelpers.findClass(SPRING_ANIM, cl), cfgClass, before { p ->
+            val springAnim = XposedHelpers.findClass(SPRING_ANIM, cl)
+            // ColorOS close: the card shrinks around where it is and glides into its icon; it never
+            // shoots up past the icon first. Pixel feeds the whole swipe-up fling velocity into the rect's
+            // position springs (the card flew to the top of the screen and dropped back): only a fraction
+            // of it is kept for ordinary app closes (island flights keep theirs).
+            XposedHelpers.findAndHookConstructor(springAnim, cfgClass, after { p ->
+                val c = p.args[0] ?: return@after
+                if (Motion.appMotion && !LauncherHooks.isIslandTarget(c)) closeAnims.add(p.thisObject)
+            })
+            XposedBridge.hookAllMethods(springAnim, "start", before { p ->
+                if (!Motion.appMotion || p.thisObject !in closeAnims) return@before
+                val v = p.args.lastOrNull() as? android.graphics.PointF ?: return@before
+                v.x *= Motion.CLOSE_FLING_KEEP_X; v.y *= Motion.CLOSE_FLING_KEEP_Y
+            })
+            XposedHelpers.findAndHookConstructor(springAnim, cfgClass, before { p ->
                 if (!Motion.appMotion) return@before
                 val c = p.args[0] ?: return@before
                 // Flights into the island have their own springs (LauncherHooks).
@@ -79,6 +93,7 @@ object AppMotionHooks {
     }
 
     private val stockBlur = java.util.WeakHashMap<Any, Boolean>()
+    private val closeAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
     private const val TRANSITION_MANAGER = "com.android.launcher3.QuickstepTransitionManager"
 
     private fun setCurve(listener: Any, field: String, curve: Interpolator) {
