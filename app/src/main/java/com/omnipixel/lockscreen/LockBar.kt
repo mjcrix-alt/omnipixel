@@ -666,26 +666,34 @@ private fun MediaBar(a: LiveActivity, m: com.omnipixel.hypercapsule.MediaState, 
             // The controls fill the lower part of the pill (owner: bigger buttons).
             Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
-                SkipGlyph(Icons.Rounded.SkipPrevious, m.previous, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
-                CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, CHIP, Color.White, px(27f), px(16f)) {
-                    haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { m.playPause() }
+                SkipGlyph(Icons.Rounded.SkipPrevious, -1f, m.previous, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
+                val play = MediaGlyphs.rememberPlayState(m.playing)
+                MediaGlyphs.PressBox(px(27f), true, {
+                    haptic(com.omnipixel.hypercapsule.Haptic.Button); play.tap(); runCatching { m.playPause() }
+                }) { pressed ->
+                    val s = MediaGlyphs.pressScale(pressed)
+                    Box(Modifier.size(px(27f)).graphicsLayer { scaleX = s; scaleY = s }.clip(CircleShape).background(CHIP), contentAlignment = Alignment.Center) {
+                        MediaGlyphs.PlayPauseMorph(play.shown, px(16f), Color.White)
+                    }
                 }
-                SkipGlyph(Icons.Rounded.SkipNext, m.next, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
+                SkipGlyph(Icons.Rounded.SkipNext, 1f, m.next, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
             }
         }
     }
 }
 
-/** Previous / next: a plain rounded glyph (19 units) at ~82 % white with a full 27-unit touch target (dimmed when unavailable). */
+/**
+ * Previous / next: a plain rounded glyph (19 units) at ~82 % white with a full 27-unit touch target
+ * (dimmed when unavailable); a tap slides it out in its direction ([dir]) while a fresh one comes in.
+ */
 @Composable
-private fun SkipGlyph(icon: ImageVector, run: (() -> Unit)?, px: (Float) -> Dp, onTap: () -> Unit) {
-    Box(
-        Modifier.size(px(27f)).clip(CircleShape)
-            .then(if (run != null) Modifier.pointerInput(run) { detectTapGestures(onTap = { onTap(); runCatching { run() } }) } else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(Color.White.copy(alpha = if (run != null) 0.82f else 0.3f)),
-            modifier = Modifier.size(px(19f)))
+private fun SkipGlyph(icon: ImageVector, dir: Float, run: (() -> Unit)?, px: (Float) -> Dp, onTap: () -> Unit) {
+    val kick = MediaGlyphs.rememberKick()
+    val launch = MediaGlyphs.kickLauncher(kick)
+    MediaGlyphs.PressBox(px(27f), run != null, { onTap(); launch(); runCatching { run?.invoke() } }) { pressed ->
+        val s = MediaGlyphs.pressScale(pressed)
+        MediaGlyphs.SkipSlide(icon, dir, kick, px(19f), Color.White.copy(alpha = if (run != null) 0.82f else 0.3f),
+            Modifier.graphicsLayer { scaleX = s; scaleY = s })
     }
 }
 

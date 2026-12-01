@@ -448,6 +448,19 @@ object LockPlayer {
 /** Phase curve: a spring with a small overshoot opening; a clean close settles without overshoot. */
 private fun ease(p: Float, closing: Boolean) = SpringCurve.phase(p, closing)
 private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+/** Player previous / next: slides out in its direction on a tap (MediaGlyphs), squeezes while pressed. */
+@Composable
+private fun PlayerSkip(icon: androidx.compose.ui.graphics.vector.ImageVector, dir: Float, size: androidx.compose.ui.unit.Dp, run: (() -> Unit)?) {
+    val kick = MediaGlyphs.rememberKick()
+    val launch = MediaGlyphs.kickLauncher(kick)
+    val haptics = com.omnipixel.hypercapsule.LocalHaptics.current
+    MediaGlyphs.PressBox(size * 1.5f, run != null, { haptics(com.omnipixel.hypercapsule.Haptic.Button); launch(); runCatching { run?.invoke() } }) { pressed ->
+        val s = MediaGlyphs.pressScale(pressed)
+        MediaGlyphs.SkipSlide(icon, dir, kick, size, Color.White.copy(alpha = if (run != null) 1f else 0.35f),
+            Modifier.graphicsLayer { scaleX = s; scaleY = s })
+    }
+}
+
 private fun phase(t: Float, from: Float, len: Float) = ((t - from) / len).coerceIn(0f, 1f)
 
 /** "01:12" (hours only when needed). */
@@ -603,13 +616,18 @@ fun PlayerLayer(c: IslandController) {
                     .graphicsLayer { alpha = 1f - LockPlayer.aodK(0f, 0.4f, 0.35f, 0.5f) },
             ) {
                 Box(Modifier.align(Alignment.Center).offset { IntOffset((-192f * sc).roundToInt(), 0) }) {
-                    GlyphButton(Icons.Rounded.SkipPrevious, dp(76f), enabled = m.previous != null) { m.previous?.invoke() }
+                    PlayerSkip(Icons.Rounded.SkipPrevious, -1f, dp(76f), m.previous)
                 }
                 Box(Modifier.align(Alignment.Center)) {
-                    GlyphButton(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, dp(84f)) { m.playPause() }
+                    val play = MediaGlyphs.rememberPlayState(m.playing)
+                    val haptics = com.omnipixel.hypercapsule.LocalHaptics.current
+                    MediaGlyphs.PressBox(dp(126f), true, { haptics(com.omnipixel.hypercapsule.Haptic.Button); play.tap(); runCatching { m.playPause() } }) { pressed ->
+                        val s = MediaGlyphs.pressScale(pressed)
+                        MediaGlyphs.PlayPauseMorph(play.shown, dp(84f), Color.White, Modifier.graphicsLayer { scaleX = s; scaleY = s; alpha = if (pressed) 0.75f else 1f })
+                    }
                 }
                 Box(Modifier.align(Alignment.Center).offset { IntOffset((192f * sc).roundToInt(), 0) }) {
-                    GlyphButton(Icons.Rounded.SkipNext, dp(76f), enabled = m.next != null) { m.next?.invoke() }
+                    PlayerSkip(Icons.Rounded.SkipNext, 1f, dp(76f), m.next)
                 }
                 Box(Modifier.align(Alignment.CenterEnd).offset { IntOffset((-28f * sc).roundToInt(), 0) }) {
                     GlyphButton(outputIcon(m.output), dp(60f), tint = Color.White.copy(alpha = 0.8f)) { c.runOutputSwitcher(a) }
