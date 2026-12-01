@@ -391,7 +391,26 @@ object AppMotionHooks {
                         pillFrame = pillGeometry(p.thisObject, (p.args[0] as? Float) ?: return)
                     } catch (t: Throwable) { log("pill open: $t") }
                 }
-                override fun afterHookedMethod(p: MethodHookParam) { pillFrame = null }
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    // The pill goes to the compositor in a transaction of its own, applied now, instead of
+                    // riding on Pixel's, which waits for the launcher's next frame: whenever that frame ran
+                    // late (the home redrawing behind the blur), the pill froze for a frame. The home and the
+                    // pill may now differ by a frame; the pill never stalls.
+                    val f = pillFrame
+                    pillFrame = null
+                    if (f == null) return
+                    runCatching {
+                        val leash = f.leash as? android.view.SurfaceControl ?: return
+                        if (!leash.isValid) return
+                        val t = android.view.SurfaceControl.Transaction()
+                        XposedHelpers.callMethod(t, "setMatrix", leash, f.matrix, FloatArray(9))
+                        XposedHelpers.callMethod(t, "setWindowCrop", leash, f.crop)
+                        XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
+                        t.setAlpha(leash, 1f)
+                        applyRim(t, leash, f)
+                        t.apply()
+                    }.onFailure { if (!loggedDirect) { loggedDirect = true; log("pill direct: $it") } }
+                }
             })
             val props = XposedHelpers.findClass("com.android.quickstep.util.SurfaceTransaction\$SurfaceProperties", cl)
             fun mine(p: XC_MethodHook.MethodHookParam): PillFrame? {
@@ -407,7 +426,13 @@ object AppMotionHooks {
                 val f = pillFrame ?: return null
                 return if (XposedHelpers.getObjectField(p.thisObject, "mSurface") === f.leash) f else null
             }
+            // Open: the pill's own transaction sets these (see onUpdate's after hook); leave them out of Pixel's.
+            fun openSkip(p: XC_MethodHook.MethodHookParam): Boolean {
+                if (closeFrame != null || mine(p) == null) return false
+                p.result = p.thisObject; return true
+            }
             XposedHelpers.findAndHookMethod(props, "setMatrix", android.graphics.Matrix::class.java, before { p ->
+                if (openSkip(p)) return@before
                 val f = mine(p) ?: return@before
                 p.args[0] = f.matrix
                 runCatching {
@@ -418,8 +443,8 @@ object AppMotionHooks {
                     applyIconFace(tx, leash, f)
                 }.onFailure { if (!loggedRim) { loggedRim = true; log("rim: $it") } }
             })
-            XposedHelpers.findAndHookMethod(props, "setWindowCrop", android.graphics.Rect::class.java, before { p -> mine(p)?.let { p.args[0] = it.crop } })
-            XposedHelpers.findAndHookMethod(props, "setCornerRadius", Float::class.javaPrimitiveType, before { p -> mine(p)?.let { p.args[0] = it.radius } })
+            XposedHelpers.findAndHookMethod(props, "setWindowCrop", android.graphics.Rect::class.java, before { p -> if (!openSkip(p)) mine(p)?.let { p.args[0] = it.crop } })
+            XposedHelpers.findAndHookMethod(props, "setCornerRadius", Float::class.javaPrimitiveType, before { p -> if (!openSkip(p)) mine(p)?.let { p.args[0] = it.radius } })
             XposedHelpers.findAndHookMethod(props, "setAlpha", Float::class.javaPrimitiveType, before { p ->
                 val cf = closeFrame
                 // Close with our icon face: the app fades out under it (Pixel's own alpha is held at 1).
@@ -427,7 +452,7 @@ object AppMotionHooks {
                     val sf = XposedHelpers.getObjectField(p.thisObject, "mSurface")
                     if (cf.icon != null && sf is android.view.SurfaceControl && faces.containsKey(sf)) p.args[0] = 1f - cf.iconK
                 }
-                else mine(p)?.let { p.args[0] = 1f }
+                else openSkip(p)
             })
         }
         safely("pillDrag") {
@@ -717,7 +742,7 @@ object AppMotionHooks {
 
     /** Push the home's icons away from [pill] (screen px) by [amount] (0..1). */
     private fun pushIcons(pill: android.graphics.RectF, amount: Float) {
-        if (trace() && noPush) return
+        trace(); if (noPush) return
         if (!pill.isEmpty && amount > 0.001f) {
             val now = android.os.SystemClock.uptimeMillis()
             if (pushed.isEmpty() || now - pushCollectedAt > 2000L) {
@@ -813,7 +838,8 @@ object AppMotionHooks {
     }
     private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float,
         val sx: Float = 1f, val sy: Float = 1f, val rim: Float = 0f,
-        val icon: CloseIcon? = null, val iconK: Float = 0f, val pill: android.graphics.RectF? = null, val rScreen: Float = 0f)
+        val icon: CloseIcon? = null, val iconK: Float = 0f, val pill: android.graphics.RectF? = null, val rScreen: Float = 0f,
+        val prepareRim: Boolean = false)
 
     /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
     private val rims = java.util.WeakHashMap<android.view.SurfaceControl, Array<android.view.SurfaceControl>>()
@@ -821,7 +847,9 @@ object AppMotionHooks {
     private fun applyRim(tx: android.view.SurfaceControl.Transaction, leash: android.view.SurfaceControl, f: PillFrame) {
         val pm = com.omnipixel.shared.PillMotion
         var strips = rims[leash]
-        if (f.rim <= 0.01f) { if (strips != null) for (s in strips) tx.setAlpha(s, 0f); return }
+        // Built while the pill is still hidden (Pixel's progress-0 frames, rim 0): building 12 layers in the
+        // pill's first frame made that frame late, and it stayed on screen for two frames.
+        if (f.rim <= 0.01f && (strips != null || !f.prepareRim)) { if (strips != null) for (s in strips) tx.setAlpha(s, 0f); return }
         if (strips == null) {
             if (!leash.isValid) return
             // 4 blur strips, then two rings of milky white (wide and narrow: a soft step towards the edge).
@@ -832,6 +860,7 @@ object AppMotionHooks {
             }
             rims[leash] = strips
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeRim(leash) }, 2500L)
+            if (f.rim <= 0.01f) { for (s in strips) tx.setAlpha(s, 0f); return }
         }
         val W = f.crop.width().toFloat(); val H = f.crop.height().toFloat()
         fun ring(px: Float): Array<android.graphics.Rect> {
@@ -851,7 +880,7 @@ object AppMotionHooks {
             tx.setLayer(s, 1000 + i)
             if (i < 4) {
                 tx.setAlpha(s, f.rim)
-                XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", s, pm.RIM_BLUR_PX.toInt())
+                XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", s, if (noRimBlur) 0 else pm.RIM_BLUR_PX.toInt())
             } else {
                 XposedHelpers.callMethod(tx, "setColor", s, white)
                 tx.setAlpha(s, f.rim * pm.RIM_WHITE)
@@ -960,6 +989,7 @@ object AppMotionHooks {
         return ic
     }
     private var loggedFace = false
+    private var loggedDirect = false
     /** The last opened app's icon face, made while the app sits open so the close needn't build it. */
     @Volatile private var preparedFace: Pair<android.graphics.RectF, CloseIcon>? = null
     @Volatile private var lastOpenIcon: android.graphics.RectF? = null
@@ -1050,7 +1080,7 @@ object AppMotionHooks {
             val k = (pt / 40f).coerceIn(0f, 1f)
             pushIcons(icon, 0.3f * k * k * (3f - 2f * k))
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
-                android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
+                android.graphics.Rect(0, 0, win.width(), win.height()), 0f, prepareRim = true)
         }
         val t0 = pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
@@ -1202,12 +1232,13 @@ object AppMotionHooks {
     private var traceAt = 0L
     private var traceOn = false
     private var noPush = false
+    private var noRimBlur = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1" || v == "nopush"; noPush = v == "nopush"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"
         }
         return traceOn
     }
