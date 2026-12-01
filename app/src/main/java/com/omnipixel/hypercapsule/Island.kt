@@ -109,6 +109,7 @@ object Island {
                                 appendLine("state: " + runCatching { c.debugState() }.getOrElse { "error: $it" })
                                 runCatching { com.omnipixel.lockscreen.LockScreen.debug().chunked(900).forEachIndexed { i, part -> appendLine("lock$i: $part") } }
                             }
+                            com.omnipixel.shared.BlurDump.dump().chunked(900).forEachIndexed { i, part -> appendLine("blur$i: $part") }
                         }
                         report.lines().forEach { Hooks.log("status: $it") }
                         context.sendBroadcast(Intent(Ipc.ACTION_STATUS).setPackage(Ipc.MODULE_PKG)

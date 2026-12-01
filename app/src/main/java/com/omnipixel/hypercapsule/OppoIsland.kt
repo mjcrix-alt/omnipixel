@@ -861,6 +861,8 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
         val neck = cd.neck()
         if (pw > 1f && neck > 0f) drawNeck(geo, pcx, pw, ph, r, alpha, neck)
     }
+    // Blur regions of cards that weren't drawn this frame are cleared (else they stay on screen).
+    st.blur?.endFrame(this)
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
         val top = geo.cy + st.pillDy.value - ph / 2
