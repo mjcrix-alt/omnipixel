@@ -32,7 +32,13 @@ object Island {
         // Let SystemUI finish bringing up the status bar before adding our window.
         main.postDelayed({
             try {
-                controller = IslandController(app).also { it.start() }
+                controller = IslandController(app).also { c ->
+                    // At once: the island must know it's on the lock screen from its first frame
+                    // (the shade state that came before the controller existed was dropped, so after a
+                    // SystemUI start on the lock screen the island showed with the bottom pill).
+                    c.start()
+                    lastShade?.let { s -> runCatching { c.onShadeState(s[0], s[1], s[2], s[3]) } }
+                }
                 com.omnipixel.lockscreen.LockScreen.onIslandReady()
             } catch (t: Throwable) {
                 Hooks.status["island"] = "failed: $t"
@@ -45,7 +51,11 @@ object Island {
     fun onChargingStarted(level: Int): Boolean =
         runCatching { controller?.onChargingStarted(level) ?: false }.getOrDefault(false)
 
+    /** Last shade state seen: it may arrive before the controller exists (SystemUI starting on the lock screen). */
+    @Volatile private var lastShade: BooleanArray? = null
+
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
+        lastShade = booleanArrayOf(shadeOpen, keyguard, dozing, bouncer)
         post { it.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
         main.post { com.omnipixel.lockscreen.LockScreen.onShadeState(shadeOpen, keyguard, dozing, bouncer) }
     }
