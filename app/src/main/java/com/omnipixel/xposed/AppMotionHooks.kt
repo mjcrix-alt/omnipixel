@@ -58,8 +58,28 @@ object AppMotionHooks {
                 XposedHelpers.setFloatField(c, "rectStiffness", f("rectStiffness") * Motion.CLOSE_SIZE_STIFFNESS)
             })
         }
+        safely("appLaunchBlur") {
+            // ColorOS blurs the home screen behind an opening app (and un-blurs it as the app flies home).
+            // Pixel Launcher has exactly that built in ("App launch background scrim": a scrim layer with a
+            // background blur ramped by the launch and return animations), switched off by a framework
+            // config bool (mIsAppLaunchBlurEnabled). With App animations on, switch it on; the launcher's
+            // own SystemUI-state check (blur disabled: battery saver etc.) still applies.
+            val qtm = XposedHelpers.findClass(TRANSITION_MANAGER, cl)
+            XposedBridge.hookAllMethods(qtm, "isAppLaunchBlurEnabled", before { p ->
+                val o = p.thisObject
+                val stock = stockBlur.getOrPut(o) { XposedHelpers.getBooleanField(o, "mIsAppLaunchBlurEnabled") }
+                val want = stock || Motion.appMotion
+                if (XposedHelpers.getBooleanField(o, "mIsAppLaunchBlurEnabled") != want) {
+                    XposedHelpers.setBooleanField(o, "mIsAppLaunchBlurEnabled", want)
+                    log("app launch blur ${if (want) "on" else "stock"} (stock=$stock, max radius=${XposedHelpers.getIntField(o, "mMaxBlurRadius")} px)")
+                }
+            }).also { check(it.isNotEmpty()) { "isAppLaunchBlurEnabled not found" } }
+        }
         log("installed")
     }
+
+    private val stockBlur = java.util.WeakHashMap<Any, Boolean>()
+    private const val TRANSITION_MANAGER = "com.android.launcher3.QuickstepTransitionManager"
 
     private fun setCurve(listener: Any, field: String, curve: Interpolator) {
         val prop = runCatching { XposedHelpers.getObjectField(listener, field) }.getOrNull() ?: return
