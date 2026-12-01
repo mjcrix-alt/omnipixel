@@ -94,8 +94,9 @@ object Motion {
      * launch started: ColorOS starts blurring at once and is fully blurred ~40 ms in.
      */
     fun openHomeBlur(ms: Long): Float {
-        val k = (ms / 110f).coerceIn(0f, 1f)
-        return k * (2f - k)
+        // Smoothstep over 80 ms: the ease-out started at full speed (the blur popped on).
+        val k = (ms / 80f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
     }
     /** Its radius on a 1080 px wide screen (ColorOS open_notes: a ~40-60 px look). */
     const val OPEN_HOME_BLUR_PX = 42f
@@ -279,6 +280,13 @@ object OppoMotion {
  * a gentle settle (~330 ms). Home behind blurs and zooms in a little.
  */
 object PillMotion {
+    /** Smooth minimum / maximum (quadratic blend over [k]): no kink where the two cross. */
+    fun softMin(a: Float, b: Float, k: Float): Float {
+        val h = (0.5f + 0.5f * (b - a) / k).coerceIn(0f, 1f)
+        return b + (a - b) * h - k * h * (1f - h)
+    }
+    fun softMax(a: Float, b: Float, k: Float): Float = -softMin(-a, -b, k)
+
     const val OPEN_MS = 380L
 
     // Re-measured at full resolution from the pill's first frame (left phone, its icon 0.137 x 0.063 of
@@ -394,11 +402,10 @@ object PillMotion {
     const val CLOSE_ICON_TAU = 170f
     /** On-screen width (px) at [tau]: screen fractions mapped onto this screen while big, icon tiles when small. */
     fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
+        // One straight map from the reference's screen (its tile 0.137 -> ours, full -> full): blending two maps
+        // (screen fractions while big, tile multiples when small) bent the speed (slow, fast, slow) mid-close.
         val w = dense(CW, tau)
-        val k = ((w - 0.25f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        val big = (0.042f + 0.958f * w) * screenW
-        val small = tile * w / 0.137f
-        return small + (big - small) * k
+        return tile + (screenW - tile) * (w - 0.137f) / 0.863f
     }
     fun closeAspect(tau: Float): Float = dense(CA, tau)
     fun closeCentre(tau: Float): Float = dense(CC, tau)
@@ -445,9 +452,10 @@ object PillMotion {
 
     /** Close: on-screen corner radius for a card [w] x [h] px: a stadium when small, a rounded card when big. */
     fun closeRadius(w: Float, h: Float, screenW: Float): Float {
-        // Big: a rounded card; under ~0.45 of the screen wide: a full stadium.
-        val k = ((0.55f - w / screenW) / 0.15f).coerceIn(0f, 1f)
-        return minOf(minOf(w, h) / 2f, 0.11f * screenW + (minOf(w, h) / 2f - 0.11f * screenW).coerceAtLeast(0f) * k)
+        // Big: a rounded card; under ~0.45 of the screen wide: a full stadium (smooth blends, no hard min/max).
+        val k = ((0.55f - w / screenW) / 0.15f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val half = softMin(w, h, 0.02f * screenW) / 2f
+        return softMin(half, 0.11f * screenW + softMax(half - 0.11f * screenW, 0f, 0.01f * screenW) * k, 0.02f * screenW)
     }
 
     /** Close: home stays blurred until the icon has landed (~100 ms), then clears over ~120 ms. */

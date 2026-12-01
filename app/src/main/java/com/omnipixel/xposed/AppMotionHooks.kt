@@ -177,25 +177,49 @@ object AppMotionHooks {
                         // Continue exactly from the drag's pill (Pixel's width, squat height).
                         val w0 = start0.width() * pm.narrow(start0.width() / SW)
                         val hS0 = w0 * pm.dragAspect(SW, SH)
-                        val tau0 = st.tau0 ?: pm.closeTau0(w0, SW, tile).also { st.tau0 = it; st.a0 = hS0 / w0 }
-                        val tau = tau0 + el
+                        val tau0 = st.tau0 ?: pm.closeTau0(w0, SW, tile).also {
+                            st.tau0 = it; st.a0 = hS0 / w0
+                            // Hand-off: start at the dragged card's own speed (size and position), easing into
+                            // the curve's over ~30 ms, instead of the curve's speed from a standstill or a jump.
+                            val fresh = now - dragLast[0].toLong() < 50L
+                            val cw = (pm.closeWidth(it + 4f, SW, tile) - pm.closeWidth(it, SW, tile)) / 4f
+                            val c0 = pm.closeCentre(it); val c1 = pm.closeCentre(it + 4f)
+                            val cprog = ((c1 - c0) / (1f - c0).coerceAtLeast(0.01f)) / 4f
+                            // Bounded: never more than the curve's own speed again (a noisy last drag frame
+                            // must not fling the pill past its path).
+                            fun lim(d: Float, ref: Float) = d.coerceIn(-maxOf(kotlin.math.abs(ref), 0.5f), maxOf(kotlin.math.abs(ref), 0.5f))
+                            val vx = (target.centerX() - st.cx) * cprog; val vy = (target.centerY() - st.cy) * cprog
+                            // Time-warp, not an offset: the close's clock runs (1 + k) times as fast at first, k
+                            // easing to 0, so the pill leaves at the card's speed and simply arrives a little sooner
+                            // (an offset that had to be given back made the pill shrink, grow again, then shrink).
+                            st.dvw = if (fresh && cw < -0.1f && dragVel[0] < 0f) (dragVel[0] / cw - 1f).coerceIn(-0.6f, 1.2f) else 0f
+                            // Position keeps the finger's momentum (the reference's pill coasts on a little in the
+                            // fling's direction before heading for the slot): an offset dv * t * e^(-t/40).
+                            st.dvx = if (fresh) (dragVel[1] - vx).coerceIn(-6f, 6f) else 0f
+                            st.dvy = if (fresh) (dragVel[2] - vy).coerceIn(-6f, 6f) else 0f
+                            if (trace()) log("trace handoff tau0=$it dragV=${dragVel.joinToString { "%.2f".format(it) }} curveVw=${"%.2f".format(cw)} dv=${"%.2f".format(st.dvw)},${"%.2f".format(st.dvx)},${"%.2f".format(st.dvy)} fresh=$fresh")
+                        }
+                        val tau = tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
+                        st.tau = tau
                         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
                         val wD = pm.closeWidth(tau, SW, tile)
                         // From the card's own shape into the curve's over the first ~25 ms.
-                        val ka = (el / 25f).coerceIn(0f, 1f)
+                        // (over ~90 ms: in 25 ms the height dropped 3x faster than the width for two frames)
+                        val ka = (el / 90f).coerceIn(0f, 1f)
                         val asp = st.a0 + (pm.closeAspect(tau) - st.a0) * ka * ka * (3f - 2f * ka)
                         val hD = wD * asp
                         val c0 = pm.closeCentre(tau0)
                         val tp = ((pm.closeCentre(tau) - c0) / (1f - c0).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                        val cx = st.cx + (target.centerX() - st.cx) * tp
-                        val cy = st.cy + (target.centerY() - st.cy) * tp
+                        val coast = el * kotlin.math.exp(-el / 40f)
+                        val cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
+                        val cy = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
                         closeIconW = target.width() / SW
                         XposedHelpers.setFloatField(o, "mCurrentScaleProgress", tp)
                         XposedHelpers.setFloatField(o, "mCurrentCenterX", cx)
                         XposedHelpers.setFloatField(o, "mCurrentY", when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - hD / 2; 2 -> cy + hD / 2; else -> cy })
                         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
                         val sx = wD / SW; val sy = hD / SH
-                        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f)) * (1f - pm.closeIconK(tau))
+                        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * (1f - pm.closeIconK(tau))
                         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
                         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
                         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
@@ -207,8 +231,9 @@ object AppMotionHooks {
                         closeHeldK = pm.closeBlurK(tau)
                         openBlurOn = false; homeBlur(closeHeldK)
                         // Squish the icons around the pill as it comes in; they settle as it lands.
-                        val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f)
-                        pushIcons(android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), big * (1f - tp).coerceAtLeast(0f).let { kotlin.math.sqrt(it) })
+                        val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                        // (sqrt(1 - tp) had an infinite slope at the end: the neighbours snapped home)
+                        pushIcons(android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), big * (1f - tp).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) })
                         if (tp >= 1f) resetIcons()
                         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
                             st.ended = true
@@ -253,7 +278,7 @@ object AppMotionHooks {
                             if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
                             val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
                             val dist = kotlin.math.hypot(cur.centerX() - tgt.centerX(), cur.centerY() - tgt.centerY()) / h
-                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK((it.tau0 ?: 0f) + (frameMs() - it.t0).toFloat()) }
+                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK(it.tau) }
                                 ?: (1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist))
                             depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
                             scheduleBlurFade()
@@ -429,6 +454,22 @@ object AppMotionHooks {
                 XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
                 XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
                 openBlurOn = false; homeBlur((((1f - r.width() / SW) / 0.25f).coerceIn(0f, 1f)))
+                // The card's motion, so the close can carry on at the same speed when the finger lets go: one
+                // sample per frame (Pixel builds the card 2-3 times a frame), velocity over the last ~3 frames.
+                val now = frameMs()
+                val last = dragHist.lastOrNull()
+                if (last != null && now - last[0].toLong() > 80L) dragHist.clear()
+                // (updates within 6 ms of the last are the same frame: outside a frame callback the clock falls
+                // back to the wall clock, and the release frame's extra update read as a -73 px/ms fling)
+                if (last != null && now - last[0].toLong() < 6L) { last[1] = w; last[2] = r.centerX(); last[3] = r.centerY() }
+                else dragHist.addLast(floatArrayOf(now.toFloat(), w, r.centerX(), r.centerY()))
+                while (dragHist.size > 4) dragHist.removeFirst()
+                if (dragHist.size >= 2) {
+                    val a = dragHist.first(); val z = dragHist.last(); val dt = (z[0] - a[0]).coerceAtLeast(1f)
+                    dragVel[0] = (z[1] - a[1]) / dt; dragVel[1] = (z[2] - a[2]) / dt; dragVel[2] = (z[3] - a[3]) / dt
+                } else { dragVel[0] = 0f; dragVel[1] = 0f; dragVel[2] = 0f }
+                dragLast[0] = now.toFloat()
+                if (trace()) log("trace dragcard +${now % 100000} w=${w.toInt()} cx=${r.centerX().toInt()} cy=${r.centerY().toInt()} v=${"%.2f".format(dragVel[0])}")
             }).also { check(it.isNotEmpty()) { "onBuildTargetParams not found" } }
         }
         safely("appOpenHomeBlur") {
@@ -526,7 +567,10 @@ object AppMotionHooks {
                 val prop = p.args[1] as? android.util.Property<*, *> ?: return@before
                 if (!prop.name.orEmpty().contains("scale", ignoreCase = true)) return@before
                 if (!loggedReveal) { loggedReveal = true; log("home reveal: ${prop.name} ${p.args[2]} -> ${p.args[3]} held at ${p.args[3]}") }
-                p.args[2] = com.omnipixel.shared.PillMotion.HOME_ZOOM
+                // No zoom on the way home: the reveal's 1.05 -> 1 ran ~1 s, so the home kept creeping after the
+                // icon had landed (and re-rendered every glass icon each frame meanwhile). The reference's
+                // home is still once it clears.
+                p.args[2] = p.args[3]
             })
         }
         safely("backScrim") {
@@ -636,6 +680,11 @@ object AppMotionHooks {
     private fun frameMs(): Long = runCatching { (XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameTimeNanos") as Long) / 1_000_000L }
         .getOrElse { android.os.SystemClock.uptimeMillis() }
 
+    /** Last drag frame (time, width, cx, cy) and the card's velocity (px/ms: width, cx, cy). */
+    private val dragLast = FloatArray(4)
+    private val dragHist = ArrayDeque<FloatArray>()
+    private val dragVel = FloatArray(3)
+
     private val openT0 = java.util.WeakHashMap<Any, Long>()
 
     private val HOLD = android.view.animation.Interpolator { 0f }
@@ -668,6 +717,7 @@ object AppMotionHooks {
 
     /** Push the home's icons away from [pill] (screen px) by [amount] (0..1). */
     private fun pushIcons(pill: android.graphics.RectF, amount: Float) {
+        if (trace() && noPush) return
         if (!pill.isEmpty && amount > 0.001f) {
             val now = android.os.SystemClock.uptimeMillis()
             if (pushed.isEmpty() || now - pushCollectedAt > 2000L) {
@@ -1018,16 +1068,17 @@ object AppMotionHooks {
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
         val fadeIn = (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
+        val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
         val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
         val card = pm.CARD_RADIUS * W
         val k = ((el - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
-        val rs = minOf(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)))
+        // Soft minimum (stadium -> card corners): a hard min kinked the corner's speed where they cross.
+        val rs = com.omnipixel.shared.PillMotion.softMin(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)), 0.03f * W)
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
-        val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
+        val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         if (trace()) log("trace pill +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()}")
         return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim)
     }
@@ -1037,6 +1088,8 @@ object AppMotionHooks {
         var iconTried = false
         var tau0: Float? = null
         var a0 = 2f
+        var dvw = 0f; var dvx = 0f; var dvy = 0f
+        var tau = 0f
     }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private var dragShift = 0f
@@ -1133,9 +1186,14 @@ object AppMotionHooks {
 
     private var traceAt = 0L
     private var traceOn = false
+    private var noPush = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - traceAt > 1000L) { traceAt = now; traceOn = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") == "1" }.getOrDefault(false) }
+        if (now - traceAt > 1000L) {
+            traceAt = now
+            val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
+            traceOn = v == "1" || v == "nopush"; noPush = v == "nopush"
+        }
         return traceOn
     }
     private var closeT0 = 0L
