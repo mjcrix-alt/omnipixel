@@ -137,6 +137,26 @@ object LockHooks {
             }).size
             check(n > 0) { "shortcut content lambda not found" }
         }
+        hook("lockShortcutBlur", report) {
+            // Beta 4: the stock torch / camera buttons also get a window blur behind them
+            // (ViewRootImpl.createBackgroundBlurDrawable, drawn by SurfaceFlinger, so the alpha(0)
+            // above doesn't hide it): a dark disc under ours (the torch's looked permanently dark).
+            // Remember those drawables (created once per button) and don't draw them while our discs
+            // replace the buttons: an undrawn BackgroundBlurDrawable has no blur region.
+            val vri = XposedHelpers.findClass("android.view.ViewRootImpl", cl)
+            val bbd = XposedHelpers.findClass("com.android.internal.graphics.drawable.BackgroundBlurDrawable", cl)
+            val shortcutBlurs = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+            XposedBridge.hookAllMethods(vri, "createBackgroundBlurDrawable", after { p ->
+                val d = p.result ?: return@after
+                if (Throwable().stackTrace.any { it.className.contains("ShortcutElementProvider") }) {
+                    shortcutBlurs += d; Hooks.status["lockShortcutBlurs"] = "${shortcutBlurs.size}"
+                }
+            })
+            val n = XposedBridge.hookAllMethods(bbd, "draw", before { p ->
+                if (p.thisObject in shortcutBlurs && LockScreen.active && LockScreen.config.lockButtons) p.result = null
+            }).size
+            check(n > 0) { "BackgroundBlurDrawable.draw not found" }
+        }
         hook("lockShortcutShake", report) {
             // Tap without holding: stock shakes its (now invisible) button; our disc mirrors that Animatable.
             val cls = XposedHelpers.findClass("com.android.systemui.keyguard.ui.composable.elements.ShortcutElementProvider\$FailureAnimation\$1\$1", cl)
