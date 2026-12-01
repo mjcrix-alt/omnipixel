@@ -986,7 +986,7 @@ object AppMotionHooks {
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
-        val fadeIn = ((now - t0) / 30f).coerceIn(0f, 1f)
+        val fadeIn = (el / 16f).coerceIn(0f, 1f)
         val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
         pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.

@@ -354,8 +354,10 @@ object PillMotion {
      * (the neighbour moves ~0.1 of the screen width), fading with distance (in pill half-sizes), and
      * squashed a little; they spring back as the pill covers or leaves them.
      */
-    const val PUSH = 0.09f
-    const val PUSH_FALLOFF = 0.28f
+    // Measured (left phone, the pill's right neighbour during the open): +0.02 of the screen at the pill's
+    // first frame, +0.045 @16, +0.062 @32, ~+0.07 from ~78 ms on.
+    const val PUSH = 0.075f
+    const val PUSH_FALLOFF = 0.40f
     const val PUSH_SQUASH = 0.14f
     fun pushAt(gap: Float): Float = kotlin.math.exp(-gap.coerceAtLeast(0f) / PUSH_FALLOFF)
 
