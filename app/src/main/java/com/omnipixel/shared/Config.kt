@@ -85,9 +85,18 @@ enum class IslandStyle(val label: String) {
     CLASSIC("Classic"),
 }
 
+/** A hairline around the island so its edge shows against black. */
+enum class IslandOutline(val label: String) {
+    OFF("Off"),
+    /** Only while what's around the island is (nearly) black: SurfaceFlinger samples a ring around it. */
+    ON_BLACK("On black"),
+    ALWAYS("Always"),
+}
+
 data class Config(
     val enabled: Boolean = true,
     val style: IslandStyle = IslandStyle.OPPO,
+    val outline: IslandOutline = IslandOutline.ON_BLACK,
     val events: Set<EventType> = EventType.entries.toSet(),
     val activities: Set<ActivityKind> = ActivityKind.entries.toSet(),
     val priority: List<ActivityKind> = listOf(
@@ -185,6 +194,7 @@ data class Config(
     fun toJson(): String = JSONObject().apply {
         put("enabled", enabled)
         put("style", style.name)
+        put("outline", outline.name)
         put("events", JSONArray(events.map { it.name }))
         put("activities", JSONArray(activities.map { it.name }))
         put("priority", JSONArray(priority.map { it.name }))
@@ -255,6 +265,7 @@ data class Config(
                 Config(
                     enabled = o.optBoolean("enabled", d.enabled),
                     style = IslandStyle.entries.firstOrNull { it.name == o.optString("style") } ?: d.style,
+                    outline = IslandOutline.entries.firstOrNull { it.name == o.optString("outline") } ?: d.outline,
                     events = names("events", EventType.entries.toTypedArray(), d.events).toSet(),
                     activities = names("activities", ActivityKind.entries.toTypedArray(), d.activities).toSet() + added,
                     priority = mergedPrio,

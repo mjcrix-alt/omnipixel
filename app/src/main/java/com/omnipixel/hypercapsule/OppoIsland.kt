@@ -205,6 +205,9 @@ private class OState {
     /** Slow clock for the cards' idle motion (gradient drift), seconds. */
     var ambient by mutableFloatStateOf(0f)
     var tucked = false
+    /** Outline opacity (0..1), and whether the sampler last saw black around the island. */
+    val outline = Animatable(0f)
+    var aroundBlack by mutableStateOf(false)
 }
 
 private fun targetOf(c: IslandController): Target {
@@ -325,6 +328,28 @@ internal fun OppoSurface(c: IslandController) {
     val windowShown by remember { derivedStateOf { st.pillW.value > 0.5f || st.cards.any { it.shown } } }
     LaunchedEffect(windowShown) { c.windowRef.setShown(windowShown) }
 
+    // Outline: Off / on black surroundings (SurfaceFlinger samples around the island) / always.
+    val outlineMode = cfg.outline
+    DisposableEffect(hostView, outlineMode) {
+        val s = if (outlineMode == com.omnipixel.shared.IslandOutline.ON_BLACK)
+            runCatching { OutlineSampler(hostView) { d -> st.aroundBlack = d } }.getOrNull() else null
+        if (s == null) st.aroundBlack = false
+        // Follow the island's bounds while it shows (cheap: a rect every 100 ms, re-registered only when it moves).
+        val job = if (s == null) null else scope.launch {
+            while (true) {
+                runCatching { s.update(if (windowShown) islandBounds(st, geo) else null) }
+                kotlinx.coroutines.delay(100)
+            }
+        }
+        onDispose { job?.cancel(); runCatching { s?.release() } }
+    }
+    val outlineTarget = when (outlineMode) {
+        com.omnipixel.shared.IslandOutline.OFF -> 0f
+        com.omnipixel.shared.IslandOutline.ALWAYS -> 1f
+        com.omnipixel.shared.IslandOutline.ON_BLACK -> if (st.aroundBlack) 1f else 0f
+    }
+    LaunchedEffect(outlineTarget) { st.outline.animateTo(outlineTarget, tween(250, easing = LinearEasing)) }
+
     // Touchable region: the pill at its resting size, or the stack of cards.
     val pillKey = st.pill?.key
     val restW = pillKey?.let { st.measured[it] } ?: 0
@@ -361,6 +386,11 @@ internal fun OppoSurface(c: IslandController) {
     }
 
     Box(Modifier.fillMaxSize()) {
+        // The hairline outline, under the shapes, in its own offscreen layer (only while it shows).
+        val outlineOn by remember { derivedStateOf { st.outline.value > 0.005f } }
+        if (outlineOn) Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+            drawOutline(st, geo, st.outline.value)
+        }
         // Black shapes (and tinted cards) for every state, in one pass.
         Canvas(Modifier.fillMaxSize()) { drawShapes(st, geo) }
 
@@ -890,12 +920,17 @@ private val BRACKET = Color(0xF2000000)
  * in as the gap grows, like two metaballs pulling apart. The path object is reused.
  */
 private fun DrawScope.drawNeck(geo: OGeo, cx: Float, pw: Float, ph: Float, r: R4, alpha: Float, strength: Float) {
+    if (buildNeck(geo, cx, pw, ph, r, strength)) drawPath(neckPath, Color.Black, alpha = alpha)
+}
+
+/** Builds the goo neck into [neckPath]; false when there's no neck this frame. */
+private fun buildNeck(geo: OGeo, cx: Float, pw: Float, ph: Float, r: R4, strength: Float): Boolean {
     val pb = geo.cy + ph / 2
     val gap = r.t - pb
     val maxGap = geo.hole * 0.6f
-    if (gap >= maxGap || r.t < geo.cy) return
+    if (gap >= maxGap || r.t < geo.cy) return false
     val half = min(pw, r.w) * 0.32f
-    if (half < 1f) return
+    if (half < 1f) return false
     // Pinch: full width when overlapping, a thin waist just before it snaps.
     val pinch = if (gap <= 0f) 1f else (1f - gap / maxGap)
     val waist = half * pinch * pinch * 0.85f * strength
@@ -910,7 +945,73 @@ private fun DrawScope.drawNeck(geo: OGeo, cx: Float, pw: Float, ph: Float, r: R4
     neckPath.cubicTo(cx + half * 0.9f, y1 + dy * 0.7f, cx + waist, y1 + dy * 0.55f, cx + waist, y1 + dy * 0.5f)
     neckPath.cubicTo(cx + waist, y1 + dy * 0.45f, cx + half * 0.9f, y1 + dy * 0.3f, cx + half, y1)
     neckPath.close()
-    drawPath(neckPath, Color.Black, alpha = alpha)
+    return true
+}
+
+/** The outline: a hairline of white around the island's black shapes (pill, cards, necks). */
+private val OUTLINE = Color(0x2EFFFFFF)
+private const val OUTLINE_DP = 0.9f
+
+/**
+ * Hairline around the island's shapes as one outline (merged where the pill, a neck and a card
+ * touch): each shape stroked twice the hairline wide, then every shape's interior cleared, so only
+ * the outer half of the strokes stays. Drawn in its own offscreen layer under the shapes (the clear
+ * must not punch through anything else, and translucent cards must not show it through).
+ */
+private fun DrawScope.drawOutline(st: OState, geo: OGeo, k: Float) {
+    val w = OUTLINE_DP * geo.density
+    val stroke = Stroke(width = 2 * w)
+    val dx = st.dragX.value
+    val pull = st.dragY.value
+    val pw = (st.pillW.value + abs(dx) * 0.35f) * st.pressX.value
+    val ph = min(st.pillH.value, st.pillW.value) * st.pressY.value
+    val pcx = geo.cx + dx
+    for (pass in 0..1) {
+        val clear = pass == 1
+        fun rr(l: Float, t: Float, ww: Float, hh: Float, corner: Float, a: Float) {
+            if (clear) drawRoundRect(Color.Black, Offset(l, t), Size(ww, hh), CornerRadius(corner), blendMode = BlendMode.Clear)
+            else drawRoundRect(OUTLINE, Offset(l, t), Size(ww, hh), CornerRadius(corner), alpha = (k * a).coerceIn(0f, 1f), style = stroke)
+        }
+        st.cards.forEach { cd ->
+            if (cd.warm || cd.finalH <= 0f) return@forEach
+            val r0 = cd.rect(geo, st.kpW)
+            val ps = cd.press.value
+            val r = if (ps == 1f) r0 else R4(
+                r0.l + r0.w * (1 - ps) / 2, r0.t + r0.h * (1 - ps) / 2, r0.r - r0.w * (1 - ps) / 2, r0.b - r0.h * (1 - ps) / 2)
+            if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
+            val alpha = cd.fade.value.coerceIn(0f, 1f)
+            val cc = if (cd.media || geo.concentric) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
+            val corner = lerpF(min(r.w, r.h) / 2, min(cc, min(r.w, r.h) / 2), cd.settle())
+            rr(r.l, r.t, r.w, r.h, corner, alpha)
+            val neck = cd.neck()
+            if (pw > 1f && neck > 0f && buildNeck(geo, pcx, pw, ph, r, neck)) {
+                if (clear) drawPath(neckPath, Color.Black, blendMode = BlendMode.Clear)
+                else drawPath(neckPath, OUTLINE, alpha = (k * alpha).coerceIn(0f, 1f), style = stroke)
+            }
+        }
+        if (pw > 0.5f && ph > 0.5f) {
+            val top = geo.cy + st.pillDy.value - ph / 2
+            rr(pcx - pw / 2, top, pw, ph + pull * 0.5f, ph / 2, st.landAlpha.value.coerceIn(0f, 1f))
+        }
+    }
+}
+
+/** Screen rect around everything the island shows (for the sampler), or null when nothing shows. */
+private fun islandBounds(st: OState, geo: OGeo): Rect? {
+    var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+    val pw = st.pillW.value; val ph = min(st.pillH.value, pw)
+    if (pw > 0.5f && ph > 0.5f) {
+        l = geo.cx - pw / 2; r = geo.cx + pw / 2; t = geo.cy - ph / 2; b = geo.cy + ph / 2
+    }
+    st.cards.forEach { cd ->
+        if (!cd.shown || cd.finalH <= 0f) return@forEach
+        val c = cd.rect(geo, st.kpW)
+        l = min(l, c.l); t = min(t, c.t); r = max(r, c.r); b = max(b, c.b)
+    }
+    if (r <= l || b <= t) return null
+    val m = 8 * geo.density
+    return Rect((l - m).roundToInt().coerceAtLeast(0), (t - m).roundToInt().coerceAtLeast(0),
+        (r + m).roundToInt().coerceAtMost(geo.screenW.roundToInt()), (b + m).roundToInt())
 }
 
 // ---------------------------------------------------------------- gestures

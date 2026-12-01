@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OmniPixel"
 include(":app")
+include(":stubs")

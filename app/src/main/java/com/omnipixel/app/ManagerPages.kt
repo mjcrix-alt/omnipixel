@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.omnipixel.shared.Config
 import com.omnipixel.shared.EventType
+import com.omnipixel.shared.IslandOutline
 import com.omnipixel.shared.IslandStyle
 import com.omnipixel.shared.Names
 
@@ -139,6 +140,14 @@ internal val ISLAND = Page(
                 else "Classic: the original HyperCapsule, with small bubbles beside the pill and a card that collapses on its own"
             }, IslandStyle.entries.map { it.label to it.ordinal.toLong() }, { it.style.ordinal.toLong() },
                 { c, v -> c.copy(style = IslandStyle.entries[v.toInt()]) }),
+            ChoiceItem("Outline", { c ->
+                when (c.outline) {
+                    IslandOutline.OFF -> "No outline: on a black screen the island blends in"
+                    IslandOutline.ON_BLACK -> "A faint hairline appears around the island only when what's around it is black, so you can see its edge"
+                    IslandOutline.ALWAYS -> "A faint hairline around the island whenever it shows"
+                }
+            }, IslandOutline.entries.map { it.label to it.ordinal.toLong() }, { it.outline.ordinal.toLong() },
+                { c, v -> c.copy(outline = IslandOutline.entries[v.toInt()]) }, visible = { it.oppo }),
         )),
         Section("Swipe home", Icons.Rounded.TouchApp, listOf(
             SwitchItem("Swipe home into the island", { "Apps with an activity shrink into the camera when you swipe home (Pixel Launcher must be in this module's LSPosed scope)" },
