@@ -333,7 +333,13 @@ object PillMotion {
      * the screen wide, so it becomes a tall pill (left phone: 0.82x0.80 -> 0.65x0.60 -> 0.38x0.55).
      * Width factor for a card [f] of the screen wide.
      */
-    fun narrow(f: Float): Float = 1f - 0.8f * (0.6f - f).coerceIn(0f, 0.6f)
+    fun narrow(@Suppress("UNUSED_PARAMETER") f: Float): Float = 1f
+
+    /**
+     * Drag (left phone, slow close at 5.0 s): the card gets SQUATTER as it shrinks (the app's content
+     * squished vertically): 0.67 w x 0.53 h of the screen, 0.40 x 0.35. Height factor for a card [f] wide.
+     */
+    fun squat(f: Float): Float = 1f - 0.9f * f.coerceIn(0f, 1f) * (1f - f.coerceIn(0f, 1f))
 
     /** Close: the card's height for width [w]: its release aspect [a0] until ~1.5x the icon, then the icon's. */
     fun closeHeightFrom(w: Float, a0: Float, iconW: Float, iconH: Float): Float {

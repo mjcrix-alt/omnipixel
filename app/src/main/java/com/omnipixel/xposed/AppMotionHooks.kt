@@ -167,7 +167,7 @@ object AppMotionHooks {
                         // Continue exactly from the drag's pill (narrowed width, Pixel's height).
                         val w0 = start0.width() * pm.narrow(start0.width() / SW)
                         val wD = w0 + (target.width() - w0) * tp
-                        val hD = pm.closeHeightFrom(wD, start0.height() / w0, target.width(), target.height())
+                        val hD = pm.closeHeightFrom(wD, start0.height() * pm.squat(start0.width() / SW) / w0, target.width(), target.height())
                         val cx = st.cx + (target.centerX() - st.cx) * tp
                         val cy = st.cy + (target.centerY() - st.cy) * tp
                         closeIconW = target.width() / SW
@@ -367,9 +367,9 @@ object AppMotionHooks {
                 val r = android.graphics.RectF(crop); m.mapRect(r)
                 if (r.width() >= SW * 0.995f) return@after
                 val pm = com.omnipixel.shared.PillMotion
-                val w = r.width() * pm.narrow(r.width() / SW); val h = r.height()
+                val w = r.width(); val h = r.height() * pm.squat(r.width() / SW)
                 val sx = w / SW; val sy = h / SH
-                val mm = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(r.centerX() - w / 2, r.top) }
+                val mm = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(r.centerX() - w / 2, r.centerY() - h / 2) }
                 XposedHelpers.callMethod(b, "setMatrix", mm)
                 XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
                 XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
@@ -445,7 +445,19 @@ object AppMotionHooks {
             val reveal = XposedHelpers.findClass("com.android.quickstep.util.ScalingWorkspaceRevealAnim", cl)
             XposedBridge.hookAllConstructors(reveal, object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) { buildingReveal = Motion.appMotion }
-                override fun afterHookedMethod(p: MethodHookParam) { buildingReveal = false }
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    buildingReveal = false
+                    if (!Motion.appMotion) return
+                    // Pill style: the home's icons show (blurred) behind the closing app from the start,
+                    // instead of fading in from transparent at the end.
+                    runCatching {
+                        val l = XposedHelpers.getObjectField(p.thisObject, "launcher")
+                        val ws = XposedHelpers.callMethod(l, "getWorkspace")
+                        val hs = XposedHelpers.callMethod(l, "getHotseat")
+                        XposedHelpers.callMethod(XposedHelpers.callMethod(XposedHelpers.getObjectField(ws, "mMultiValueAlpha"), "get", 0), "setValue", 1f)
+                        XposedHelpers.callMethod(XposedHelpers.callMethod(XposedHelpers.getObjectField(hs, "mHotseatAlphaChannels"), "get", 0), "setValue", 1f)
+                    }.onFailure { if (!loggedReveal) log("reveal alpha: $it") }
+                }
             })
             val pending = XposedHelpers.findClass("com.android.launcher3.anim.PendingAnimation", cl)
             XposedBridge.hookAllMethods(pending, "addFloat", before { p ->
