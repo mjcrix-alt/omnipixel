@@ -517,7 +517,7 @@ object AppMotionHooks {
                 val target = Motion.dragShift(d * 2400f / h)
                 // ColorOS: the card trails the finger a little, so a quick flick lets go of a big card
                 // and the whole shrink plays after release (OppoMotion.DRAG_LAG_MS).
-                val now = android.os.SystemClock.uptimeMillis()
+                val now = frameMs()  // vsync clock: the lag filter stepped unevenly on the callback time
                 val dt = (now - dragAt).toFloat()
                 val shift = if (dragAt == 0L || dt > 200f || d < 4f) target
                     else dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
@@ -1068,9 +1068,17 @@ object AppMotionHooks {
         val c = pm.openC(el)
         val cx0 = icon.centerX() + (win.exactCenterX() - icon.centerX()) * c
         val cy0 = icon.centerY() + (win.exactCenterY() - icon.centerY()) * c
-        // Stay on screen (dock icons, edge columns).
-        val cx = cx0.coerceIn(win.left + w / 2f, maxOf(win.left + w / 2f, win.right - w / 2f))
-        val cy = cy0.coerceIn(win.top + h / 2f, maxOf(win.top + h / 2f, win.bottom - h / 2f))
+        // Stay on screen (dock icons, edge columns), with soft limits: a hard clamp stopped the dock pill's
+        // centre dead for a few frames, then let it go (a kink in its path).
+        fun softClamp(v: Float, lo: Float, hi: Float, k: Float): Float {
+            val pm2 = com.omnipixel.shared.PillMotion
+            if (hi <= lo) return lo
+            // The blend narrows with the room left, so a full-screen pill sits exactly centred.
+            val ke = minOf(k, (hi - lo) * 0.5f).coerceAtLeast(0.001f)
+            return pm2.softMin(pm2.softMax(v, lo, ke), hi, ke)
+        }
+        val cx = softClamp(cx0, win.left + w / 2f, win.right - w / 2f, 0.03f * W)
+        val cy = softClamp(cy0, win.top + h / 2f, win.bottom - h / 2f, 0.03f * H)
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
