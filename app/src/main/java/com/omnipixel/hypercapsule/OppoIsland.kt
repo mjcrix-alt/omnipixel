@@ -123,6 +123,8 @@ private class OGeo(
     val hole: Float, val holeW: Float, val h: Float, val top: Float, val cx: Float, val cy: Float,
     val screenW: Float, val cardLeft: Float, val cardW: Float, val cardTop: Float, val cardGap: Float,
     val cardCorner: Float, val blur: Float, val density: Float,
+    /** [cardCorner] follows the screen's corner: compact and media cards share it. */
+    val concentric: Boolean = false,
 ) {
     val pillBottom get() = top + h
     /** OPPO's numbers are at 1080 px wide. */
@@ -228,15 +230,27 @@ internal fun OppoSurface(c: IslandController) {
     val cut: Rect = c.cutout ?: return
     if (c.screenWidth <= 0) return
     val cfg = c.config
-    val geo = remember(cut, c.statusBarHeight, density.density, c.screenWidth, cfg.offsetXDp, cfg.offsetYDp, cfg.holePadHDp, cfg.holePadVDp) {
+    // The phone's own screen corner (7a and 10 Pro differ): expanded cards are concentric with it.
+    val hostV = androidx.compose.ui.platform.LocalView.current
+    val displayCorner = remember(hostV, c.screenWidth) {
+        runCatching {
+            val dsp = hostV.display ?: hostV.context.display
+            listOf(android.view.RoundedCorner.POSITION_TOP_LEFT, android.view.RoundedCorner.POSITION_TOP_RIGHT)
+                .mapNotNull { dsp?.getRoundedCorner(it)?.radius }.maxOrNull()
+        }.getOrNull() ?: 0
+    }
+    val geo = remember(cut, c.statusBarHeight, density.density, c.screenWidth, cfg.offsetXDp, cfg.offsetYDp, cfg.holePadHDp, cfg.holePadVDp, displayCorner) {
         val d = density.density
         val g = IslandGeometry.compute(cut, c.statusBarHeight, d, cfg)
         val sw = c.screenWidth.toFloat()
         val margin = 18 * d
+        // Concentric with the screen's corner: its radius minus the card's inset from the edge (≥ 16 dp).
+        val corner = if (displayCorner > 0) max(displayCorner - margin, 16 * d) else 21 * d
         OGeo(
             hole = g.hole * d, holeW = g.holeW * d, h = g.h * d, top = g.top * d, cx = g.cx * d,
             cy = (g.top + g.h / 2) * d, screenW = sw, cardLeft = margin, cardW = sw - 2 * margin,
-            cardTop = g.cutoutBottom * d + 10 * d, cardGap = 10 * d, cardCorner = 21 * d,
+            cardTop = g.cutoutBottom * d + 10 * d, cardGap = 10 * d, cardCorner = corner,
+            concentric = displayCorner > 0,
             blur = 8 * d, density = d,
         )
     }
@@ -813,7 +827,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
             r0.l + r0.w * (1 - ps) / 2, r0.t + r0.h * (1 - ps) / 2, r0.r - r0.w * (1 - ps) / 2, r0.b - r0.h * (1 - ps) / 2)
         if (r.w <= 0.5f || r.h <= 0.5f) return@forEach
         val alpha = cd.fade.value.coerceIn(0f, 1f)
-        val cc = if (cd.media) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
+        val cc = if (cd.media || geo.concentric) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
         val corner = lerpF(min(r.w, r.h) / 2, min(cc, min(r.w, r.h) / 2), cd.settle())
         val tint = cd.tint.value.coerceIn(0f, 1f)
         // Black while it drips out of the pill; the colour comes in as it detaches. Settled, the
@@ -1078,7 +1092,7 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                                                 val r = cd.rect(geo, st.kpW)
                                                 IslandLaunch.source = Rect(r.l.roundToInt(), r.t.roundToInt(), r.r.roundToInt(), r.b.roundToInt())
                                                 IslandLaunch.sourceColor = cd.color.toArgb()
-                                                IslandLaunch.sourceRadius = if (cd.media) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
+                                                IslandLaunch.sourceRadius = if (cd.media || geo.concentric) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
                                                 c.onCardTap(cd.id)
                                             }
                                             break
