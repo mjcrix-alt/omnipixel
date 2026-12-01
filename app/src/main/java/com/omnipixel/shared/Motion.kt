@@ -400,7 +400,7 @@ object PillMotion {
 
     /** Close: home stays blurred until the icon has landed (~100 ms), then clears over ~120 ms. */
     fun closeBlurHeld(ms: Float): Float {
-        val k = ((ms - 125f) / 65f).coerceIn(0f, 1f)
+        val k = ((ms - 100f) / 60f).coerceIn(0f, 1f)
         return 1f - k * k * (3f - 2f * k)
     }
 }

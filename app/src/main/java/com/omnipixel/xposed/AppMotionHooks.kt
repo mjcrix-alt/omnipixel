@@ -628,16 +628,42 @@ object AppMotionHooks {
         }.onFailure { log("settle: $it") }
     }
 
-    /** Blur the launcher's views (icons, dock) by [k] of the open's blur, during the drag and the close. */
+    /**
+     * Blur the home (icons, dock, wallpaper) by [k] during the drag and the close: one compositor blur
+     * layer on top of the launcher's own content (cheap; a view blur re-rendered the home every frame).
+     */
+    @Volatile private var homeBlurLayer: android.view.SurfaceControl? = null
+    private var homeBlurR = -1
     private fun homeBlur(k: Float) {
         runCatching {
             val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return
-            val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.ViewGroup
-            if (k <= 0.01f) { clearOpenBlur(); return }
-            val r = k * Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
-            val keep = (0 until dl.childCount).map { dl.getChildAt(it) }.firstOrNull { it.javaClass.simpleName.contains("FloatingIconView") } ?: dl
-            setOpenBlur(dl, keep, r)
+            val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
+            val r = (k * Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f).toInt()
+            if (r <= 0) { removeHomeBlur(); return }
+            if (r == homeBlurR) return
+            var sc = homeBlurLayer
+            val t = android.view.SurfaceControl.Transaction()
+            if (sc == null || !sc.isValid) {
+                val vri = XposedHelpers.callMethod(dl, "getViewRootImpl") ?: return
+                val parent = XposedHelpers.callMethod(vri, "getSurfaceControl") as android.view.SurfaceControl
+                if (!parent.isValid) return
+                val b = android.view.SurfaceControl.Builder().setName("OmniPixel home blur").setParent(parent).setHidden(false)
+                XposedHelpers.callMethod(b, "setEffectLayer")
+                sc = b.build(); homeBlurLayer = sc
+                t.setLayer(sc, Int.MAX_VALUE)
+                t.setCrop(sc, android.graphics.Rect(0, 0, dl.width, dl.height))
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeHomeBlur() }, 3000L)
+            }
+            XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, r)
+            t.apply()
+            homeBlurR = r
         }.onFailure { if (!loggedPush) log("home blur: $it") }
+    }
+
+    private fun removeHomeBlur() {
+        val sc = homeBlurLayer ?: return
+        homeBlurLayer = null; homeBlurR = -1
+        runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() }
     }
 
     private fun resetIcons() {
@@ -804,6 +830,7 @@ object AppMotionHooks {
     private val clearOpenBlurLater = Runnable { clearOpenBlur() }
 
     private fun setOpenBlur(dl: android.view.ViewGroup, fv: android.view.View, r: Float) {
+        // Re-blurring the whole home every frame costs GPU time: only in coarse steps.
         if (kotlin.math.abs(r - openBlurR) < 0.5f && openBlurred.isNotEmpty()) return
         openBlurR = r
         val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createChainEffect(
