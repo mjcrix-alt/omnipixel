@@ -144,6 +144,7 @@ object LockPlayer {
             dzAnim?.cancel(); dz.floatValue = 0f; waking = false
             pausedAt = if (a.media?.playing == false) SystemClock.elapsedRealtime() else 0L
             lifted = false; cleanClose.value = false
+            autoAod = false
             open.value = true
             if (LockTicks.enabled) LockTicks.open() else Island.controller?.haptic(Haptic.Long)
             animate(1f)
@@ -168,7 +169,7 @@ object LockPlayer {
     }
 
     private fun finish() {
-        mediaId = null; act.value = null; kept = false
+        mediaId = null; act.value = null; kept = false; autoAod = false
         // dz stays where it is (an AOD revert ends at 1): resetting it here let the cover draw opaque at the
         // bar's thumbnail for the last frame before the layer went. tryOpen resets it.
         dzAnim?.cancel()
@@ -206,9 +207,15 @@ object LockPlayer {
 
     /** The screen is going off (sleep transition started / dozing). The open player keeps going, in its AOD form. */
     fun sleep(): Unit = LockScreen.guard("playerSleep") {
-        if (!open.value) { if (t.floatValue > 0f) close(animate = false); return@guard }
-        // Still opening: land at once (the AOD form is drawn from the open layout).
-        if (t.floatValue < 1f) { anim?.cancel(); setT(1f) }
+        if (!open.value) {
+            if (t.floatValue > 0f) close(animate = false)
+            // Music playing in the bar (player not open): the screen going off shows it the same way
+            // as the open player's AOD (owner): the art lifts out of the bar as the screen dims.
+            if (!openForAod()) return@guard
+        }
+        // Still opening: land at once (the AOD form is drawn from the open layout). Opened by the sleep
+        // itself: the lift runs with the dimming.
+        if (t.floatValue < 1f && !autoAod) { anim?.cancel(); setT(1f) }
         if (!waking && (dz.floatValue >= 1f || dzAnim?.isRunning == true)) return@guard
         waking = false
         startGlowGate()
@@ -216,8 +223,39 @@ object LockPlayer {
         Hooks.log("lock: player -> aod form")
     }
 
+    /** Opened by the screen going off (the player wasn't open): waking puts the music back in the bar. */
+    @Volatile var autoAod = false; private set
+
+    private fun openForAod(): Boolean {
+        val c = LockScreen.config
+        val item = LockScreen.items.value.getOrNull(LockScreen.barIndex.value) as? BarItem.Act ?: return false
+        val a = item.a
+        if (!c.lockPlayer || a.media?.playing != true || !LockScreen.keyguard) return false
+        LockScreen.collapseStack(animate = false)
+        mediaId = a.id; act.value = a
+        PlayerArt.show(art(a), animate = false)
+        dzAnim?.cancel(); dz.floatValue = 0f; waking = false
+        pausedAt = 0L
+        lifted = false; cleanClose.value = false
+        autoAod = true
+        open.value = true
+        animate(1f)
+        LockScreen.onItemsChanged()
+        Hooks.log("lock: player opened for the aod (music in the bar)")
+        return true
+    }
+
     /** The screen woke: the AOD form springs back to the full player. */
     fun wake(): Unit = LockScreen.guard("playerWake") {
+        if (autoAod && open.value) {
+            // Back to the normal lock screen: the art sinks into the bar's thumbnail while the AOD form brightens.
+            autoAod = false
+            waking = true
+            animateDz(0f, WAKE_MS)
+            close(animate = true)
+            Hooks.log("lock: player aod -> bar (opened by the sleep)")
+            return@guard
+        }
         if (!open.value || dz.floatValue <= 0f || (waking && dzAnim?.isRunning == true)) return@guard
         waking = true
         animateDz(0f, WAKE_MS)
@@ -295,6 +333,7 @@ object LockPlayer {
      */
     @Volatile var glowGate = 1f; private set
     private const val GATE_MIN = 0.3f
+    private const val GATE_ON = false
     private var gateAnim: ValueAnimator? = null
     private var gateUntil = 0L
     private val gatePoll = object : Runnable {
@@ -318,6 +357,9 @@ object LockPlayer {
     private val gateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private fun startGlowGate() {
         gateAnim?.cancel(); gateHandler.removeCallbacks(gatePoll)
+        // Owner (2026-12-01): the bubble must come at its final brightness at once; it started at 30 %
+        // and brightened ~4 s later, which read as a bug. The gate is kept (GATE_ON) only as a switch.
+        if (!GATE_ON) { glowGate = 1f; return }
         glowGate = GATE_MIN
         gateUntil = SystemClock.uptimeMillis() + 9_000L
         gateHandler.postDelayed(gatePoll, 300L)
