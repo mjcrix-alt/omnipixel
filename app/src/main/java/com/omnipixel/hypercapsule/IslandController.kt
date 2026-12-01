@@ -274,7 +274,7 @@ class IslandController(val ctx: Context) {
         // soon as the gesture starts, while you still hold the app. Keep its activity hidden until
         // the window actually flies into the island (emerge on release), or a moment passes.
         if (pkg == Ipc.LAUNCHER_PKG && prev != null && prev != pkg && config.flyIntoIsland && !holdExpired &&
-            activities.values.any { it.pkg == prev && it.kind in config.activities }) {
+            flyTarget(prev)) {
             if (heldPkg == null) {
                 heldPkg = prev
                 main.removeCallbacks(releaseHold)
@@ -304,7 +304,7 @@ class IslandController(val ctx: Context) {
         // kept open invisibly to come back when you return home.
         if (pkg != null && expanded) collapse()
         if (prev != null && config.hideForegroundApp &&
-            activities.values.any { it.pkg == prev && it.kind in config.activities }) emergeSeq++
+            flyTarget(prev)) emergeSeq++
         // Opening an app whose activity was showing: it goes back into the camera.
         if (pkg != null && config.hideForegroundApp && shownBefore.any { it.pkg == pkg }) tuckSeq++
         // Timers kept while their app was open: drop them if the app doesn't post them again
@@ -313,6 +313,10 @@ class IslandController(val ctx: Context) {
             main.postDelayed({ dropSuspended(prev) }, SUSPEND_GRACE_MS)
         }
     }
+
+    /** [pkg] has an activity the launcher flies it into (see syncLauncher): not paused media. */
+    private fun flyTarget(pkg: String?) = pkg != null &&
+        activities.values.any { it.pkg == pkg && it.kind in config.activities && it.media?.playing != false }
 
     /** Bumped when you open an app whose activity was showing (it tucks into the camera). */
     var tuckSeq by mutableIntStateOf(0); private set
@@ -418,7 +422,9 @@ class IslandController(val ctx: Context) {
         val c = config
         val clockTimer = clockTimerUntil > SystemClock.elapsedRealtime() && ActivityKind.TIMER in c.activities
         val pkgs = if (c.enabled && c.flyIntoIsland)
-            activities.values.filter { it.kind in c.activities }.mapNotNull { it.pkg }.toSet() +
+            // Paused / stopped media isn't a live activity: swiping home from that app goes to its
+            // icon (stock), not into the island.
+            activities.values.filter { it.kind in c.activities && it.media?.playing != false }.mapNotNull { it.pkg }.toSet() +
                 (if (clockTimer) setOf(Ipc.CLOCK_PKG) else emptySet())
         else emptySet()
         if (!force && pkgs == sentIslandApps) return
