@@ -200,6 +200,15 @@ object LockHooks {
                     XposedHelpers.getObjectField(o, "mUdfpsController")?.let { XposedHelpers.getBooleanField(it, "mOnFingerDown") }
                 }.getOrNull() == true
                 if (fingerDown) return@after
+                // Locking from home / an app (keyguard only just came up): the 10 Pro panel's NBM -> LP_DOZE
+                // switch still flickered half the screen even when deferred until everything settled
+                // (~1.1 s, owner 2026-12-01, with or without music). Stock's 4 s wait doesn't flicker, so
+                // keep it there; the player's glow already waits for the switch (glow gate).
+                val sinceLock = android.os.SystemClock.uptimeMillis() - LockScreen.lockedAt
+                if (sinceLock < 2500L) {
+                    if (dozeStockLogs++ < 5) Hooks.log("lock: doze display state left stock (locked ${sinceLock} ms ago)")
+                    return@after
+                }
                 val pending = runCatching { XposedHelpers.getByteField(o, "mPendingScreenState").toInt() }.getOrDefault(0)
                 if (pending == 0) return@after
                 val h = XposedHelpers.getObjectField(o, "mHandler") as? android.os.Handler ?: return@after
@@ -257,6 +266,7 @@ object LockHooks {
     @Volatile private var dozeRequestAt = 0L
     @Volatile private var dozeDeferring = false
     private var dozeSettleLogs = 0
+    private var dozeStockLogs = 0
 
     /** ms until [r] runs on [h] (its queued Message's `when`), or null if that can't be read. */
     private fun dueIn(h: android.os.Handler, r: Runnable): Long? = runCatching {

@@ -187,6 +187,7 @@ object LockScreen {
         val kgChanged = keyguard != this.keyguard
         if (SystemClock.uptimeMillis() < traceUntil && (dozeChanged || kgChanged || bouncer != this.bouncer)) Hooks.log("lock: tr state kg=$keyguard doze=$dozing bouncer=$bouncer shade=$shadeOpen t=${SystemClock.uptimeMillis() % 100000}")
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
+        if (kgChanged && keyguard) lockedAt = SystemClock.uptimeMillis()
         if (!active) return@guard
         if (kgChanged && keyguard) { formCalmAt = SystemClock.uptimeMillis(); NotifSpring.markAll(nsslRef?.get(), aodIconsRef?.get() as? ViewGroup) }
         // Back on the awake lock screen from an app shown over it (secure camera): the rows come in with a fade.
@@ -211,6 +212,10 @@ object LockScreen {
         if ((!keyguard && !dozing) || shadeOpen) { if (NotifStyle.active) NotifStyle.update(nsslRef?.get(), false) }
         update()
     }
+
+    /** When the keyguard last came up (uptime ms): a lock from home / an app, not a re-sleep on the lock screen. */
+    @Volatile var lockedAt = 0L
+        private set
 
     /** LOCK_DEBUG trace: log every keyguard transition step (and our state) until then. */
     @Volatile private var traceUntil = 0L
