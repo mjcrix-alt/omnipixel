@@ -314,8 +314,8 @@ internal fun SongBarContent(s: BarItem.Song, px: (Float) -> Dp, sp: (Float) -> T
         Spacer(Modifier.width(px(10f)))
         val (t, sub) = songLines(s)
         Column(Modifier.weight(1f)) {
-            BasicText(t, style = Expressive.text(sp(13.5f), FontWeight.Medium, Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, SUB), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FadeText(t, Expressive.text(sp(13.5f), FontWeight.Medium, Color.White), px)
+            if (!sub.isNullOrBlank()) FadeText(sub, Expressive.text(sp(11.5f), FontWeight.Normal, SUB), px)
         }
         if (s.offer) Pill("Identify", px, sp) { NowPlaying.identify() }
     }
