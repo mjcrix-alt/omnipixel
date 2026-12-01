@@ -189,6 +189,8 @@ object LockScreen {
         this.shadeOpen = shadeOpen; this.keyguard = keyguard; this.bouncer = bouncer; this.dozing = dozing
         if (!active) return@guard
         if (kgChanged && keyguard) { formCalmAt = SystemClock.uptimeMillis(); NotifSpring.markAll(nsslRef?.get(), aodIconsRef?.get() as? ViewGroup) }
+        // Back on the awake lock screen from an app shown over it (secure camera): the rows come in with a fade.
+        if (kgChanged) { if (keyguard && !dozing) armReturnFade() else endReturnFade() }
         if (kgChanged && keyguard) { if (leaving) endLeave() else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
@@ -507,6 +509,7 @@ object LockScreen {
         stackAnim?.cancel(); stackOpen.value = false; stackT.floatValue = 0f
         notifContainerRef?.get()?.let { runCatching { it.transitionAlpha = 1f; it.setRenderEffect(null) } }
         notifBlur = 0f
+        endReturnFade()
         NotifSpring.cancelAll()
         restoreStock()
     }
@@ -1063,6 +1066,67 @@ object LockScreen {
         if (!was) android.view.Choreographer.getInstance().postFrameCallback(iconWatch)
     }
 
+    /**
+     * Back from the secure camera (or any app shown over the lock screen): Flexiglass keeps the
+     * notification rows hidden through the whole UNDEFINED>LOCKSCREEN return (~0.75 s) and then shows
+     * them in one frame (stock does the same), so they snapped in after the clock and bar. Now the
+     * container is held invisible from the keyguard's return until the rows show, and they then fade
+     * and grow in (0.94 -> 1 around the stack's top centre, as on a wake) through transitionAlpha and
+     * the animation matrix, which SystemUI doesn't use on that container.
+     */
+    private var returnArmedAt = 0L
+    private var returnFadeAt = 0L
+    private val returnMatrix = android.graphics.Matrix()
+    private fun armReturnFade() {
+        if (!config.lockClock && !config.lockNotifSheet) return
+        returnArmedAt = SystemClock.uptimeMillis(); returnFadeAt = 0L
+        notifContainerRef?.get()?.let { if (it.transitionAlpha != 0f) it.transitionAlpha = 0f }
+        android.view.Choreographer.getInstance().removeFrameCallback(returnTick)
+        android.view.Choreographer.getInstance().postFrameCallback(returnTick)
+    }
+    private fun endReturnFade() {
+        if (returnArmedAt == 0L) return
+        if (tracing()) Hooks.log("lock: tr return fade end (${if (returnFadeAt == 0L) "no rows" else "${SystemClock.uptimeMillis() - returnFadeAt} ms"}) kg=$keyguard doze=$dozing leaving=$leaving")
+        returnArmedAt = 0L; returnFadeAt = 0L
+        android.view.Choreographer.getInstance().removeFrameCallback(returnTick)
+        notifContainerRef?.get()?.let { v -> runCatching { if (stackT.floatValue == 0f && LockPlayer.t.floatValue == 0f) v.transitionAlpha = 1f; v.animationMatrix = null; v.invalidate() } }
+    }
+    /** Per frame of our overlay while armed: [rows] = notification rows stock shows now. */
+    private fun returnFadeFrame(rows: Int) {
+        if (returnArmedAt == 0L) return
+        if (rows > 0 && returnFadeAt == 0L) { returnFadeAt = SystemClock.uptimeMillis(); if (tracing()) Hooks.log("lock: tr return fade starts ${returnFadeAt - returnArmedAt} ms after the keyguard came back") }
+        stepReturnFade()
+    }
+    private val returnTick = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(t: Long) { guard("returnFade") { if (returnArmedAt != 0L) { stepReturnFade(); if (returnArmedAt != 0L) android.view.Choreographer.getInstance().postFrameCallback(this) } } }
+    }
+    private fun stepReturnFade() {
+        val v = notifContainerRef?.get() ?: return endReturnFade()
+        val now = SystemClock.uptimeMillis()
+        // Anything else taking over (unlock, shade, bouncer, sleep, the stack / player) or no rows ever: stock again.
+        if (!keyguard || dozing || leaving || shadeOpen || bouncer || stackT.floatValue > 0f || LockPlayer.t.floatValue > 0f ||
+            (returnFadeAt == 0L && now - returnArmedAt > RETURN_WAIT_MS)) return endReturnFade()
+        if (returnFadeAt == 0L) {
+            // Rows are counted in frame() (visible, unclipped: stock hides them by clipping during the
+            // return); keep our overlay traversing so it looks every frame.
+            if (v.transitionAlpha != 0f) v.transitionAlpha = 0f
+            overlay?.invalidate()
+            return
+        }
+        val u = ((now - returnFadeAt) / RETURN_FADE_MS).coerceIn(0f, 1f)
+        if (u >= 1f) return endReturnFade()
+        val e = 1f - (1f - u) * (1f - u) * (1f - u)
+        v.transitionAlpha = (u * 1.6f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val sc = 0.94f + 0.06f * e
+        val top = rowsTopNow.takeIf { it >= 0f }?.let { y -> v.getLocationOnScreen(locTmp); overlay?.layer?.getLocationOnScreen(locTmp2); y - (locTmp[1] - locTmp2[1]) } ?: 0f
+        returnMatrix.reset(); returnMatrix.setScale(sc, sc, v.width / 2f, top)
+        v.animationMatrix = android.graphics.Matrix(returnMatrix)
+        v.invalidate()
+    }
+    private val locTmp2 = IntArray(2)
+    private const val RETURN_FADE_MS = 320f
+    private const val RETURN_WAIT_MS = 2500L
+
     private fun frame() {
         val o = overlay ?: return
         val l = o.layer
@@ -1122,6 +1186,7 @@ object LockScreen {
             }
         }
         rowsTopNow = if (rows > 0) top else -1f
+        returnFadeFrame(rows)
         rowsBottomNow = if (rows > 0) maxOf(bottom, if (shelf) shelfRect.bottom else bottom) else -1f
         val kids = notifKids(nssl)
         val stackLive = formCalm() && nssl != null && nssl.isShown && nssl.alpha > 0.5f
@@ -1141,7 +1206,7 @@ object LockScreen {
         gapRects.clear()
         // Only on a resting stack: a row sliding in / out or a scaled container (wake, shade, bouncer,
         // new notification spring) has no clean joint to fill.
-        val gapsCalm = !inTransition() && SystemClock.uptimeMillis() - wokeAt > 600L && (notifContainerRef?.get()?.let { it.scaleX == 1f && it.scaleY == 1f } != false) && !NotifSpring.busy()
+        val gapsCalm = !inTransition() && SystemClock.uptimeMillis() - wokeAt > 600L && (notifContainerRef?.get()?.let { it.scaleX == 1f && it.scaleY == 1f } != false) && !NotifSpring.busy() && returnArmedAt == 0L
         if (rows > 1 && sheetOn && o.translationZ <= 0f && gapsCalm) {
             val n = rowSpans.size / 3
             val order = (0 until n).sortedBy { rowSpans[it * 3] }
