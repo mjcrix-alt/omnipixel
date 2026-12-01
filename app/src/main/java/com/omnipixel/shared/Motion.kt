@@ -22,6 +22,47 @@ object Motion {
      */
     val openSize = SpringCurve(omega = 7.6f, zeta = 1.0f)
 
+    /** App open: the whole launch (stock Pixel 500 ms; ColorOS ~360 ms from launch start). */
+    const val OPEN_MS = 400L
+
+    /**
+     * App open: the icon's own tile (background + glyph, stretched as the card) stays fully visible
+     * until the card is ~30 % of the screen wide, then the app crossfades in over it by ~50 %
+     * (ColorOS OPEN_WINDOW_START_CLIP 0.3 / OPEN_ICON_STOP_CLIP 0.5). Stock Pixel drops the icon
+     * 25-75 ms in, so the app is visible almost at once. The window's alpha is 1 - this.
+     */
+    val openIconAlpha = Interpolator { t ->
+        val s = openSize.getInterpolation(t)
+        val k = ((s - ICON_FADE_FROM) / (ICON_FADE_TO - ICON_FADE_FROM)).coerceIn(0f, 1f)
+        k * k * (3f - 2f * k)
+    }
+    /** Size progress (icon -> full) at which the crossfade starts / ends (card ~0.3 / ~0.5 screen wide). */
+    private const val ICON_FADE_FROM = 0.16f
+    private const val ICON_FADE_TO = 0.40f
+
+    /**
+     * App open: home blur. The flying icon tile lives in the launcher window, under the launch's blur
+     * scrim, so blurring at once hid the tile (7a, 2026-12-01: ~70 ms of plain blur, then the app).
+     * The blur ramps in as the app crossfades over the tile (size 0.30 -> 0.60, ~50-110 ms), like
+     * ColorOS's dock launches (blur from ~+105 ms).
+     */
+    val openBlur = Interpolator { t ->
+        val k = ((openSize.getInterpolation(t) - 0.30f) / 0.30f).coerceIn(0f, 1f)
+        k * k * (3f - 2f * k)
+    }
+
+    /** App open: home behind zooms IN slightly (ColorOS) instead of Pixel's zoom out. */
+    const val OPEN_HOME_SCALE = 1.04f
+
+    /** App close: height progress for size progress [p] (ColorOS crops the card squarer early). */
+    fun closeHeight(p: Float): Float = 1f - Math.pow((1f - p).toDouble(), 1.6).toFloat()
+
+    /** App close: how far home has un-blurred when the card is [r] x its icon's width (clears from ~2.2x to ~1.15x). */
+    fun closeBlurOut(r: Float): Float {
+        val k = ((2.2f - r) / 1.05f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+
     /** App close: softer position springs and a stiffer size spring make the window curve home. */
     const val CLOSE_POSITION_STIFFNESS = 0.7f
     const val CLOSE_SIZE_STIFFNESS = 1.8f

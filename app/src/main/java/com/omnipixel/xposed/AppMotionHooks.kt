@@ -38,8 +38,44 @@ object AppMotionHooks {
                 val l = p.thisObject
                 POSITION.forEach { setCurve(l, it, Motion.openPosition) }
                 SIZE.forEach { setCurve(l, it, Motion.openSize) }
+                setCurve(l, "mIconAlpha", Motion.openIconAlpha)
+                setCurve(l, "mBlurRadius", Motion.openBlur)
+                setCurve(l, "mBlurScrimAlpha", Motion.openBlur)
+                openListeners.add(l)
+                openHomePending = true
             }).size
             check(n > 0) { "launch listener constructor not found" }
+            // The launch's ValueAnimator (500 ms) gets our listener right after it is built: shorten it.
+            XposedHelpers.findAndHookMethod(android.animation.ValueAnimator::class.java, "addUpdateListener",
+                android.animation.ValueAnimator.AnimatorUpdateListener::class.java, after { p ->
+                    val l = p.args[0] ?: return@after
+                    if (l !in openListeners) return@after
+                    val a = p.thisObject as android.animation.ValueAnimator
+                    if (!a.isStarted) a.duration = Motion.OPEN_MS
+                    if (!loggedOpen) { loggedOpen = true; log("open: ${Motion.OPEN_MS} ms, icon tile held to ~0.3 width, fast blur") }
+                })
+        }
+        safely("appOpenHome") {
+            // Home behind the opening app: Pixel shrinks it (AGGRESSIVE_EASE 350 ms); ColorOS keeps it
+            // under the blur and zooms it in a touch. Retarget the content animator's scale.
+            val qtm = XposedHelpers.findClass(TRANSITION_MANAGER, cl)
+            XposedBridge.hookAllMethods(qtm, "getLauncherContentAnimator", after { p ->
+                // Only the icon launch (built right after its listener in getOpeningWindowAnimators).
+                if (!Motion.appMotion || !openHomePending) return@after
+                openHomePending = false
+                val pair = p.result as? android.util.Pair<*, *> ?: return@after
+                val set = pair.first as? android.animation.AnimatorSet ?: return@after
+                var n = 0
+                for (a in set.childAnimations) {
+                    val oa = a as? android.animation.ObjectAnimator ?: continue
+                    val pvh = oa.values?.singleOrNull() ?: continue
+                    if (!pvh.propertyName.orEmpty().contains("scale", ignoreCase = true) &&
+                        oa.propertyName?.contains("scale", ignoreCase = true) != true) continue
+                    // Opening (scale going down from 1): zoom in instead.
+                    oa.setFloatValues(1f, Motion.OPEN_HOME_SCALE); n++
+                }
+                if (!loggedHome) { loggedHome = true; log("open home: $n scale animator(s) -> ${Motion.OPEN_HOME_SCALE} (isAppOpening=${p.args.getOrNull(1)})") }
+            }).also { check(it.isNotEmpty()) { "getLauncherContentAnimator not found" } }
         }
         safely("appClose") {
             val cfgClass = XposedHelpers.findClass(SPRING_CONFIG, cl)
@@ -72,6 +108,75 @@ object AppMotionHooks {
                 XposedHelpers.setFloatField(c, "rectStiffness", f("rectStiffness") * Motion.CLOSE_SIZE_STIFFNESS)
             })
         }
+        safely("appCloseShape") {
+            // ColorOS close: the card's height shrinks faster than its width (it crops to a squarer
+            // card early: 0.80 w x 0.69 h, 0.64 x 0.43, 0.43 x 0.27), and home stays blurred until the
+            // icon is nearly landed. Pixel maps width and height with one progress (the card keeps
+            // the screen's aspect) and un-blurs home ~25 ms in. Width and height both come from
+            // mStartRect/mTargetRect in onUpdate: for one call, give the start rect a height that puts
+            // the card's height on the faster curve, and keep the depth (blur) up while we fly.
+            val springAnim = XposedHelpers.findClass(SPRING_ANIM, cl)
+            XposedHelpers.findAndHookMethod(springAnim, "onUpdate", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        val o = p.thisObject
+                        if (!Motion.appMotion || o !in closeAnims) return
+                        val prog = XposedHelpers.getFloatField(o, "mCurrentScaleProgress")
+                        if (closeAnim?.get() !== o) {
+                            closeAnim = java.lang.ref.WeakReference(o)
+                            closeSizeRatio = 10f; closeHeldK = 1f
+                            closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
+                        }
+                        closeProgress = prog; lastCloseFrame = android.os.SystemClock.uptimeMillis()
+                        if (prog <= 0.001f || prog >= 0.98f) return
+                        val start = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
+                        val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
+                        val h0 = start.height(); val h1 = target.height()
+                        if (h0 <= h1) return
+                        val g = Motion.closeHeight(prog)
+                        val hs = (h0 + (h1 - h0) * g - h1 * prog) / (1f - prog)
+                        if (hs <= 0f) return
+                        p.setObjectExtra("start", android.graphics.RectF(start))
+                        start.bottom = start.top + hs
+                    } catch (t: Throwable) { log("close shape: $t") }
+                }
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    try {
+                        val saved = p.getObjectExtra("start") as? android.graphics.RectF
+                        if (saved != null) (XposedHelpers.getObjectField(p.thisObject, "mStartRect") as android.graphics.RectF).set(saved)
+                        if (p.thisObject === closeAnim?.get()) {
+                            val cur = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
+                            val tgt = XposedHelpers.getObjectField(p.thisObject, "mTargetRect") as android.graphics.RectF
+                            if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
+                            closeHeldK = 1f - Motion.closeBlurOut(closeSizeRatio)
+                            depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
+                            scheduleBlurFade()
+                        }
+                    } catch (t: Throwable) { log("close shape: $t") }
+                }
+            })
+            val depth = XposedHelpers.findClass("com.android.quickstep.util.BaseDepthControllerImpl", cl)
+            XposedBridge.hookAllMethods(depth, "applyDepthAndBlur", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        if (p.args.size != 3) return
+                        val o = p.thisObject
+                        if (o.javaClass.name.endsWith("DepthController")) depthCtl = o
+                        val hold = closeHoldDepth()
+                        if (hold <= 0f) return
+                        val d = XposedHelpers.getFloatField(o, "mDepth")
+                        if (hold > d) { p.setObjectExtra("depth", d); XposedHelpers.setFloatField(o, "mDepth", hold) }
+                        // The gesture pauses launcher blurs (blur 0) for the whole swipe home; un-pause
+                        // while we hold, so the blur clears as the icon lands instead of at once.
+                        if (XposedHelpers.getBooleanField(o, "mPauseBlurs")) { p.setObjectExtra("pause", true); XposedHelpers.setBooleanField(o, "mPauseBlurs", false) }
+                    } catch (t: Throwable) { log("close blur: $t") }
+                }
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    (p.getObjectExtra("depth") as? Float)?.let { runCatching { XposedHelpers.setFloatField(p.thisObject, "mDepth", it) } }
+                    if (p.getObjectExtra("pause") == true) runCatching { XposedHelpers.setBooleanField(p.thisObject, "mPauseBlurs", true) }
+                }
+            }).also { check(it.isNotEmpty()) { "applyDepthAndBlur not found" } }
+        }
         safely("appLaunchBlur") {
             // ColorOS blurs the home screen behind an opening app (and un-blurs it as the app flies home).
             // Pixel Launcher has exactly that built in ("App launch background scrim": a scrim layer with a
@@ -93,6 +198,46 @@ object AppMotionHooks {
     }
 
     private val stockBlur = java.util.WeakHashMap<Any, Boolean>()
+    @Volatile private var depthCtl: Any? = null
+    @Volatile private var closeAnim: java.lang.ref.WeakReference<Any>? = null
+    @Volatile private var closeStartDepth = 0f
+    @Volatile private var closeProgress = 1f
+    @Volatile private var lastCloseFrame = 0L
+
+    @Volatile private var closeSizeRatio = 10f
+    /** Share of the start depth still held, from the card's size (1 = fully blurred). */
+    @Volatile private var closeHeldK = 1f
+
+    /**
+     * Depth to hold while a close flies (0 = none): full until the card is ~2x its icon, clearing as
+     * it lands (ColorOS). Once the spring stops updating, whatever is left fades out over 80 ms
+     * instead of snapping (the gesture's own blur is paused at 0 then).
+     */
+    private fun closeHoldDepth(): Float {
+        if (closeAnim?.get() == null || closeStartDepth <= 0f) return 0f
+        val idle = android.os.SystemClock.uptimeMillis() - lastCloseFrame - 24L
+        val fade = if (idle <= 0L) 1f else (1f - idle / 80f).coerceAtLeast(0f)
+        return closeStartDepth * closeHeldK * fade
+    }
+
+    private val fadeTick = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            fadeScheduled = false
+            val d = depthCtl ?: return
+            runCatching { XposedHelpers.callMethod(d, "applyDepthAndBlur") }
+            if (closeHoldDepth() > 0f) scheduleBlurFade() else closeAnim = null
+        }
+    }
+    @Volatile private var fadeScheduled = false
+    private fun scheduleBlurFade() {
+        if (fadeScheduled) return
+        fadeScheduled = true
+        runCatching { android.view.Choreographer.getInstance().postFrameCallback(fadeTick) }.onFailure { fadeScheduled = false }
+    }
+    private val openListeners = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+    private var loggedOpen = false
+    private var loggedHome = false
+    @Volatile private var openHomePending = false
     private val closeAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
     private const val TRANSITION_MANAGER = "com.android.launcher3.QuickstepTransitionManager"
 
