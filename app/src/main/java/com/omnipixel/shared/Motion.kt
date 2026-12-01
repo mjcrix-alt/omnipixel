@@ -72,6 +72,22 @@ object Motion {
         k * k * (3f - 2f * k)
     }
 
+    /**
+     * App open: the home's own blur (launcher views, the flying icon stays sharp), [ms] after the
+     * launch started: ColorOS starts blurring at once and is fully blurred ~40 ms in.
+     */
+    fun openHomeBlur(ms: Long): Float {
+        val k = (ms / 45f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+    /** Its radius on a 1080 px wide screen (ColorOS open_notes: a ~40-60 px look). */
+    const val OPEN_HOME_BLUR_PX = 60f
+
+    /** Icon touch feedback (ColorOS): darken by this much while pressed, in / out durations. */
+    const val PRESS_DARKEN = 0.35f
+    const val PRESS_IN_MS = 40L
+    const val PRESS_OUT_MS = 110L
+
     /** App open: home behind zooms IN slightly (ColorOS) instead of Pixel's zoom out. */
     const val OPEN_HOME_SCALE = 1.04f
     /**

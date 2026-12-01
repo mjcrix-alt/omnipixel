@@ -159,6 +159,12 @@ object AppMotionHooks {
                             cardW = cur.width() / android.content.res.Resources.getSystem().displayMetrics.widthPixels.coerceAtLeast(1)
                             cardWAt = android.os.SystemClock.uptimeMillis()
                         }
+                        if (trace() && p.thisObject !in islandAnims) {
+                            val c = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - closeT0 > 1500L) closeT0 = now
+                            log("trace close +${now - closeT0} id=${System.identityHashCode(p.thisObject) % 1000} prog=${XposedHelpers.getFloatField(p.thisObject, "mCurrentScaleProgress")} w=${c.width().toInt()} h=${c.height().toInt()} cx=${c.centerX().toInt()} cy=${c.centerY().toInt()} blurK=$closeHeldK alpha=$lastAlpha")
+                        }
                         val saved = p.getObjectExtra("start") as? android.graphics.RectF
                         if (saved != null) (XposedHelpers.getObjectField(p.thisObject, "mStartRect") as android.graphics.RectF).set(saved)
                         if (p.thisObject === closeAnim?.get()) {
@@ -227,9 +233,21 @@ object AppMotionHooks {
                         // lets go, so progress alone swapped too late); progress if no spring is running.
                         val fresh = android.os.SystemClock.uptimeMillis() - cardWAt < 60L
                         p.result = 1f - (if (fresh) Motion.closeIconInWidth(cardW) else Motion.closeIconIn(prog))
+                        lastAlpha = p.result as Float
                     } catch (t: Throwable) { log("close icon: $t") }
                 }
             })
+        }
+        safely("wallpaperZoom") {
+            // ColorOS never zooms the wallpaper: dragging an app up shows the home wallpaper at its own
+            // framing, blurred. Pixel zooms it in with the launcher's depth (app open = fully zoomed)
+            // and zooms it back out as the app lands on home, which read as the wallpaper snapping
+            // into place (owner, 7a, 2026-12-01). With App animations on, keep it at rest.
+            XposedHelpers.findAndHookMethod(android.app.WallpaperManager::class.java, "setWallpaperZoomOut",
+                android.os.IBinder::class.java, Float::class.javaPrimitiveType, before { p ->
+                    if (trace()) log("trace zoom ${p.args[1]}")
+                    if (Motion.appMotion) p.args[1] = 0f
+                })
         }
         safely("appLaunchBlur") {
             // ColorOS blurs the home screen behind an opening app (and un-blurs it as the app flies home).
@@ -248,8 +266,156 @@ object AppMotionHooks {
                 }
             }).also { check(it.isNotEmpty()) { "isAppLaunchBlurEnabled not found" } }
         }
+        safely("appOpenHomeBlur") {
+            // ColorOS blurs the home (icons and all) within ~40 ms of the launch, with the growing icon
+            // tile sharp on top. Pixel's launch blur is a surface above the launcher window, so it
+            // blurred the tile too and had to wait until the app covered it (~110 ms of sharp home).
+            // Blur the launcher's own views instead, everything in the drag layer except the flying
+            // icon, and let the launch blur take over once the app has covered the tile.
+            XposedBridge.hookAllMethods(XposedHelpers.findClass(LAUNCH_LISTENER, cl), "onUpdate", after { p ->
+                if (!Motion.appMotion) return@after
+                val l = p.thisObject
+                val fv = runCatching { XposedHelpers.getObjectField(l, "val\$floatingView") }.getOrNull() as? android.view.View ?: return@after
+                val dl = fv.parent as? android.view.ViewGroup ?: return@after
+                val prog = (p.args[0] as? Float) ?: return@after
+                val t0 = openBlurT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
+                // Once the launch's own blur is full (the app covers the tile by then), hand over to it:
+                // blurring the views as well would only cost GPU time for the rest of the launch.
+                if (prog >= 1f || Motion.openBlur.getInterpolation(prog) >= 0.999f) { clearOpenBlur(); return@after }
+                val r = Motion.openHomeBlur(android.os.SystemClock.uptimeMillis() - t0) *
+                    Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
+                setOpenBlur(dl, fv, r)
+            })
+        }
+        safely("iconPress") {
+            // ColorOS touch feedback: the icon darkens (~35 %) as soon as the finger is down and
+            // brightens back on release (~100 ms) as the launch starts. Pixel shows nothing on a tap.
+            val btv = XposedHelpers.findClass("com.android.launcher3.BubbleTextView", cl)
+            XposedHelpers.findAndHookMethod(btv, "onTouchEvent", android.view.MotionEvent::class.java, before { p ->
+                if (!Motion.appMotion) return@before
+                val v = p.thisObject as android.widget.TextView
+                when ((p.args[0] as android.view.MotionEvent).actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> pressIcon(v, true)
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> pressIcon(v, false)
+                }
+            })
+        }
+        safely("motionTrace") {
+            // Debug (setprop debug.omnipixel.motion 1): per-frame open/close geometry for comparing with
+            // the ColorOS measurements (reference/coloros/notes/launcher.md).
+            XposedBridge.hookAllMethods(XposedHelpers.findClass(LAUNCH_LISTENER, cl), "onUpdate", after { p ->
+                if (!trace()) return@after
+                val l = p.thisObject
+                fun v(n: String) = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, n), "value") }.getOrDefault(Float.NaN)
+                val t0 = openT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
+                log("trace open +${android.os.SystemClock.uptimeMillis() - t0} p=${p.args[0]} scale=${v("mIconScaleToFitScreen")} cw=${v("mCropRectWidth")} ch=${v("mCropRectHeight")} dx=${v("mDx")} dy=${v("mDy")} ia=${v("mIconAlpha")} blur=${v("mBlurRadius")} depth=${depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() }} cb=${depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() }}")
+            })
+        }
         log("installed")
     }
+
+    private val openT0 = java.util.WeakHashMap<Any, Long>()
+
+    private class Press(val icon: android.graphics.drawable.Drawable, val original: android.graphics.ColorFilter?) {
+        var k = 0f
+        var anim: android.animation.ValueAnimator? = null
+    }
+    private val presses = java.util.WeakHashMap<android.view.View, Press>()
+
+    private fun pressIcon(v: android.widget.TextView, down: Boolean) {
+        val icon = v.compoundDrawables.getOrNull(1) ?: return
+        var st = presses[v]
+        if (st == null || st.icon !== icon) {
+            if (!down) return
+            st = Press(icon, runCatching { icon.colorFilter }.getOrNull()); presses[v] = st
+        }
+        val s = st
+        s.anim?.cancel()
+        val to = if (down) 1f else 0f
+        s.anim = android.animation.ValueAnimator.ofFloat(s.k, to).apply {
+            duration = if (down) Motion.PRESS_IN_MS else Motion.PRESS_OUT_MS
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                s.k = it.animatedValue as Float
+                val a = (Motion.PRESS_DARKEN * 255 * s.k).toInt()
+                s.icon.colorFilter = if (a <= 0) s.original
+                    else android.graphics.PorterDuffColorFilter(android.graphics.Color.argb(a, 0, 0, 0), android.graphics.PorterDuff.Mode.SRC_ATOP)
+                v.invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (!down && s.anim === animation) { s.icon.colorFilter = s.original; presses.remove(v); v.invalidate() }
+                }
+            })
+            start()
+        }
+    }
+    private val openBlurT0 = java.util.WeakHashMap<Any, Long>()
+    private val openBlurred = java.util.Collections.newSetFromMap(java.util.WeakHashMap<android.view.View, Boolean>())
+    private var openBlurR = 0f
+    private var loggedViews = false
+    private val clearOpenBlurLater = Runnable { clearOpenBlur() }
+
+    private fun setOpenBlur(dl: android.view.ViewGroup, fv: android.view.View, r: Float) {
+        if (kotlin.math.abs(r - openBlurR) < 0.5f && openBlurred.isNotEmpty()) return
+        openBlurR = r
+        val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+        for (i in 0 until dl.childCount) {
+            val c = dl.getChildAt(i)
+            if (c === fv || c.visibility != android.view.View.VISIBLE) continue
+            c.setRenderEffect(fx); openBlurred.add(c)
+        }
+        if (trace() && r > 0.5f && !loggedViews) { loggedViews = true; log("trace blur views: " + openBlurred.joinToString { "${it.javaClass.simpleName}(a=${it.alpha} ${it.width}x${it.height})" }) }
+        // The wallpaper is behind the launcher window: blur it as the launcher's depth blur does (a
+        // background blur on the launcher's own surface), so the whole home blurs together.
+        setWallpaperBlur(dl, (r / Motion.OPEN_HOME_BLUR_PX * WALLPAPER_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f).toInt())
+        // Never leave the home blurred if the launch is cut short.
+        dl.removeCallbacks(clearOpenBlurLater); dl.postDelayed(clearOpenBlurLater, 1500L)
+    }
+
+    private fun clearOpenBlur() {
+        if (openBlurred.isEmpty()) return
+        openBlurred.forEach { runCatching { it.setRenderEffect(null) } }
+        openBlurred.clear(); openBlurR = 0f
+        blurSurface?.let { sc ->
+            blurSurface = null
+            val stock = depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() } ?: 0
+            applyBackgroundBlur(sc, stock)
+        }
+    }
+
+    private const val WALLPAPER_BLUR_PX = 79f
+    @Volatile private var blurSurface: Any? = null
+    private var wallBlur = -1
+
+    private fun setWallpaperBlur(dl: android.view.View, r: Int) {
+        val sc = blurSurface ?: runCatching {
+            val vri = XposedHelpers.callMethod(dl, "getViewRootImpl") ?: return
+            XposedHelpers.callMethod(vri, "getSurfaceControl")
+        }.getOrNull() ?: return
+        blurSurface = sc
+        if (r == wallBlur) return
+        wallBlur = r
+        applyBackgroundBlur(sc, r)
+    }
+
+    private fun applyBackgroundBlur(sc: Any, r: Int) {
+        runCatching {
+            if (!(XposedHelpers.callMethod(sc, "isValid") as Boolean)) return
+            val t = android.view.SurfaceControl.Transaction()
+            XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, r)
+            t.apply()
+        }.onFailure { log("wallpaper blur: $it") }
+        if (r == 0) wallBlur = -1
+    }
+    private var traceAt = 0L
+    private var traceOn = false
+    private fun trace(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - traceAt > 1000L) { traceAt = now; traceOn = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") == "1" }.getOrDefault(false) }
+        return traceOn
+    }
+    private var closeT0 = 0L
 
     private val stockBlur = java.util.WeakHashMap<Any, Boolean>()
     @Volatile private var depthCtl: Any? = null
@@ -302,6 +468,7 @@ object AppMotionHooks {
     private var loggedHome = false
     @Volatile private var openHomePending = false
     private val islandAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+    @Volatile private var lastAlpha = 1f
     @Volatile private var cardW = 1f
     @Volatile private var cardWAt = 0L
     @Volatile private var islandAt = 0L
