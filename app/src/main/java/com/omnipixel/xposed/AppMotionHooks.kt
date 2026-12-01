@@ -176,7 +176,7 @@ object AppMotionHooks {
                         val tile = target.width() * (ic?.tileFrac ?: 0.905f)
                         // Continue exactly from the drag's pill (Pixel's width, squat height).
                         val w0 = start0.width() * pm.narrow(start0.width() / SW)
-                        val hS0 = start0.height() * pm.squat(start0.width() / SW)
+                        val hS0 = w0 * pm.dragAspect(SW, SH)
                         val tau0 = st.tau0 ?: pm.closeTau0(w0, SW, tile).also { st.tau0 = it; st.a0 = hS0 / w0 }
                         val tau = tau0 + el
                         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
@@ -422,7 +422,7 @@ object AppMotionHooks {
                 val r = android.graphics.RectF(crop); m.mapRect(r)
                 if (r.width() >= SW * 0.995f) return@after
                 val pm = com.omnipixel.shared.PillMotion
-                val w = r.width(); val h = r.height() * pm.squat(r.width() / SW)
+                val w = r.width(); val h = w * pm.dragAspect(SW, SH)
                 val sx = w / SW; val sy = h / SH
                 val mm = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(r.centerX() - w / 2, r.centerY() - h / 2) }
                 XposedHelpers.callMethod(b, "setMatrix", mm)

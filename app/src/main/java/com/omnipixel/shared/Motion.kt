@@ -341,6 +341,12 @@ object PillMotion {
      * squished vertically): 0.67 w x 0.53 h of the screen, 0.40 x 0.35. Height factor for a card [f] wide.
      */
     fun squat(f: Float): Float = 1f - 0.9f * f.coerceIn(0f, 1f) * (1f - f.coerceIn(0f, 1f))
+    /**
+     * Re-measured on the reference's flick (0.27-0.37 s, 2 % grid): while the finger is down the card keeps
+     * the screen's shape (height / width 2.12-2.24 from 0.96 down to 0.49 wide); it only gets squatter
+     * after release (the close curve's 2.15 -> 1.8).
+     */
+    fun dragAspect(screenW: Float, screenH: Float): Float = screenH / screenW
 
     /** Close: the card's height for width [w]: its release aspect [a0] until ~1.5x the icon, then the icon's. */
     fun closeHeightFrom(w: Float, a0: Float, iconW: Float, iconH: Float): Float {
