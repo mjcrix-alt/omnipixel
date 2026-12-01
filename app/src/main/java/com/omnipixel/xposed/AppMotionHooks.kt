@@ -848,11 +848,32 @@ object AppMotionHooks {
         val px = IntArray(b * b); ib.getPixels(px, 0, b, 0, 0, b, b)
         val br = android.graphics.Color.red(bg); val bgG = android.graphics.Color.green(bg); val bb = android.graphics.Color.blue(bg)
         val tint = (com.omnipixel.shared.PillMotion.ICON_TINT * 255).toInt()
+        // Only the glyph inside the tile counts: the tile's own edge (its rim highlight / antialiasing) drew a
+        // faint rounded square inside the landing stadium. Inside = the tile inset by a few px.
+        val e = 0.04f * tileW; val x0 = l + e; val x1 = b - l - e; val y0 = t + e; val y1 = b - t - e; val rr = (r - e).coerceAtLeast(0f)
+        fun inside(x: Float, y: Float): Boolean {
+            if (x < x0 || x > x1 || y < y0 || y > y1) return false
+            val cx = x.coerceIn(x0 + rr, x1 - rr); val cy = y.coerceIn(y0 + rr, y1 - rr)
+            return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rr * rr
+        }
+        // The glyph's own colour: the pixel inside the tile farthest from the tile colour.
+        var glyphRgb = bg; var glyphDist = 1f
+        for (i in px.indices) {
+            val c0 = px[i]
+            if (android.graphics.Color.alpha(c0) < 200 || !inside((i % b) + 0.5f, (i / b) + 0.5f)) continue
+            val d0 = (kotlin.math.abs(android.graphics.Color.red(c0) - br) + kotlin.math.abs(android.graphics.Color.green(c0) - bgG) + kotlin.math.abs(android.graphics.Color.blue(c0) - bb)).toFloat()
+            if (d0 > glyphDist) { glyphDist = d0; glyphRgb = c0 }
+        }
+        glyphDist = glyphDist.coerceAtLeast(60f)
         for (i in px.indices) {
             val c0 = px[i]; val a0 = android.graphics.Color.alpha(c0)
+            if (!inside((i % b) + 0.5f, (i / b) + 0.5f)) { px[i] = (tint shl 24) or (bg and 0xFFFFFF); continue }
             val dist = kotlin.math.abs(android.graphics.Color.red(c0) - br) + kotlin.math.abs(android.graphics.Color.green(c0) - bgG) + kotlin.math.abs(android.graphics.Color.blue(c0) - bb)
-            val g = (dist / 90f).coerceIn(0f, 1f)
-            px[i] = if (a0 < 128) (tint shl 24) or (bg and 0xFFFFFF) else (((tint + (255 - tint) * g).toInt()) shl 24) or (c0 and 0xFFFFFF)
+            // Coverage of the glyph by its distance from the tile colour; edge pixels take the glyph's colour
+            // (blending the light tile into them left a pale halo around the glyph).
+            val g = (dist / glyphDist).coerceIn(0f, 1f)
+            px[i] = if (a0 < 128 || g < 0.04f) (tint shl 24) or (bg and 0xFFFFFF)
+                else ((tint + (255 - tint) * g).toInt() shl 24) or (glyphRgb and 0xFFFFFF)
         }
         val glyph = android.graphics.Bitmap.createBitmap(px, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val face = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
