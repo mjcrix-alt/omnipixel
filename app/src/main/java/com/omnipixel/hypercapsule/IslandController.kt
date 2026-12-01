@@ -589,6 +589,12 @@ class IslandController(val ctx: Context) {
         // A flapping cable (power on / off every few seconds): no capsule for a reconnect (lock screen pass 10).
         if (runCatching { com.omnipixel.lockscreen.Charging.bouncing() || com.omnipixel.lockscreen.Charging.recentUnplug(15_000L) }.getOrDefault(false)) return c.replaceChargingAnimation
         lastChargingAt = now
+        // Music playing in the island keeps it: charging is the lower priority (owner). The stock
+        // animation is still replaced; the lock screen / status bar show the charge as usual.
+        if (ordered().any { it.kind == ActivityKind.MEDIA && it.media?.playing == true }) {
+            log("charging: media playing in the island, no capsule")
+            return c.replaceChargingAnimation
+        }
         main.post {
             postEvent(if (c.oppo) SystemEventsSource.chargingCapsule(level, SystemEventsSource.isFastCharging(ctx))
                 else SystemEventsSource.charging(level))
