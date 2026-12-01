@@ -281,32 +281,24 @@ object OppoMotion {
 object PillMotion {
     const val OPEN_MS = 380L
 
-    /** Height / width progress (icon -> full screen) over ms from the first frame. */
-    private fun tab(vararg p: Pair<Float, Float>) = TableCurve(p.toList(), 330f)
-    // Measured (fraction of the screen, left phone): h .06 -> .22 @14 -> .36 @46 -> .45 @62 -> .53 @85
-    // -> .60 @110 -> .67 @127 -> .75 @170 -> .82 @193 -> .89 @236 -> .96 @261 -> 1; w .11 -> .10 @14
-    // -> .11 @46 -> .20 @62 -> .34 @85 -> .50 @110 -> .60 @127 -> .70 @170 -> .77 @193 -> .86 @236 -> 1.
-    // Re-measured on a 5 % grid (left phone, icon 0.13 x 0.06 of the screen), ms from the pill's first frame:
-    // w .21 @14, .26 @30, .34 @46, .44 @62, .52 @78, .57 @100, .64 @125, .70 @150, .75 @175, .81 @200,
-    // .87 @225, .93 @250, .97 @270, 1 @290; h .27, .32, .41, .50, .56, .61, .67, .72, .77, .82, .88, .93, .97, 1.
-    private fun wp(w: Float) = (w - 0.13f) / 0.87f
-    private fun hp(h: Float) = (h - 0.06f) / 0.94f
-    private val T = floatArrayOf(0f, 12f, 28f, 44f, 60f, 76f, 92f, 110f, 130f, 150f, 175f, 200f, 220f, 240f, 250f, 258f)
-    private val WS = floatArrayOf(0.13f, 0.13f, 0.13f, 0.15f, 0.23f, 0.34f, 0.47f, 0.55f, 0.62f, 0.69f, 0.75f, 0.85f, 0.91f, 0.97f, 0.99f, 1f)
-    private val HS = floatArrayOf(0.06f, 0.20f, 0.27f, 0.34f, 0.44f, 0.51f, 0.57f, 0.61f, 0.65f, 0.71f, 0.77f, 0.85f, 0.91f, 0.97f, 0.99f, 1f)
-    val openW = TableCurve(T.indices.map { T[it] to wp(WS[it]) }, 258f)
-    val openH = TableCurve(T.indices.map { T[it] to hp(HS[it]) }, 258f)
-    const val OPEN_SPAN_MS = 258f
+    // Re-measured at full resolution from the pill's first frame (left phone, its icon 0.137 x 0.063 of
+    // the screen): the pill is already ~1.45x the icon wide and 2.4x its height in that first frame, centred
+    // on the icon; its centre heads for the screen's centre from the start (both axes together).
+    // w .197 @0, .214 @16, .23 @32, .30 @48, .42 @78, .51 @96, .58 @113, .65 @130, .75 @179, .82 @212,
+    // .90 @247, .97 @263, 1 @279; h .153, .245, .34, .42, .52, .60, .65, .70, .77, .84, .89, .96, 1;
+    // centre progress .14, .27, .47, .57, .62, .71, .72, .76, .85, .90, .97, 1.
+    private val T = floatArrayOf(0f, 16f, 32f, 48f, 63f, 78f, 96f, 113f, 135f, 179f, 212f, 247f, 263f, 279f)
+    private val WS = floatArrayOf(0.197f, 0.214f, 0.23f, 0.30f, 0.36f, 0.42f, 0.51f, 0.58f, 0.66f, 0.75f, 0.82f, 0.90f, 0.97f, 1f)
+    private val HS = floatArrayOf(0.153f, 0.245f, 0.34f, 0.42f, 0.47f, 0.52f, 0.60f, 0.65f, 0.70f, 0.77f, 0.84f, 0.89f, 0.96f, 1f)
+    private val CS = floatArrayOf(0.14f, 0.27f, 0.47f, 0.57f, 0.60f, 0.63f, 0.70f, 0.73f, 0.77f, 0.85f, 0.90f, 0.97f, 0.99f, 1f)
+    const val OPEN_SPAN_MS = 279f
+    /** Open: pill width / height as fractions of the screen and its centre's progress icon -> screen centre. */
+    val openW = TableCurve(T.indices.map { T[it] to WS[it] }, OPEN_SPAN_MS)
+    val openH = TableCurve(T.indices.map { T[it] to HS[it] }, OPEN_SPAN_MS)
+    val openC = TableCurve(T.indices.map { T[it] to CS[it] }, OPEN_SPAN_MS)
     /** After reaching full size the card keeps its round corners and lets them go softly (left phone ~+250..+360 ms). */
-    const val CORNER_HOLD_MS = 250f
+    const val CORNER_HOLD_MS = 265f
     const val CORNER_FADE_MS = 110f
-
-    /** The pill grows down out of the icon: its top stays at the icon's top, then rises (fraction of icon top). */
-    fun openTop(hp: Float): Float = (1.3f - 1.25f * hp).coerceIn(0f, 1f)
-    const val OPEN_STRETCH = 1.0f
-
-    /** The pill starts a little narrower than the icon. */
-    const val START_W = 1.0f
 
     /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
     const val CARD_RADIUS = 0.085f
