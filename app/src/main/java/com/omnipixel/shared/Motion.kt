@@ -39,7 +39,24 @@ object Motion {
      * …size more slowly, so a small app card reaches the middle first (fast/soft: critically damped,
      * no overshoot, as measured on ColorOS).
      */
-    val openSize get() = style.openSize
+    val openSize: Interpolator get() = popped.getOrPut(style) { PoppedCurve(style.openSize) }
+    private val popped = java.util.concurrent.ConcurrentHashMap<Style, Interpolator>()
+
+    /**
+     * ColorOS open_notes: the icon POPS first (~1.15x on the first frame, ~1.5x 16 ms in) and holds
+     * that width while the tile grows taller, then the card grows. A spring starts from rest, so on
+     * Pixel the icon sat still for ~40 ms (7a): the size progress is at least a quick pop to [POP]
+     * (~1.5x the icon) over the first [POP_T] of the launch.
+     */
+    private class PoppedCurve(val base: Interpolator) : Interpolator {
+        override fun getInterpolation(t: Float): Float {
+            val k = (t / POP_T).coerceIn(0f, 1f)
+            val pop = POP * (1f - (1f - k) * (1f - k) * (1f - k))
+            return maxOf(base.getInterpolation(t), pop)
+        }
+    }
+    private const val POP = 0.12f
+    private const val POP_T = 0.035f
 
     /** App open: the whole launch (stock Pixel 500 ms; ColorOS ~360 ms from launch start). */
     val OPEN_MS get() = style.openMs

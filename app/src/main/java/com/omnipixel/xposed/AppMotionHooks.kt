@@ -383,7 +383,7 @@ object AppMotionHooks {
                 val l = p.thisObject
                 fun v(n: String) = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, n), "value") }.getOrDefault(Float.NaN)
                 val t0 = openT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
-                log("trace open +${android.os.SystemClock.uptimeMillis() - t0} p=${p.args[0]} scale=${v("mIconScaleToFitScreen")} cw=${v("mCropRectWidth")} ch=${v("mCropRectHeight")} dx=${v("mDx")} dy=${v("mDy")} ia=${v("mIconAlpha")} blur=${v("mBlurRadius")} depth=${depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() }} cb=${depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() }} ${homeState()}")
+                log("trace open +${android.os.SystemClock.uptimeMillis() - t0} p=${p.args[0]} scale=${v("mIconScaleToFitScreen")} cw=${v("mCropRectWidth")} ch=${v("mCropRectHeight")} dx=${v("mDx")} dy=${v("mDy")} ia=${v("mIconAlpha")} blur=${v("mBlurRadius")} depth=${depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() }} cb=${depthCtl?.let { runCatching { XposedHelpers.getIntField(it, "mCurrentBlur") }.getOrNull() }} ${homeState()} ${homeState()}")
             })
         }
         log("installed")
