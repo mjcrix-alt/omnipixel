@@ -44,6 +44,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.graphics.Color
@@ -385,8 +397,47 @@ private val SUB = Color(0xC7FFFFFF)
 private fun TwoLines(title: String, sub: String?, px: (Float) -> Dp, sp: (Float) -> TextUnit, modifier: Modifier, subColor: Color = SUB,
                      titleColor: Color = TEXT) {
     Column(modifier) {
-        BasicText(title, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.2f), FontWeight.Normal, subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FadeText(title, Expressive.text(sp(12.6f), FontWeight.SemiBold, titleColor), px)
+        if (!sub.isNullOrBlank()) FadeText(sub, Expressive.text(sp(11.2f), FontWeight.Normal, subColor), px)
+    }
+}
+
+/**
+ * One line of text that never ends in "…": when it doesn't fit it is clipped and fades out over its
+ * last ~14 bar units (alpha mask). [marquee]: it also scrolls slowly (song titles), fading at both edges.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun FadeText(text: String, style: androidx.compose.ui.text.TextStyle, px: (Float) -> Dp, modifier: Modifier = Modifier,
+                      marquee: Boolean = false, center: Boolean = false) {
+    var boxW by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var textW by remember(text) { androidx.compose.runtime.mutableIntStateOf(0) }
+    val over = boxW > 0 && textW > boxW + 1
+    val fadePx = with(LocalDensity.current) { px(14f).toPx() }
+    Box(
+        modifier
+            .clipToBounds()
+            .onSizeChanged { boxW = it.width }
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                if (over && size.width > fadePx * 2) {
+                    val f = fadePx / size.width
+                    val brush = if (marquee) androidx.compose.ui.graphics.Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black, (1f - f) to Color.Black, 1f to Color.Transparent)
+                        else androidx.compose.ui.graphics.Brush.horizontalGradient(0f to Color.Black, (1f - f) to Color.Black, 1f to Color.Transparent)
+                    drawRect(brush, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                }
+            },
+        contentAlignment = if (center && !over) Alignment.Center else Alignment.CenterStart,
+    ) {
+        BasicText(
+            text, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+            onTextLayout = { textW = it.size.width },
+            modifier = if (marquee && over) Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600,
+                repeatDelayMillis = 1800, spacing = androidx.compose.foundation.MarqueeSpacing(px(28f)), velocity = px(22f))
+                .padding(start = px(10f))
+            else Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
+        )
     }
 }
 
@@ -403,22 +454,22 @@ private fun CircleIcon(icon: ImageVector, bg: Color, fg: Color, size: Dp, iconSi
 
 @Composable
 private fun ActContent(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val media = a.media
+    when {
+        media != null -> { MediaBar(a, media, px, sp); return }
+        a.kind == ActivityKind.TIMER -> { ClockBar(a, px, sp); return }
+        a.kind == ActivityKind.SCREEN_RECORD -> { RecordBar(a, px, sp); return }
+        a.kind == ActivityKind.CALL && !a.incoming -> { CallBar(a, px, sp); return }
+        a.kind == ActivityKind.LIVE_UPDATE && progressOf(a) != null -> { ProgressBar(a, px, sp); return }
+        else -> Unit
+    }
     val haptic = LocalHaptics.current
     // ColorOS capsule layout (nowbar-1.mp4): thumbnail inset equally on all sides, two lines,
     // a 33-unit round button on the right inset 7.5 units.
-    val th = LockScreen.THUMB_U
     Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(7.5f)), verticalAlignment = Alignment.CenterVertically) {
-        when (val g = a.leading) {
-            is Glyph.Picture -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, contentScale = ContentScale.Crop,
-                modifier = Modifier.size(px(th)).clip(if (g.circle) CircleShape else RoundedCornerShape(px(6.5f))))
-            is Glyph.Glow -> Box(Modifier.size(px(th)).clip(CircleShape).background(Color(0xFFFFC56B)), contentAlignment = Alignment.Center) {
-                Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(Color(0xFF3A2400)), modifier = Modifier.size(px(16f)))
-            }
-            else -> Box(Modifier.size(px(th)), contentAlignment = Alignment.Center) { GlyphView(g, px(22f)) }
-        }
+        Leading(a, px)
         Spacer(Modifier.width(px(8f)))
-        val m = a.media
-        val title = when (a.kind) { ActivityKind.FLASHLIGHT -> "On"; else -> a.title }
+        val title = when (a.kind) { ActivityKind.FLASHLIGHT -> "On"; ActivityKind.HOTSPOT -> "Hotspot on"; else -> a.title }
         val sub = when (a.kind) { ActivityKind.FLASHLIGHT -> "Flashlight"; else -> a.subtitle }
         TwoLines(title, sub, px, sp, Modifier.weight(1f))
         Spacer(Modifier.width(px(5f)))
@@ -433,25 +484,208 @@ private fun ActContent(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUn
                     }
                 }
             }
-            m != null -> CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, Color(0x33FFFFFF), Color.White, px(btn), px(17f)) {
-                haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { m.playPause() }
-            }
             a.kind == ActivityKind.FLASHLIGHT -> CircleIcon(Icons.Rounded.PowerSettingsNew, Color(0xF2FFFFFF), Color(0xFF17283C), px(btn), px(17f)) {
                 haptic(com.omnipixel.hypercapsule.Haptic.Button); a.actions.firstOrNull()?.let { runCatching { it.run() } }
             }
+            // Hotspot: the device count is the second line now.
+            a.kind == ActivityKind.HOTSPOT -> Unit
             else -> when (val t = a.trailing) {
                 is Trailing.Chrono -> BasicText(chronoText(t.base, t.countDown),
                     style = Expressive.text(sp(17f), FontWeight.Bold, t.tone.color(), tabular = true), maxLines = 1,
                     modifier = Modifier.padding(end = px(7f)))
-                is Trailing.Text -> BasicText(t.text, style = Expressive.text(sp(14f), FontWeight.SemiBold, t.tone.color()), maxLines = 1,
+                is Trailing.Text -> if (t.text != title) BasicText(t.text, style = Expressive.text(sp(14f), FontWeight.SemiBold, t.tone.color()), maxLines = 1,
                     modifier = Modifier.padding(end = px(7f)))
                 is Trailing.Progress -> if (t.fraction >= 0f) BasicText("${(t.fraction * 100).roundToInt()}%",
                     style = Expressive.text(sp(16f), FontWeight.Bold, TEXT, tabular = true), modifier = Modifier.padding(end = px(7f)))
-                // Hotspot: devices icon + count.
                 is Trailing.Icon -> Box(Modifier.padding(end = px(5f))) { com.omnipixel.hypercapsule.TrailingView(t, px(24f)) }
                 else -> Unit
             }
         }
+    }
+}
+
+/** The activity's thumbnail in the bar's thumbnail slot. */
+@Composable
+private fun Leading(a: LiveActivity, px: (Float) -> Dp) {
+    val th = LockScreen.THUMB_U
+    when (val g = a.leading) {
+        is Glyph.Picture -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(px(th)).clip(if (g.circle) CircleShape else RoundedCornerShape(px(6.5f))))
+        is Glyph.Glow -> Box(Modifier.size(px(th)).clip(CircleShape).background(Color(0xFFFFC56B)), contentAlignment = Alignment.Center) {
+            Image(rememberVectorPainter(g.icon), null, colorFilter = ColorFilter.tint(Color(0xFF3A2400)), modifier = Modifier.size(px(16f)))
+        }
+        else -> Box(Modifier.size(px(th)), contentAlignment = Alignment.Center) { GlyphView(g, px(22f)) }
+    }
+}
+
+/** A filled accent disc in the thumbnail slot (stopwatch, timer, recording). */
+@Composable
+private fun AccentDisc(bg: Color, px: (Float) -> Dp, content: @Composable () -> Unit) {
+    Box(Modifier.size(px(LockScreen.THUMB_U)).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) { content() }
+}
+
+private val CHIP = Color(0x33FFFFFF)
+private val CLOCK_BLUE = Color(0xFF4A86FF)
+private val TIMER_AMBER = Color(0xFFFFC56B)
+private val REC_RED = Color(0xFFE5484D)
+private val CALL_GREEN = Color(0xFF4FD17A)
+
+private fun actionMatching(a: LiveActivity, vararg words: String) =
+    a.actions.firstOrNull { act -> words.any { w -> act.label.contains(w, ignoreCase = true) } }
+
+/** The big number of a timer / stopwatch / recording / call: the ticking time, or the app's own text when paused. */
+@Composable
+private fun bigTime(a: LiveActivity): String? = when (val t = a.trailing) {
+    is Trailing.Chrono -> chronoText(t.base, t.countDown)
+    is Trailing.Text -> t.text
+    else -> null
+}
+
+/** Stopwatch / timer: accent disc, the time as the hero (a named timer's name small above it), pause / resume chip. */
+@Composable
+private fun ClockBar(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val haptic = LocalHaptics.current
+    val g = a.leading as? Glyph.Vector
+    val stopwatch = g?.icon !== com.omnipixel.hypercapsule.Glyphs.Hourglass
+    val time = bigTime(a) ?: a.title
+    // A timer the user named ("Pasta") shows its name; the generic "Timer" / "Stopwatch" label doesn't.
+    val name = a.title.takeIf { !stopwatch && !it.equals("Timer", true) && !it.equals("Stopwatch", true) && it != time }
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(7.5f)), verticalAlignment = Alignment.CenterVertically) {
+        AccentDisc(if (stopwatch) CLOCK_BLUE else TIMER_AMBER, px) {
+            if (!stopwatch) com.omnipixel.hypercapsule.HourglassGlyph(Color(0xFF3A2400), px(16f))
+            else Image(rememberVectorPainter(g?.icon ?: Icons.Rounded.Bolt), null, colorFilter = ColorFilter.tint(Color.White), modifier = Modifier.size(px(17f)))
+        }
+        Spacer(Modifier.width(px(9f)))
+        Column(Modifier.weight(1f)) {
+            if (name != null) FadeText(name, Expressive.text(sp(10f), FontWeight.Medium, SUB), px)
+            FadeText(time, Expressive.text(sp(if (name != null) 19f else 21f), FontWeight.Bold, TEXT, tabular = true), px)
+        }
+        val act = actionMatching(a, "pause", "resume", "start", "continue")
+        if (act != null) {
+            val pausing = act.label.contains("pause", ignoreCase = true)
+            CircleIcon(if (pausing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, CHIP, Color.White, px(33f), px(17f)) {
+                haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { act.run() }
+            }
+        }
+    }
+}
+
+/** Screen recording: red dot disc, the elapsed time as the hero, stop chip. */
+@Composable
+private fun RecordBar(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val haptic = LocalHaptics.current
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(7.5f)), verticalAlignment = Alignment.CenterVertically) {
+        AccentDisc(REC_RED, px) { Box(Modifier.size(px(10f)).clip(CircleShape).background(Color.White)) }
+        Spacer(Modifier.width(px(9f)))
+        FadeText(bigTime(a) ?: a.title, Expressive.text(sp(21f), FontWeight.Bold, TEXT, tabular = true), px, Modifier.weight(1f))
+        val stop = actionMatching(a, "stop", "end", "finish") ?: a.actions.firstOrNull()
+        if (stop != null) CircleIcon(Icons.Rounded.Stop, CHIP, Color.White, px(33f), px(17f)) {
+            haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { stop.run() }
+        }
+    }
+}
+
+/** Ongoing call: photo / initials with a slowly pulsing green ring, small name over the big green call time, mute + hang up. */
+@Composable
+private fun CallBar(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val haptic = LocalHaptics.current
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "callRing").animateFloat(
+        0f, 1f, androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            androidx.compose.animation.core.RepeatMode.Reverse), label = "callRingT")
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(7.5f)), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(px(LockScreen.THUMB_U)).drawBehind {
+            val t = pulse.value
+            val r = size.minDimension / 2f + px(2.6f).toPx() * (1f + 0.08f * t)
+            drawCircle(CALL_GREEN.copy(alpha = 0.9f - 0.55f * t), r, style = androidx.compose.ui.graphics.drawscope.Stroke(px(1.6f).toPx()))
+        }, contentAlignment = Alignment.Center) {
+            when (val g = a.leading) {
+                is Glyph.Picture -> Image(remember(g.bitmap) { g.bitmap.asImageBitmap() }, null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape))
+                else -> Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFF5B8DEF)), contentAlignment = Alignment.Center) {
+                    BasicText(initials(a.title), style = Expressive.text(sp(11f), FontWeight.Bold, Color.White), maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.width(px(9f)))
+        Column(Modifier.weight(1f)) {
+            FadeText(a.title, Expressive.text(sp(10.4f), FontWeight.Medium, SUB), px)
+            FadeText(bigTime(a) ?: (a.subtitle ?: "Call"), Expressive.text(sp(19f), FontWeight.Bold, CALL_GREEN, tabular = true), px)
+        }
+        val mute = actionMatching(a, "mute")
+        if (mute != null) {
+            val muted = mute.label.contains("unmute", ignoreCase = true)
+            CircleIcon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, CHIP, Color.White, px(29f), px(14f)) {
+                haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { mute.run() }
+            }
+            Spacer(Modifier.width(px(6f)))
+        }
+        val hang = a.actions.lastOrNull { it.tone == com.omnipixel.hypercapsule.Tone.Negative } ?: actionMatching(a, "hang up", "end call")
+        if (hang != null) CircleIcon(Icons.Rounded.CallEnd, REC_RED, Color.White, px(29f), px(15f)) {
+            haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { hang.run() }
+        }
+    }
+}
+
+private fun initials(name: String): String =
+    name.split(' ', '-').filter { it.isNotBlank() && it[0].isLetter() }.take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "•" }
+
+private fun progressOf(a: LiveActivity): Float? = (a.progress ?: (a.trailing as? Trailing.Progress)?.fraction)?.takeIf { it >= 0f }
+
+private val TIME_LEFT = Regex("""\d+\s*(h|hr|hrs|min|mins|s|sec|secs)\b""", RegexOption.IGNORE_CASE)
+
+/** Live Update with progress: the most specific line (fading at the edge) over a thin track; time left or percent on the right. */
+@Composable
+private fun ProgressBar(a: LiveActivity, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val p = progressOf(a) ?: 0f
+    val line = a.subtitle?.takeIf { it.isNotBlank() } ?: a.title
+    val right = TIME_LEFT.find(line)?.value ?: "${(p * 100).roundToInt()}%"
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(12f)), verticalAlignment = Alignment.CenterVertically) {
+        Leading(a, px)
+        Spacer(Modifier.width(px(8f)))
+        Column(Modifier.weight(1f)) {
+            FadeText(line, Expressive.text(sp(12.6f), FontWeight.SemiBold, TEXT), px)
+            Box(Modifier.padding(top = px(4f)).fillMaxWidth().height(px(3f)).clip(RoundedCornerShape(50)).background(Color(0x38FFFFFF))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(p.coerceIn(0f, 1f)).clip(RoundedCornerShape(50)).background(Color.White))
+            }
+        }
+        Spacer(Modifier.width(px(8f)))
+        BasicText(right, style = Expressive.text(sp(14f), FontWeight.Bold, TEXT, tabular = true), maxLines = 1, softWrap = false)
+    }
+}
+
+/** Music: art, then the title (fades / scrolls when long) over previous · play-pause chip · next. */
+@Composable
+private fun MediaBar(a: LiveActivity, m: com.omnipixel.hypercapsule.MediaState, px: (Float) -> Dp, sp: (Float) -> TextUnit) {
+    val haptic = LocalHaptics.current
+    Row(Modifier.fillMaxSize().padding(start = px(LockScreen.PAD_U), end = px(9f)), verticalAlignment = Alignment.CenterVertically) {
+        Leading(a, px)
+        Spacer(Modifier.width(px(8f)))
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            FadeText(a.title, Expressive.text(sp(10f), FontWeight.SemiBold, TEXT), px, Modifier.fillMaxWidth(), marquee = true, center = true)
+            // The controls fill the lower part of the pill (owner: bigger buttons).
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) {
+                SkipGlyph(Icons.Rounded.SkipPrevious, m.previous, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
+                CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, CHIP, Color.White, px(27f), px(16f)) {
+                    haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { m.playPause() }
+                }
+                SkipGlyph(Icons.Rounded.SkipNext, m.next, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
+            }
+        }
+    }
+}
+
+/** Previous / next: a plain rounded glyph (19 units) at ~82 % white with a full 27-unit touch target (dimmed when unavailable). */
+@Composable
+private fun SkipGlyph(icon: ImageVector, run: (() -> Unit)?, px: (Float) -> Dp, onTap: () -> Unit) {
+    Box(
+        Modifier.size(px(27f)).clip(CircleShape)
+            .then(if (run != null) Modifier.pointerInput(run) { detectTapGestures(onTap = { onTap(); runCatching { run() } }) } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(Color.White.copy(alpha = if (run != null) 0.82f else 0.3f)),
+            modifier = Modifier.size(px(19f)))
     }
 }
 
@@ -468,8 +702,7 @@ private fun EventContent(ev: BarItem.Ev, px: (Float) -> Dp, sp: (Float) -> TextU
             TwoLines(tt.text, e.type.label, px, sp, Modifier.weight(1f),
                 titleColor = if (aod) Color(0xC7EBF2FA) else TEXT, subColor = if (aod) Color(0x80EBF2FA) else SUB)
         } else {
-            BasicText(e.type.label, style = Expressive.text(sp(12.6f), FontWeight.SemiBold, if (aod) Color(0xC7EBF2FA) else TEXT),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            FadeText(e.type.label, Expressive.text(sp(12.6f), FontWeight.SemiBold, if (aod) Color(0xC7EBF2FA) else TEXT), px, Modifier.weight(1f))
             if (!aod) com.omnipixel.hypercapsule.TrailingView(e.trailing, px(26f))
         }
     }
@@ -546,8 +779,8 @@ private fun AodContent(item: BarItem, px: (Float) -> Dp, sp: (Float) -> TextUnit
             Spacer(Modifier.width(px(8f)))
             val (t, sub) = songLines(item)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                BasicText(t, style = Expressive.text(sp(13f), FontWeight.Medium, dimT), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!sub.isNullOrBlank()) BasicText(sub, style = Expressive.text(sp(11.5f), FontWeight.Normal, dimS), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FadeText(t, Expressive.text(sp(13f), FontWeight.Medium, dimT), px, center = true)
+                if (!sub.isNullOrBlank()) FadeText(sub, Expressive.text(sp(11.5f), FontWeight.Normal, dimS), px, center = true)
             }
         }
         is BarItem.Charge -> {
