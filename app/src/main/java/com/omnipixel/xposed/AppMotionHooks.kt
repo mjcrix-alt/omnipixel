@@ -604,7 +604,8 @@ object AppMotionHooks {
         val cx = icon.centerX() + (win.exactCenterX() - icon.centerX()) * wp
         // Grows down out of the icon: the top stays at the icon's top at first, then rises to the screen's.
         val top = win.top + (icon.top - win.top) * pm.openTop(hp)
-        val cy = top + h / 2f
+        // Stay on screen: near the bottom (dock) the pill grows upward instead.
+        val cy = (top + h / 2f).coerceIn(win.top + h / 2f, maxOf(win.top + h / 2f, win.bottom - h / 2f))
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
