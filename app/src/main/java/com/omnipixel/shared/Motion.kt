@@ -358,39 +358,47 @@ object PillMotion {
     fun pushAt(gap: Float): Float = kotlin.math.exp(-gap.coerceAtLeast(0f) / PUSH_FALLOFF)
 
     /**
-     * Close, re-measured on the reference's flick (left phone, from the frame the finger lets go; its icon
-     * tile 0.14 of the screen wide): width in tile widths 3.0 -> 1.9 @17 -> 1.57 @51 -> 1.5 @69 -> 1.43 @83
-     * (the solid icon, still a tall stadium) -> 1.39 @135 (a rounded square now) -> 1.29 @183 -> 1.25 @200
-     * -> 1 @235; height / width 2.0 until ~69, 1.74 @83, 1 by 135; it hovers ~0.035 of the screen above
-     * its slot and drops in from ~83 ms; home stays fully blurred until ~90 ms, clear by ~200.
+     * Close after release, one path for every release size (left phone, its tile 0.137 of the screen): the
+     * slow close (5.18 s) and the flick (0.40 s) follow the same width-over-time curve once their sizes
+     * match, so a close starts at the point [closeTau0] where the curve has the card's width.
+     * Width (screen) .90 @0, .85 @18, .81 @34, .68 @51, .60 @68, .49 @84, .40 @101, .30 @118, .25 @135,
+     * .215 @151, .205 @170 (the solid icon, a 1.7 tall stadium), then in tiles 1.5 -> 1.53 @+18 -> 1.46 @+53
+     * -> 1.38 @+69 -> 1.33 @+99 -> 1.25 @+133 -> 1 @+165; height / width 2.15 -> ~1.8-1.9 -> 1.7 at the icon,
+     * 1.4 @+35, 1.12 @+69, 1 by ~+125. Home stays blurred until ~+40 and is clear by ~+150.
      */
-    private val CT = floatArrayOf(0f, 17f, 34f, 51f, 69f, 83f, 110f, 135f, 160f, 183f, 200f, 218f, 235f)
-    // Re-measured on a 2 % grid: 2.93 (0.41 wide) -> 2.14 @17 -> 1.93 @34 -> 1.5 @52 -> 1.5 @69 -> 1.43 @83.
-    private val CM = floatArrayOf(0f, 2.2f, 1.93f, 1.55f, 1.5f, 1.43f, 1.41f, 1.39f, 1.34f, 1.29f, 1.25f, 1.12f, 1f)
-    const val CLOSE_END_MS = 235f
-    /** Width in icon tiles for [ms] after release, starting from [startMult]. */
-    fun closeMultCurve(startMult: Float): TableCurve {
-        val s0 = maxOf(startMult, CM[1])
-        // Ease off the card's size (it was still under the finger): about a third of the first drop by 8 ms.
-        val pts = CT.indices.map { CT[it] to if (it == 0) s0 else CM[it] }.toMutableList()
-        pts.add(1, 8f to s0 - (s0 - CM[1]) * 0.35f)
-        return TableCurve(pts, CLOSE_END_MS)
+    private val WT = floatArrayOf(0f, 18f, 34f, 51f, 68f, 84f, 101f, 118f, 135f, 151f, 170f, 188f, 205f, 223f, 239f, 269f, 303f, 335f)
+    private val WR = floatArrayOf(0.90f, 0.85f, 0.81f, 0.68f, 0.60f, 0.49f, 0.40f, 0.30f, 0.25f, 0.215f, 0.205f, 0.21f, 0.21f, 0.20f, 0.197f, 0.187f, 0.175f, 0.137f)
+    private val wRef = TableCurve(WT.indices.map { WT[it] to WR[it] }, CLOSE_END_TAU)
+    private val aRef = TableCurve(listOf(0f to 2.15f, 18f to 2.09f, 34f to 2.02f, 51f to 1.98f, 68f to 1.88f, 84f to 1.82f, 101f to 1.85f,
+        118f to 1.88f, 135f to 1.8f, 151f to 1.72f, 170f to 1.7f, 188f to 1.58f, 205f to 1.4f, 223f to 1.25f, 239f to 1.12f, 269f to 1.04f, 295f to 1f, 335f to 1f), CLOSE_END_TAU)
+    /** Centre progress (release point -> slot) along the same clock. */
+    private val cRef = TableCurve(listOf(0f to 0f, 51f to 0.05f, 84f to 0.15f, 118f to 0.25f, 151f to 0.4f, 170f to 0.47f, 188f to 0.58f,
+        205f to 0.68f, 239f to 0.76f, 269f to 0.83f, 303f to 0.93f, 335f to 1f), CLOSE_END_TAU)
+    const val CLOSE_END_TAU = 335f
+    const val CLOSE_ICON_TAU = 170f
+    private fun tf(t: Float) = (t / CLOSE_END_TAU).coerceIn(0f, 1f)
+    /** On-screen width (px) at [tau]: screen fractions mapped onto this screen while big, icon tiles when small. */
+    fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
+        val w = wRef.getInterpolation(tf(tau))
+        val k = ((w - 0.25f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val big = (0.042f + 0.958f * w) * screenW
+        val small = tile * w / 0.137f
+        return small + (big - small) * k
     }
-    private val AT = listOf(0f to 0f, 17f to 2.0f, 51f to 2.05f, 69f to 1.96f, 83f to 1.74f, 110f to 1.25f, 135f to 1f, 235f to 1f)
-    /** Height / width for [ms] after release, starting from the card's [a0]. */
-    fun closeAspectCurve(a0: Float) = TableCurve(AT.mapIndexed { i, (t, v) -> t to if (i == 0) a0 else v }, CLOSE_END_MS)
-    /** Centre progress (release point -> slot) and the hover's drop (0 = hovering, 1 = in the slot). */
-    val closeCentre = TableCurve(listOf(0f to 0f, 17f to 0.17f, 51f to 0.30f, 69f to 0.40f, 83f to 0.5f, 135f to 0.8f, 183f to 0.95f, 235f to 1f), CLOSE_END_MS)
-    val closeDrop = TableCurve(listOf(0f to 0f, 83f to 0f, 135f to 0.4f, 183f to 0.72f, 235f to 1f), CLOSE_END_MS)
-    const val CLOSE_HOVER = 0.035f
+    fun closeAspect(tau: Float): Float = aRef.getInterpolation(tf(tau))
+    fun closeCentre(tau: Float): Float = cRef.getInterpolation(tf(tau))
+    /** Where on the curve a card [w] px wide is. */
+    fun closeTau0(w: Float, screenW: Float, tile: Float): Float {
+        var t = 0f
+        while (t < CLOSE_ICON_TAU - 30f && closeWidth(t, screenW, tile) > w) t += 1f
+        return t
+    }
+    /** The app's content turns into its solid icon over 140..170. */
+    fun closeIconK(tau: Float): Float { val k = ((tau - 140f) / 30f).coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
+    /** Home blur: full until ~210, clear by ~320. */
+    fun closeBlurK(tau: Float): Float { val k = ((tau - 210f) / 110f).coerceIn(0f, 1f); return 1f - k * k * (3f - 2f * k) }
     /** The landing icon's tile: a light tint over the blurred home (this launcher's "clear" icons are glass). */
     const val ICON_TINT = 0.22f
-    /** The app's content turns into its solid icon over ~55..83 ms. */
-    fun closeIconK(ms: Float): Float { val k = ((ms - 55f) / 28f).coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
-    /** Stadium -> the icon's own rounded square over 83..135 ms. */
-    fun closeSquare(ms: Float): Float { val k = ((ms - 83f) / 52f).coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
-    /** Home blur: full until ~90 ms, clear by ~200. */
-    fun closeBlurK(ms: Float): Float { val k = ((ms - 90f) / 110f).coerceIn(0f, 1f); return 1f - k * k * (3f - 2f * k) }
 
     /** Close landing: the icon lands this big and settles to its slot over [LAND_MS]. */
     const val LAND_SCALE = 1.32f

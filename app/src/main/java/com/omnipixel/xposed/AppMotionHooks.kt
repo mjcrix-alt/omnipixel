@@ -164,43 +164,46 @@ object AppMotionHooks {
                         val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
                         val start0 = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
                         // The home icon this lands on: its drawable becomes the pill's face, its tile sets the end size.
-                        if (!st.iconTried) { st.iconTried = true; st.icon = closeIcon(target) }
+                        if (!st.iconTried) { st.iconTried = true; closeIcon(target) { st.icon = it } }
                         val ic = st.icon
-                        val tile = target.width() * (ic?.tileFrac ?: 0.9f)
+                        val tile = target.width() * (ic?.tileFrac ?: 0.905f)
                         // Continue exactly from the drag's pill (Pixel's width, squat height).
                         val w0 = start0.width() * pm.narrow(start0.width() / SW)
                         val hS0 = start0.height() * pm.squat(start0.width() / SW)
-                        val mc = st.mult ?: pm.closeMultCurve(w0 / tile).also { st.mult = it }
-                        val ac = st.aspect ?: pm.closeAspectCurve(hS0 / w0).also { st.aspect = it }
-                        val u = (el / pm.CLOSE_END_MS).coerceIn(0f, 1f)
-                        val wD = tile * mc.getInterpolation(u)
-                        val hD = wD * ac.getInterpolation(u)
-                        val tp = pm.closeCentre.getInterpolation(u)
-                        val tcy = target.centerY() - pm.CLOSE_HOVER * SH * (1f - pm.closeDrop.getInterpolation(u))
+                        val tau0 = st.tau0 ?: pm.closeTau0(w0, SW, tile).also { st.tau0 = it; st.a0 = hS0 / w0 }
+                        val tau = tau0 + el
+                        val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
+                        val wD = pm.closeWidth(tau, SW, tile)
+                        // From the card's own shape into the curve's over the first ~25 ms.
+                        val ka = (el / 25f).coerceIn(0f, 1f)
+                        val asp = st.a0 + (pm.closeAspect(tau) - st.a0) * ka * ka * (3f - 2f * ka)
+                        val hD = wD * asp
+                        val c0 = pm.closeCentre(tau0)
+                        val tp = ((pm.closeCentre(tau) - c0) / (1f - c0).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
                         val cx = st.cx + (target.centerX() - st.cx) * tp
-                        val cy = st.cy + (tcy - st.cy) * tp
+                        val cy = st.cy + (target.centerY() - st.cy) * tp
                         closeIconW = target.width() / SW
                         XposedHelpers.setFloatField(o, "mCurrentScaleProgress", tp)
                         XposedHelpers.setFloatField(o, "mCurrentCenterX", cx)
                         XposedHelpers.setFloatField(o, "mCurrentY", when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - hD / 2; 2 -> cy + hD / 2; else -> cy })
                         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
                         val sx = wD / SW; val sy = hD / SH
-                        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f)) * (1f - pm.closeIconK(el))
+                        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f)) * (1f - pm.closeIconK(tau))
                         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
-                        val sq = pm.closeSquare(el)
-                        val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.5f) * wD * sq
+                        val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                        val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
                         closeFrame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
                             android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (rScreen / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK,
-                            ic, pm.closeIconK(el), android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), rScreen)
+                            ic, pm.closeIconK(tau), android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), rScreen)
                         closeHD = hD
-                        if (trace()) log("trace pillc +${el.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${pm.closeIconK(el)} face=${faces.size}")
-                        closeHeldK = pm.closeBlurK(el)
+                        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${pm.closeIconK(tau)} face=${faces.size}")
+                        closeHeldK = pm.closeBlurK(tau)
                         openBlurOn = false; homeBlur(closeHeldK)
                         // Squish the icons around the pill as it comes in; they settle as it lands.
                         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f)
                         pushIcons(android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), big * (1f - tp).coerceAtLeast(0f).let { kotlin.math.sqrt(it) })
                         if (tp >= 1f) resetIcons()
-                        if (el >= pm.CLOSE_END_MS && !st.ended) {
+                        if (tau >= pm.CLOSE_END_TAU && !st.ended) {
                             st.ended = true
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) } }, 60L)
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -243,7 +246,7 @@ object AppMotionHooks {
                             if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
                             val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
                             val dist = kotlin.math.hypot(cur.centerX() - tgt.centerX(), cur.centerY() - tgt.centerY()) / h
-                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK((android.os.SystemClock.uptimeMillis() - it.t0).toFloat()) }
+                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurK((it.tau0 ?: 0f) + (android.os.SystemClock.uptimeMillis() - it.t0).toFloat()) }
                                 ?: (1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist))
                             depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
                             scheduleBlurFade()
@@ -741,18 +744,22 @@ object AppMotionHooks {
     }
 
     /** The closing app's icon, drawn for the pill's face: on a buffer twice the icon's size, filled with the tile's colour. */
-    private class CloseIcon(val bitmap: android.graphics.Bitmap, val iconPx: Int, val tileFrac: Float, val radiusFrac: Float)
+    private class CloseIcon(val bitmap: android.graphics.Bitmap, val iconPx: Int, val tileFrac: Float, val radiusFrac: Float) {
+        /** Its layer (hidden until placed), made off the main thread. */
+        @Volatile var sc: android.view.SurfaceControl? = null
+    }
 
-    private fun closeIcon(target: android.graphics.RectF): CloseIcon? = runCatching {
+    /** Prepares the landing icon off the main thread (its first frames must not wait on it); [done] gets it. */
+    private fun closeIcon(target: android.graphics.RectF, done: (CloseIcon) -> Unit) { runCatching {
         val all = homeIcons(hidden = true)
-        if (all.isEmpty()) { log("icon face: no home icons (launcher=${launcherRef?.get()?.javaClass?.simpleName})"); return null }
+        if (all.isEmpty()) { log("icon face: no home icons (launcher=${launcherRef?.get()?.javaClass?.simpleName})"); return }
         val v = all.minByOrNull { v ->
             val loc = IntArray(2); v.getLocationOnScreen(loc)
             val dx = loc[0] - v.translationX + v.width / 2f - target.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - target.centerY()
             dx * dx + dy * dy
-        } as? android.widget.TextView ?: run { log("icon face: nearest is not a TextView"); return null }
+        } as? android.widget.TextView ?: run { log("icon face: nearest is not a TextView"); return }
         val d = runCatching { XposedHelpers.getObjectField(v, "mIcon") as android.graphics.drawable.Drawable }.getOrNull() ?: v.compoundDrawables.getOrNull(1)
-            ?: run { log("icon face: no drawable on ${v.javaClass.simpleName}"); return null }
+            ?: run { log("icon face: no drawable on ${v.javaClass.simpleName}"); return }
         val b = target.width().toInt().coerceIn(48, 512)
         // The icon holds hardware bitmaps: record it, render on the GPU, copy back for reading.
         val pic = android.graphics.Picture()
@@ -761,13 +768,18 @@ object AppMotionHooks {
             d.setBounds(0, 0, b, b); d.alpha = 255; d.colorFilter = null
             d.draw(pic.beginRecording(b, b)); pic.endRecording()
             d.alpha = a; d.colorFilter = cf; d.bounds = old }
+        val parent = launcherSurface() ?: return
+        Thread({ runCatching { makeFace(pic, b, parent)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
+    }.onFailure { log("icon face: $it") } }
+
+    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl): CloseIcon? {
         val hw = android.graphics.Bitmap.createBitmap(pic, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val ib = hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
         // The opaque tile inside the drawable (it has a transparent margin) and its corner radius.
         val mid = b / 2
         var l = 0; while (l < mid && android.graphics.Color.alpha(ib.getPixel(l, mid)) < 128) l++
         var t = 0; while (t < mid && android.graphics.Color.alpha(ib.getPixel(mid, t)) < 128) t++
-        if (l >= mid || t >= mid) { log("icon face: icon not opaque ($l,$t) ${d.javaClass.simpleName} a=${d.alpha} ${d.bounds} on ${v.javaClass.simpleName} vis=${v.visibility} '${v.text}'"); return null }
+        if (l >= mid || t >= mid) { log("icon face: icon not opaque ($l,$t)"); return null }
         val tileW = (b - 2 * l).toFloat()
         var k = 0; while (k < mid && android.graphics.Color.alpha(ib.getPixel(l + k, t + k)) < 128) k++
         val r = (k / (1f - 0.70710677f)).coerceAtMost(tileW / 2f)
@@ -793,8 +805,23 @@ object AppMotionHooks {
         glyph.recycle()
         ib.recycle()
         if (!loggedFace) { loggedFace = true; log("icon face: ${b}px tile ${tileW / b} radius ${r / tileW} bg ${Integer.toHexString(bg)}") }
-        CloseIcon(face, b, tileW / b, r / tileW)
-    }.getOrElse { log("icon face: $it"); null }
+        val ic = CloseIcon(face, b, tileW / b, r / tileW)
+        if (!parent.isValid) return null
+        val made = android.view.SurfaceControl.Builder().setName("OmniPixel pill icon").setParent(parent)
+            .setBufferSize(n, n).setFormat(android.graphics.PixelFormat.TRANSLUCENT).setHidden(true).build()
+        val surface = android.view.Surface(made)
+        try {
+            val cv = surface.lockHardwareCanvas()
+            cv.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR); cv.drawBitmap(face, 0f, 0f, null)
+            surface.unlockCanvasAndPost(cv)
+        } finally { surface.release() }
+        ic.sc = made
+        // Never left behind if the close is cut short.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (faces.values.none { it === made }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
+        }, 3000L)
+        return ic
+    }
     private var loggedFace = false
     @Volatile private var iconFaceAt = 0L
 
@@ -817,21 +844,10 @@ object AppMotionHooks {
     private fun applyIconFace(tx: android.view.SurfaceControl.Transaction, leash: android.view.SurfaceControl, f: PillFrame) {
         val ic = f.icon ?: return
         val pill = f.pill ?: return
-        var sc = faces[leash]
-        if (sc == null) {
+        val sc = ic.sc ?: return
+        if (faces[leash] !== sc) {
             if (!leash.isValid) return
-            val parent = launcherSurface() ?: return
-            val n = ic.bitmap.width
-            val made = android.view.SurfaceControl.Builder().setName("OmniPixel pill icon").setParent(parent)
-                .setBufferSize(n, n).setFormat(android.graphics.PixelFormat.TRANSLUCENT).setHidden(true).build()
-            val surface = android.view.Surface(made)
-            try {
-                val c = surface.lockHardwareCanvas()
-                c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR); c.drawBitmap(ic.bitmap, 0f, 0f, null)
-                surface.unlockCanvasAndPost(c)
-            } finally { surface.release() }
-            faces[leash] = made; sc = made
-            tx.setAlpha(made, 0f)
+            faces[leash] = sc
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeIconFace(leash) }, 2500L)
         }
         if (!sc.isValid) return
@@ -912,10 +928,10 @@ object AppMotionHooks {
     }
     private class Traj(val t0: Long, val u0: Float, val p0: Float, val cx: Float, val cy: Float) {
         var ended = false
-        var icon: CloseIcon? = null
+        @Volatile var icon: CloseIcon? = null
         var iconTried = false
-        var mult: com.omnipixel.shared.TableCurve? = null
-        var aspect: com.omnipixel.shared.TableCurve? = null
+        var tau0: Float? = null
+        var a0 = 2f
     }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private var dragShift = 0f
