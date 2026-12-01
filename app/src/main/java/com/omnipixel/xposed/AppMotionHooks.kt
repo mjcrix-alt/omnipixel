@@ -164,7 +164,14 @@ object AppMotionHooks {
                         val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
                         val start0 = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
                         // The home icon this lands on: its drawable becomes the pill's face, its tile sets the end size.
-                        if (!st.iconTried) { st.iconTried = true; closeIcon(target) { st.icon = it } }
+                        if (!st.iconTried) {
+                            st.iconTried = true
+                            val pf = preparedFace
+                            if (pf != null && kotlin.math.abs(pf.first.centerX() - target.centerX()) < target.width() / 2f &&
+                                kotlin.math.abs(pf.first.centerY() - target.centerY()) < target.height() / 2f && pf.second.sc?.isValid == true) {
+                                st.icon = pf.second; preparedFace = null
+                            } else closeIcon(target) { st.icon = it }
+                        }
                         val ic = st.icon
                         val tile = target.width() * (ic?.tileFrac ?: 0.905f)
                         // Continue exactly from the drag's pill (Pixel's width, squat height).
@@ -364,7 +371,14 @@ object AppMotionHooks {
             val props = XposedHelpers.findClass("com.android.quickstep.util.SurfaceTransaction\$SurfaceProperties", cl)
             fun mine(p: XC_MethodHook.MethodHookParam): PillFrame? {
                 // Close: every window the home animation moves this frame is the closing app.
-                closeFrame?.let { return it }
+                closeFrame?.let {
+                    // The back gesture also moves the home's own task in this transaction: leave it alone
+                    // (it got the pill's matrix and alpha, and the home showed only its wallpaper).
+                    val sf = XposedHelpers.getObjectField(p.thisObject, "mSurface") ?: return null
+                    if (trace()) log("trace close surface home=${isHomeSurface(sf)} task=${runCatching { (launcherRef?.get() as? android.app.Activity)?.taskId }.getOrNull()} $sf")
+                    if (isHomeSurface(sf)) return null
+                    return it
+                }
                 val f = pillFrame ?: return null
                 return if (XposedHelpers.getObjectField(p.thisObject, "mSurface") === f.leash) f else null
             }
@@ -438,7 +452,12 @@ object AppMotionHooks {
                 val t0 = openBlurT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
                 // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
                 // keeps a bright blurred home behind the growing app.
-                if (prog >= 1f) { clearOpenBlur(); return@after }
+                if (prog >= 1f) {
+                    clearOpenBlur()
+                    // Build the close's icon face now, while the app sits open (not on the close's first frames).
+                    dl.removeCallbacks(prepareFaceLater); dl.postDelayed(prepareFaceLater, 500L)
+                    return@after
+                }
                 val r = Motion.openHomeBlur(android.os.SystemClock.uptimeMillis() - t0) *
                     Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
                 setOpenBlur(dl, fv, r)
@@ -578,6 +597,35 @@ object AppMotionHooks {
             })
         }
         log("installed")
+    }
+
+    private val homeSurfaces = java.util.WeakHashMap<Any, Boolean>()
+    @Volatile private var homeTaskIds: Set<Int> = emptySet()
+    /** The launcher's task and its home root task (the back gesture's transaction moves the root too). */
+    private fun homeTasks(): Set<Int> {
+        if (homeTaskIds.isNotEmpty()) return homeTaskIds
+        val a = launcherRef?.get() as? android.app.Activity ?: return emptySet()
+        val ids = mutableSetOf(a.taskId)
+        runCatching {
+            val am = a.getSystemService(android.app.ActivityManager::class.java)
+            for (t in am.appTasks) {
+                val info = t.taskInfo
+                for (f in listOf("parentTaskId", "mParentTaskId", "rootTaskId")) runCatching { XposedHelpers.getIntField(info, f) }.getOrNull()?.let { if (it > 0) ids.add(it) }
+            }
+        }
+        if (ids.size < 2) runCatching {
+            // Fallback: the home root task from the system's task list.
+            val tasks = XposedHelpers.callMethod(XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityTaskManager"), "getService"), "getAllRootTaskInfos") as List<*>
+            for (r in tasks) if (XposedHelpers.callMethod(XposedHelpers.getObjectField(r, "configuration"), "toString").toString().contains("mActivityType=home"))
+                ids.add(XposedHelpers.getIntField(r, "taskId"))
+        }
+        log("home tasks: $ids")
+        homeTaskIds = ids
+        return ids
+    }
+    private fun isHomeSurface(sf: Any): Boolean = homeSurfaces.getOrPut(sf) {
+        val name = sf.toString()
+        homeTasks().any { name.contains("Task=$it#") }
     }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
@@ -828,11 +876,24 @@ object AppMotionHooks {
         ic.sc = made
         // Never left behind if the close is cut short.
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (faces.values.none { it === made }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
+            if (faces.values.none { it === made } && preparedFace?.second?.sc !== made) runCatching { val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
         }, 3000L)
         return ic
     }
     private var loggedFace = false
+    /** The last opened app's icon face, made while the app sits open so the close needn't build it. */
+    @Volatile private var preparedFace: Pair<android.graphics.RectF, CloseIcon>? = null
+    @Volatile private var lastOpenIcon: android.graphics.RectF? = null
+
+    private fun prepareFace() {
+        val r = lastOpenIcon ?: return
+        val old = preparedFace
+        if (old != null && kotlin.math.abs(old.first.centerX() - r.centerX()) < 8f && kotlin.math.abs(old.first.centerY() - r.centerY()) < 8f &&
+            old.second.sc?.isValid == true) return
+        preparedFace = null
+        old?.second?.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+        closeIcon(android.graphics.RectF(r)) { preparedFace = android.graphics.RectF(r) to it }
+    }
     @Volatile private var iconFaceAt = 0L
 
     /** Icon face layers (children of the closing app's leash, above its content and rim). */
@@ -905,7 +966,7 @@ object AppMotionHooks {
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
         }
-        val t0 = pillT0.getOrPut(l) { now }
+        val t0 = pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         val el = (now - t0).toFloat().let { if (it > 0f) it + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS else it }
@@ -1011,6 +1072,7 @@ object AppMotionHooks {
     private val openBlurT0 = java.util.WeakHashMap<Any, Long>()
     private var openBlurR = 0f
     private val clearOpenBlurLater = Runnable { clearOpenBlur() }
+    private val prepareFaceLater = Runnable { runCatching { prepareFace() } }
 
     @Volatile private var openBlurOn = false
 
