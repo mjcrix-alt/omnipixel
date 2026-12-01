@@ -375,8 +375,8 @@ object PillMotion {
 
     /** Home behind: blur radius on a 1080 px screen (views), wallpaper blur, saturation boost. */
     const val HOME_BLUR_PX = 100f
-    const val WALL_BLUR_PX = 260f
-    const val HOME_SATURATION = 1.3f
+    const val WALL_BLUR_PX = 95f
+    const val HOME_SATURATION = 1.45f
 
     /** Close: the card keeps the screen's tall shape until ~1.5x the icon wide, then squashes onto the icon. */
     fun closeHeight(w: Float, screenW: Float, screenH: Float, iconW: Float, iconH: Float): Float {

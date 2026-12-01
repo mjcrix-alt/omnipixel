@@ -186,6 +186,7 @@ object AppMotionHooks {
                         if (tp >= 1f) resetIcons()
                         if (el >= pm.CLOSE_MS && !st.ended) {
                             st.ended = true
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) } }, 60L)
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
                             }, 24L)
