@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -330,6 +331,9 @@ internal fun OppoSurface(c: IslandController) {
 
     // Outline: Off / on black surroundings (SurfaceFlinger samples around the island) / always.
     val outlineMode = cfg.outline
+    // Read live inside the sampling loop: the effect outlives geometry changes (cutout measured late,
+    // the owner's island offsets), and a captured geo sampled the wrong place (10 Pro: no outline).
+    val geoNow = rememberUpdatedState(geo)
     DisposableEffect(hostView, outlineMode) {
         val s = if (outlineMode == com.omnipixel.shared.IslandOutline.ON_BLACK)
             runCatching { OutlineSampler(hostView) { d -> st.aroundBlack = d } }.getOrNull() else null
@@ -337,7 +341,7 @@ internal fun OppoSurface(c: IslandController) {
         // Follow the island's bounds while it shows (cheap: a rect every 100 ms, re-registered only when it moves).
         val job = if (s == null) null else scope.launch {
             while (true) {
-                runCatching { s.update(if (windowShown) islandBounds(st, geo) else null) }
+                runCatching { s.update(if (windowShown) islandBounds(st, geoNow.value) else null) }
                 kotlinx.coroutines.delay(100)
             }
         }

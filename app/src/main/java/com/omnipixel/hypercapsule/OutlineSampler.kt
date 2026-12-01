@@ -30,6 +30,9 @@ internal class OutlineSampler(private val view: View, private val onDark: (Boole
     private var pending: Rect? = null
     private var dark = false
     private var broken = false
+    private var regLogs = 0
+    private var lumaLogs = 0
+    @Volatile var lastLuma = -1f; private set
 
     private val applyPending = Runnable { pending?.let { pending = null; register(it) } }
 
@@ -55,7 +58,7 @@ internal class OutlineSampler(private val view: View, private val onDark: (Boole
 
     private fun register(area: Rect) {
         runCatching {
-            val sc = stopLayer() ?: return
+            val sc = stopLayer() ?: run { if (++regLogs <= 6) android.util.Log.i("OmniPixel", "island outline: no stop layer yet"); return }
             val l = listener ?: object : CompositionSamplingListener(Executor { main.post(it) }) {
                 override fun onSampleCollected(medianLuma: Float) = onLuma(medianLuma)
             }.also { listener = it }
@@ -63,6 +66,7 @@ internal class OutlineSampler(private val view: View, private val onDark: (Boole
             CompositionSamplingListener.register(l, view.display?.displayId ?: 0, sc, Rect(area))
             registered = Rect(area)
             registeredAt = SystemClock.uptimeMillis()
+            if (++regLogs <= 6) android.util.Log.i("OmniPixel", "island outline: sampling $area (stop layer ok)")
         }.onFailure {
             broken = true
             android.util.Log.w("OmniPixel", "island outline sampling unavailable: $it")
@@ -71,6 +75,8 @@ internal class OutlineSampler(private val view: View, private val onDark: (Boole
     }
 
     private fun onLuma(luma: Float) {
+        lastLuma = luma
+        if (++lumaLogs <= 8 || lumaLogs % 200 == 0) android.util.Log.i("OmniPixel", "island outline: luma=${"%.3f".format(luma)} dark=$dark")
         val d = if (dark) luma < DARK_OFF else luma < DARK_ON
         if (d != dark) { dark = d; runCatching { onDark(d) } }
     }

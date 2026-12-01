@@ -13,6 +13,11 @@
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
         <activity
+            android:name=".app.BlackTestActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
+        <activity
             android:name=".app.MainActivity"
             android:exported="true">
             <intent-filter>
