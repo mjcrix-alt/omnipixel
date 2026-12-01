@@ -90,6 +90,12 @@ object AppMotionHooks {
                 val c = p.args[0] ?: return@after
                 if (Motion.appMotion && !LauncherHooks.isIslandTarget(c)) closeAnims.add(p.thisObject)
             })
+            // Any spring (some are built through other constructors): note island flights so the
+            // card-width tracking below ignores them.
+            XposedBridge.hookAllConstructors(springAnim, after { p ->
+                val c = p.args.firstOrNull { it != null && cfgClass.isInstance(it) } ?: return@after
+                if (LauncherHooks.isIslandTarget(c)) islandAnims.add(p.thisObject)
+            })
             XposedBridge.hookAllMethods(springAnim, "start", before { p ->
                 if (!Motion.appMotion || p.thisObject !in closeAnims) return@before
                 val v = p.args.lastOrNull() as? android.graphics.PointF ?: return@before
@@ -147,6 +153,12 @@ object AppMotionHooks {
                 }
                 override fun afterHookedMethod(p: MethodHookParam) {
                     try {
+                        if (p.thisObject in islandAnims) islandAt = android.os.SystemClock.uptimeMillis()
+                        else {
+                            val cur = XposedHelpers.getObjectField(p.thisObject, "mCurrentRect") as android.graphics.RectF
+                            cardW = cur.width() / android.content.res.Resources.getSystem().displayMetrics.widthPixels.coerceAtLeast(1)
+                            cardWAt = android.os.SystemClock.uptimeMillis()
+                        }
                         val saved = p.getObjectExtra("start") as? android.graphics.RectF
                         if (saved != null) (XposedHelpers.getObjectField(p.thisObject, "mStartRect") as android.graphics.RectF).set(saved)
                         if (p.thisObject === closeAnim?.get()) {
@@ -195,6 +207,30 @@ object AppMotionHooks {
                 }
             }).also { check(it.isNotEmpty()) { "applyDepthAndBlur not found" } }
         }
+        safely("appCloseIcon") {
+            // ColorOS close (notes_close): the app turns into its icon EARLY: by ~0.4 of the screen wide
+            // the card is already the icon's tile with a big glyph, and that tile is what flies home.
+            // Pixel keeps the window opaque until ~85 % of the way (ACCELERATE_1_5 to mAlphaEndProgress),
+            // so the app's screen flew almost all the way and swapped at the last moment.
+            val f = XposedHelpers.findClass("com.android.quickstep.SwipeUpAnimationLogic\$HomeAnimationFactory", cl)
+            XposedHelpers.findAndHookMethod(f, "getWindowAlpha", Float::class.javaPrimitiveType, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        // Driven by the factory's own progress: mid-close the launcher can hand over to a
+                        // second spring (a size ratio taken from the first said "full size" and left the
+                        // app's screen sitting over its icon, 7a).
+                        if (!Motion.appMotion) return
+                        val prog = (p.args[0] as? Float) ?: return
+                        // A flight into the island keeps its window (LauncherHooks).
+                        if (android.os.SystemClock.uptimeMillis() - islandAt < 200L) return
+                        // The card's real width on screen (it is already ~half the screen when the finger
+                        // lets go, so progress alone swapped too late); progress if no spring is running.
+                        val fresh = android.os.SystemClock.uptimeMillis() - cardWAt < 60L
+                        p.result = 1f - (if (fresh) Motion.closeIconInWidth(cardW) else Motion.closeIconIn(prog))
+                    } catch (t: Throwable) { log("close icon: $t") }
+                }
+            })
+        }
         safely("appLaunchBlur") {
             // ColorOS blurs the home screen behind an opening app (and un-blurs it as the app flies home).
             // Pixel Launcher has exactly that built in ("App launch background scrim": a scrim layer with a
@@ -223,6 +259,7 @@ object AppMotionHooks {
     @Volatile private var lastCloseFrame = 0L
 
     @Volatile private var closeSizeRatio = 10f
+
     /** Share of the start depth still held, from the card's size (1 = fully blurred). */
     @Volatile private var closeHeldK = 1f
 
@@ -264,6 +301,10 @@ object AppMotionHooks {
     private var loggedStyle = ""
     private var loggedHome = false
     @Volatile private var openHomePending = false
+    private val islandAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+    @Volatile private var cardW = 1f
+    @Volatile private var cardWAt = 0L
+    @Volatile private var islandAt = 0L
     private val closeAnims = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
     private const val TRANSITION_MANAGER = "com.android.launcher3.QuickstepTransitionManager"
 

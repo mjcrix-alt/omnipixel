@@ -83,6 +83,22 @@ object Motion {
     /** App close: height progress for size progress [p] (ColorOS crops the card squarer early). */
     fun closeHeight(p: Float): Float = 1f - Math.pow((1f - p).toDouble(), 1.6).toFloat()
 
+    /**
+     * App close: how far the app has turned into its icon tile at the home animation's progress [p]
+     * (ColorOS notes_close: icon-tinted from ~0.45 of the screen wide, pure icon by ~0.3, then the
+     * tile flies home; width runs linearly with p from the card to the ~0.15-wide icon).
+     */
+    fun closeIconIn(p: Float): Float {
+        val k = ((p - 0.55f) / 0.25f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+
+    /** App close: the same for a card [w] of the screen's width: app at 0.46, pure icon tile by 0.30. */
+    fun closeIconInWidth(w: Float): Float {
+        val k = ((0.46f - w) / 0.16f).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+
     /** App close: how far home has un-blurred when the card is [r] x its icon's width (clears from ~2.2x to ~1.15x). */
     fun closeBlurOut(r: Float): Float {
         val k = ((2.2f - r) / 1.05f).coerceIn(0f, 1f)
@@ -94,8 +110,8 @@ object Motion {
     val CLOSE_SIZE_STIFFNESS get() = style.closeSize
     val CLOSE_DAMPING get() = style.closeDamping
     /** Share of the swipe-up fling velocity the closing card keeps (the rest would fling it past its icon). */
-    const val CLOSE_FLING_KEEP_X = 0.5f
-    const val CLOSE_FLING_KEEP_Y = 0.25f
+    const val CLOSE_FLING_KEEP_X = 0.85f
+    const val CLOSE_FLING_KEEP_Y = 0.6f
 }
 
 /**
