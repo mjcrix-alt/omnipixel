@@ -166,7 +166,7 @@ object AppMotionHooks {
                         val start0 = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
                         // Continue exactly from the drag's pill (narrowed width, Pixel's height).
                         val w0 = start0.width() * pm.narrow(start0.width() / SW)
-                        val wD = w0 + (target.width() - w0) * tp
+                        val wD = maxOf(w0 + (target.width() - w0) * tp, pm.landWidth(el, target.width()))
                         val hD = pm.closeHeightFrom(wD, start0.height() * pm.squat(start0.width() / SW) / w0, target.width(), target.height())
                         val cx = st.cx + (target.centerX() - st.cx) * tp
                         val cy = st.cy + (target.centerY() - st.cy) * tp
@@ -176,8 +176,9 @@ object AppMotionHooks {
                         XposedHelpers.setFloatField(o, "mCurrentY", when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - hD / 2; 2 -> cy + hD / 2; else -> cy })
                         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
                         val sx = wD / SW; val sy = hD / SH
+                        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f)) * (if (tp >= 0.999f) 0f else 1f)
                         closeFrame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
-                            android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (pm.closeRadius(wD, hD, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+                            android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (pm.closeRadius(wD, hD, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK)
                         closeHD = hD
                         // Squish the icons around the pill as it comes in; they settle as it lands.
                         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f)
@@ -345,7 +346,16 @@ object AppMotionHooks {
                 val f = pillFrame ?: return null
                 return if (XposedHelpers.getObjectField(p.thisObject, "mSurface") === f.leash) f else null
             }
-            XposedHelpers.findAndHookMethod(props, "setMatrix", android.graphics.Matrix::class.java, before { p -> mine(p)?.let { p.args[0] = it.matrix } })
+            XposedHelpers.findAndHookMethod(props, "setMatrix", android.graphics.Matrix::class.java, before { p ->
+                val f = mine(p) ?: return@before
+                p.args[0] = f.matrix
+                runCatching {
+                    val leash = XposedHelpers.getObjectField(p.thisObject, "mSurface") as android.view.SurfaceControl
+                    val st = XposedHelpers.getObjectField(p.thisObject, "this\$0")
+                    val tx = XposedHelpers.getObjectField(st, "mTransaction") as android.view.SurfaceControl.Transaction
+                    applyRim(tx, leash, f)
+                }.onFailure { if (!loggedRim) { loggedRim = true; log("rim: $it") } }
+            })
             XposedHelpers.findAndHookMethod(props, "setWindowCrop", android.graphics.Rect::class.java, before { p -> mine(p)?.let { p.args[0] = it.crop } })
             XposedHelpers.findAndHookMethod(props, "setCornerRadius", Float::class.javaPrimitiveType, before { p -> mine(p)?.let { p.args[0] = it.radius } })
             XposedHelpers.findAndHookMethod(props, "setAlpha", Float::class.javaPrimitiveType, before { p -> if (closeFrame == null) mine(p)?.let { p.args[0] = 1f } })
@@ -542,6 +552,7 @@ object AppMotionHooks {
     private val pushed = java.util.WeakHashMap<android.view.View, FloatArray>()
     private var pushCollectedAt = 0L
     private var loggedPush = false
+    private var loggedRim = false
     @Volatile private var launcherRef: java.lang.ref.WeakReference<Any>? = null
 
     private fun homeIcons(): List<android.view.View> {
@@ -592,12 +603,70 @@ object AppMotionHooks {
         }
     }
 
+    /** Reference landing: the icon arrives ~1.35x its slot and shrinks back into it. */
+    private fun settleIcon(target: android.graphics.RectF) {
+        runCatching {
+            val v = homeIcons().minByOrNull { v ->
+                val loc = IntArray(2); v.getLocationOnScreen(loc)
+                val dx = loc[0] + v.width / 2f - target.centerX(); val dy = loc[1] + v.height / 2f - target.centerY()
+                dx * dx + dy * dy
+            } ?: return
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            val dx = loc[0] + v.width / 2f - target.centerX(); val dy = loc[1] + v.height / 2f - target.centerY()
+            if (dx * dx + dy * dy > v.width * v.width) return
+            val pm = com.omnipixel.shared.PillMotion
+            v.animate().cancel()
+            v.scaleX = pm.LAND_SCALE; v.scaleY = pm.LAND_SCALE
+            v.animate().scaleX(1f).scaleY(1f).setDuration(pm.LAND_MS).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+        }.onFailure { log("settle: $it") }
+    }
+
     private fun resetIcons() {
         if (pushed.isEmpty()) return
         for (v in pushed.keys) { v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f }
         pushed.clear()
     }
-    private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float)
+    private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float,
+        val sx: Float = 1f, val sy: Float = 1f, val rim: Float = 0f)
+
+    /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
+    private val rims = java.util.WeakHashMap<android.view.SurfaceControl, Array<android.view.SurfaceControl>>()
+
+    private fun applyRim(tx: android.view.SurfaceControl.Transaction, leash: android.view.SurfaceControl, f: PillFrame) {
+        val pm = com.omnipixel.shared.PillMotion
+        var strips = rims[leash]
+        if (f.rim <= 0.01f) { if (strips != null) for (s in strips) tx.setAlpha(s, 0f); return }
+        if (strips == null) {
+            if (!leash.isValid) return
+            strips = Array(4) {
+                val b = android.view.SurfaceControl.Builder().setName("OmniPixel pill rim").setParent(leash).setHidden(false)
+                XposedHelpers.callMethod(b, "setEffectLayer")
+                b.build()
+            }
+            rims[leash] = strips
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeRim(leash) }, 2500L)
+        }
+        val W = f.crop.width().toFloat(); val H = f.crop.height().toFloat()
+        val rw = (pm.RIM_PX / f.sx).coerceAtMost(W / 3f); val rh = (pm.RIM_PX / f.sy).coerceAtMost(H / 3f)
+        val rects = arrayOf(
+            android.graphics.Rect(0, 0, rw.toInt(), H.toInt()),
+            android.graphics.Rect((W - rw).toInt(), 0, W.toInt(), H.toInt()),
+            android.graphics.Rect(rw.toInt(), 0, (W - rw).toInt(), rh.toInt()),
+            android.graphics.Rect(rw.toInt(), (H - rh).toInt(), (W - rw).toInt(), H.toInt()))
+        for (i in 0 until 4) {
+            val s = strips[i]
+            if (!s.isValid) continue
+            tx.setCrop(s, rects[i])
+            tx.setLayer(s, 1000 + i)
+            tx.setAlpha(s, f.rim)
+            XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", s, pm.RIM_BLUR_PX.toInt())
+        }
+    }
+
+    private fun removeRim(leash: android.view.SurfaceControl) {
+        val strips = rims.remove(leash) ?: return
+        runCatching { val t = android.view.SurfaceControl.Transaction(); for (s in strips) if (s.isValid) t.reparent(s, null); t.apply(); for (s in strips) s.release() }
+    }
     @Volatile private var pillFrame: PillFrame? = null
     @Volatile private var closeFrame: PillFrame? = null
     @Volatile private var closeHD = 0f
@@ -642,7 +711,9 @@ object AppMotionHooks {
         val k = (((now - t0).toFloat() - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
         val rs = minOf(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)))
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
-        return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer)
+        if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
+        val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f)
+        return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim)
     }
     private class Traj(val t0: Long, val u0: Float, val p0: Float, val cx: Float, val cy: Float) { var ended = false }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()

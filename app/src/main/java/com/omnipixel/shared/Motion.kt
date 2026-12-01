@@ -323,10 +323,17 @@ object PillMotion {
      */
     // Left phone, after release (card 0.50 -> icon 0.13 wide): .40 @20, .33 @40, .25 @60, hovers ~.2
     // until @120, drops into the icon @140.
-    const val CLOSE_MS = 150f
+    const val CLOSE_MS = 215f
+    private const val CLOSE_TABLE_MS = 150f
+    /** Landing: the icon arrives ~[LAND_SCALE] x its slot and settles into it by [CLOSE_MS]. */
+    fun landWidth(ms: Float, iconW: Float): Float {
+        if (ms < 100f) return 0f
+        val k = ((ms - 145f) / (CLOSE_MS - 145f)).coerceIn(0f, 1f)
+        return iconW * (1f + (LAND_SCALE - 1f) * (1f - k * k * (3f - 2f * k)))
+    }
     private val closeCurve = TableCurve(listOf(0f to 0f, 20f to 0.27f, 40f to 0.46f, 60f to 0.66f, 80f to 0.74f,
-        100f to 0.82f, 120f to 0.90f, 140f to 0.985f, 150f to 1f), 150f)
-    fun closeProgress(ms: Float): Float = closeCurve.getInterpolation((ms / CLOSE_MS).coerceIn(0f, 1f))
+        100f to 0.82f, 120f to 0.90f, 140f to 0.985f, 150f to 1f), CLOSE_TABLE_MS)
+    fun closeProgress(ms: Float): Float = closeCurve.getInterpolation((ms / CLOSE_TABLE_MS).coerceIn(0f, 1f))
 
     /**
      * Drag (finger down) and close: the card narrows faster than it shortens once it is under ~0.6 of
@@ -357,6 +364,14 @@ object PillMotion {
     const val PUSH_FALLOFF = 0.28f
     const val PUSH_SQUASH = 0.14f
     fun pushAt(gap: Float): Float = kotlin.math.exp(-gap.coerceAtLeast(0f) / PUSH_FALLOFF)
+
+    /** Close landing: the icon lands this big and settles to its slot over [LAND_MS]. */
+    const val LAND_SCALE = 1.32f
+    const val LAND_MS = 140L
+
+    /** Frosted rim of the pill: width on screen and blur radius (px). */
+    const val RIM_PX = 30f
+    const val RIM_BLUR_PX = 22f
 
     /** Home behind: blur radius on a 1080 px screen (views), wallpaper blur, saturation boost. */
     const val HOME_BLUR_PX = 100f
