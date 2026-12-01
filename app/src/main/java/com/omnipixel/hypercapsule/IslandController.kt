@@ -392,6 +392,9 @@ class IslandController(val ctx: Context) {
         leftAt = SystemClock.uptimeMillis()
         if (foregroundPkg == pkg) foregroundPkg = null
         if (expanded) collapse()
+        // A passing system event (a capsule like "Auto") must not sit in the island while the app
+        // flies into it: the activity takes the island at once.
+        if (event != null) { eventQueue.clear(); advanceEvent() }
         emergeSeq++
         if (activities.values.none { it.pkg == pkg && it.kind in config.activities }) {
             pendingEmergePkg = pkg
@@ -552,6 +555,7 @@ class IslandController(val ctx: Context) {
     fun postEvent(e: IslandEvent) {
         val c = config
         if (!c.enabled || e.type !in c.events) return
+        log("event ${e.type}")
         // On the lock screen / AOD the bar shows it as a brief message instead.
         if (keyguard || dozing) { com.omnipixel.lockscreen.LockScreen.onEvent(e); return }
         if (!systemAllows) return

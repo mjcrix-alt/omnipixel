@@ -268,11 +268,17 @@ class SystemEventsSource(private val c: IslandController) {
 
     private fun registerSettings() {
         val cr = ctx.contentResolver
+        // Only real changes: A17 rewrites these settings with the same value (e.g. when an app that
+        // requests an orientation opens), which showed "Auto" in the island and blocked a fly-in.
+        var lastBrightAuto = runCatching { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) }.getOrDefault(-1)
+        var lastRotate = runCatching { Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) }.getOrDefault(-1)
         cr.registerContentObserver(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE), false,
             object : ContentObserver(c.main) {
                 override fun onChange(selfChange: Boolean) {
-                    val auto = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) ==
-                        Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                    val v = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+                    if (v == lastBrightAuto) return
+                    lastBrightAuto = v
+                    val auto = v == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
                     if (auto) emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessAuto, "Auto", settings = Settings.ACTION_DISPLAY_SETTINGS)
                     else emit(EventType.ADAPTIVE_BRIGHTNESS, Icons.Rounded.BrightnessMedium, "Manual", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
                 }
@@ -280,7 +286,16 @@ class SystemEventsSource(private val c: IslandController) {
         cr.registerContentObserver(Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false,
             object : ContentObserver(c.main) {
                 override fun onChange(selfChange: Boolean) {
-                    val on = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+                    // Something flips it off and back on within ~16 ms as some apps open (seen on the 7a):
+                    // report only a value that has settled and differs from the last one shown.
+                    c.main.removeCallbacks(rotateSettle)
+                    c.main.postDelayed(rotateSettle, 350)
+                }
+                private val rotateSettle = Runnable {
+                    val v = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0)
+                    if (v == lastRotate) return@Runnable
+                    lastRotate = v
+                    val on = v == 1
                     if (on) emit(EventType.ROTATE_ON, Icons.Rounded.ScreenRotation, "Auto", settings = Settings.ACTION_DISPLAY_SETTINGS)
                     else emit(EventType.ROTATE_OFF, Icons.Rounded.ScreenLockRotation, "Locked", Tone.Muted, settings = Settings.ACTION_DISPLAY_SETTINGS)
                 }
