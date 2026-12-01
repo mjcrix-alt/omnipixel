@@ -16,8 +16,11 @@ object Motion {
 
     /** App open: position settles quickly (~45 % of the launch)… */
     val openPosition = SpringCurve(omega = 13f, zeta = 0.92f)
-    /** …size more slowly, with a slight overshoot, so a small app card reaches the middle first. */
-    val openSize = SpringCurve(omega = 7.2f, zeta = 0.8f)
+    /**
+     * …size more slowly, so a small app card reaches the middle first. Critically damped: ColorOS's
+     * open has no overshoot (the card never grows past the screen edge and settles back).
+     */
+    val openSize = SpringCurve(omega = 7.6f, zeta = 1.0f)
 
     /** App close: softer position springs and a stiffer size spring make the window curve home. */
     const val CLOSE_POSITION_STIFFNESS = 0.7f
