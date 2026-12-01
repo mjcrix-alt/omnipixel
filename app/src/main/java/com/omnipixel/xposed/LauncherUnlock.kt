@@ -226,7 +226,46 @@ object LauncherUnlock {
     private var secondPass = false
     private var lastItems: List<Item> = emptyList()
     /** Every item we ever touched back to what it had (cancel / end / re-entry / safety check). */
-    private fun restoreAll() { lastItems.forEach { runCatching { restoreItem(it) } } }
+    private fun restoreAll() { lastItems.forEach { runCatching { restoreItem(it) } }; restoreClips() }
+
+    /**
+     * The items start 2.1x and pushed outward, so they overhang their CellLayout / page / hotseat: those
+     * clip their children (a hard rectangle ~20 px inside the screen's sides, 10 Pro 2026-12-01). During
+     * the fly-in every ancestor up to the window stops clipping; the exact flags come back at the end.
+     */
+    private class Clip(val g: ViewGroup, val children: Boolean, val padding: Boolean, val outline: Boolean, val bounds: Rect?)
+    private val clips = ArrayList<Clip>()
+
+    private fun unclip(views: List<View>, root: View) {
+        restoreClips()
+        val seen = HashSet<ViewGroup>()
+        for (v in views) {
+            var p = v.parent
+            while (p is ViewGroup) {
+                if (seen.add(p)) runCatching {
+                    clips += Clip(p, p.clipChildren, p.clipToPadding, p.clipToOutline, p.clipBounds)
+                    if (p.clipChildren) p.clipChildren = false
+                    if (p.clipToPadding) p.clipToPadding = false
+                    if (p.clipToOutline) p.clipToOutline = false
+                    if (p.clipBounds != null) p.clipBounds = null
+                }
+                if (p === root) break
+                p = p.parent
+            }
+        }
+        log("unclip: ${clips.size} parents")
+    }
+
+    private fun restoreClips() {
+        if (clips.isEmpty()) return
+        for (c in clips) runCatching {
+            if (c.g.clipChildren != c.children) c.g.clipChildren = c.children
+            if (c.g.clipToPadding != c.padding) c.g.clipToPadding = c.padding
+            if (c.g.clipToOutline != c.outline) c.g.clipToOutline = c.outline
+            if (c.g.clipBounds != c.bounds) c.g.clipBounds = c.bounds
+        }
+        clips.clear()
+    }
     private fun restoreItem(it: Item) { it.v.scaleX = it.sx; it.v.scaleY = it.sy; it.v.translationX = it.tx; it.v.translationY = it.ty; if (it.a > 0.01f) it.v.alpha = it.a; it.v.setRenderEffect(null) }
     @Volatile private var hintFlyAt = 0L
 
@@ -375,6 +414,7 @@ object LauncherUnlock {
         }
         fun restore(it: Item) = restoreItem(it)
         lastItems = items
+        unclip(views, root)
         items.forEach { apply(it, 0f) }
         val total = startDelay + 260L + DURATION_MS
         val wsS = runCatching { (XposedHelpers.getObjectField(act, "mWorkspace") as? View)?.scaleX }.getOrNull()
@@ -387,12 +427,12 @@ object LauncherUnlock {
                 runCatching {
                     val t = a.animatedFraction * total
                     items.forEach { apply(it, ((t - startDelay - it.delay) / DURATION_MS).coerceIn(0f, 1f)) }
-                    if (a.animatedFraction >= 1f) items.forEach(::restore)
-                }.onFailure { items.forEach { i -> runCatching { restore(i) } } }
+                    if (a.animatedFraction >= 1f) { items.forEach(::restore); restoreClips() }
+                }.onFailure { items.forEach { i -> runCatching { restore(i) } }; restoreClips() }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } } }
-                override fun onAnimationEnd(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } } }
+                override fun onAnimationCancel(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } }; restoreClips() }
+                override fun onAnimationEnd(animation: android.animation.Animator) { items.forEach { runCatching { restore(it) } }; restoreClips() }
             })
             start()
         }
