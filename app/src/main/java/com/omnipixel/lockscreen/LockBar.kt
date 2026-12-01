@@ -662,30 +662,30 @@ private fun MediaBar(a: LiveActivity, m: com.omnipixel.hypercapsule.MediaState, 
         Leading(a, px)
         Spacer(Modifier.width(px(8f)))
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            FadeText(a.title, Expressive.text(sp(11f), FontWeight.SemiBold, TEXT), px, Modifier.fillMaxWidth(), marquee = true, center = true)
-            Row(Modifier.padding(top = px(1f)), verticalAlignment = Alignment.CenterVertically) {
+            FadeText(a.title, Expressive.text(sp(10f), FontWeight.SemiBold, TEXT), px, Modifier.fillMaxWidth(), marquee = true, center = true)
+            // The controls fill the lower part of the pill (owner: bigger buttons).
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) {
                 SkipGlyph(Icons.Rounded.SkipPrevious, m.previous, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
-                Spacer(Modifier.width(px(8f)))
-                CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, CHIP, Color.White, px(22f), px(12f)) {
+                CircleIcon(if (m.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, CHIP, Color.White, px(27f), px(16f)) {
                     haptic(com.omnipixel.hypercapsule.Haptic.Button); runCatching { m.playPause() }
                 }
-                Spacer(Modifier.width(px(8f)))
                 SkipGlyph(Icons.Rounded.SkipNext, m.next, px) { haptic(com.omnipixel.hypercapsule.Haptic.Button) }
             }
         }
     }
 }
 
-/** Previous / next: a plain rounded glyph at ~82 % white with a full 22-unit touch target (dimmed when unavailable). */
+/** Previous / next: a plain rounded glyph (19 units) at ~82 % white with a full 27-unit touch target (dimmed when unavailable). */
 @Composable
 private fun SkipGlyph(icon: ImageVector, run: (() -> Unit)?, px: (Float) -> Dp, onTap: () -> Unit) {
     Box(
-        Modifier.size(px(22f)).clip(CircleShape)
+        Modifier.size(px(27f)).clip(CircleShape)
             .then(if (run != null) Modifier.pointerInput(run) { detectTapGestures(onTap = { onTap(); runCatching { run() } }) } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Image(rememberVectorPainter(icon), null, colorFilter = ColorFilter.tint(Color.White.copy(alpha = if (run != null) 0.82f else 0.3f)),
-            modifier = Modifier.size(px(16f)))
+            modifier = Modifier.size(px(19f)))
     }
 }
 
