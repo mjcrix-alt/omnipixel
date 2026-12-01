@@ -718,7 +718,8 @@ object AppMotionHooks {
         if (f.rim <= 0.01f) { if (strips != null) for (s in strips) tx.setAlpha(s, 0f); return }
         if (strips == null) {
             if (!leash.isValid) return
-            strips = Array(4) {
+            // 4 blur strips, then two rings of milky white (wide and narrow: a soft step towards the edge).
+            strips = Array(12) {
                 val b = android.view.SurfaceControl.Builder().setName("OmniPixel pill rim").setParent(leash).setHidden(false)
                 XposedHelpers.callMethod(b, "setEffectLayer")
                 b.build()
@@ -727,19 +728,28 @@ object AppMotionHooks {
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeRim(leash) }, 2500L)
         }
         val W = f.crop.width().toFloat(); val H = f.crop.height().toFloat()
-        val rw = (pm.RIM_PX / f.sx).coerceAtMost(W / 3f); val rh = (pm.RIM_PX / f.sy).coerceAtMost(H / 3f)
-        val rects = arrayOf(
-            android.graphics.Rect(0, 0, rw.toInt(), H.toInt()),
-            android.graphics.Rect((W - rw).toInt(), 0, W.toInt(), H.toInt()),
-            android.graphics.Rect(rw.toInt(), 0, (W - rw).toInt(), rh.toInt()),
-            android.graphics.Rect(rw.toInt(), (H - rh).toInt(), (W - rw).toInt(), H.toInt()))
-        for (i in 0 until 4) {
+        fun ring(px: Float): Array<android.graphics.Rect> {
+            val rw = (px / f.sx).coerceAtMost(W / 3f); val rh = (px / f.sy).coerceAtMost(H / 3f)
+            return arrayOf(
+                android.graphics.Rect(0, 0, rw.toInt(), H.toInt()),
+                android.graphics.Rect((W - rw).toInt(), 0, W.toInt(), H.toInt()),
+                android.graphics.Rect(rw.toInt(), 0, (W - rw).toInt(), rh.toInt()),
+                android.graphics.Rect(rw.toInt(), (H - rh).toInt(), (W - rw).toInt(), H.toInt()))
+        }
+        val rects = ring(pm.RIM_PX) + ring(pm.RIM_PX) + ring(pm.RIM_PX * 0.5f)
+        val white = floatArrayOf(1f, 1f, 1f)
+        for (i in 0 until 12) {
             val s = strips[i]
             if (!s.isValid) continue
             tx.setCrop(s, rects[i])
             tx.setLayer(s, 1000 + i)
-            tx.setAlpha(s, f.rim)
-            XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", s, pm.RIM_BLUR_PX.toInt())
+            if (i < 4) {
+                tx.setAlpha(s, f.rim)
+                XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", s, pm.RIM_BLUR_PX.toInt())
+            } else {
+                XposedHelpers.callMethod(tx, "setColor", s, white)
+                tx.setAlpha(s, f.rim * pm.RIM_WHITE)
+            }
         }
     }
 

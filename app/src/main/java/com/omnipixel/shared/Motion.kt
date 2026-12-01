@@ -407,7 +407,9 @@ object PillMotion {
     const val LAND_MS = 140L
 
     /** Frosted rim of the pill: width on screen and blur radius (px). */
-    const val RIM_PX = 30f
+    const val RIM_PX = 22f
+    /** Its milky white (reference: a light band ~0.02 of the screen wide), per ring of two. */
+    const val RIM_WHITE = 0.16f
     const val RIM_BLUR_PX = 22f
 
     /** Home behind: blur radius on a 1080 px screen (views), wallpaper blur, saturation boost. */
