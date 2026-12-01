@@ -332,8 +332,8 @@ object LockPlayer {
      * normal level over 600 ms, so its level never changes across the mode switch itself.
      */
     @Volatile var glowGate = 1f; private set
-    private const val GATE_MIN = 0.3f
-    private const val GATE_ON = false
+    private const val GATE_MIN = 0f
+    private const val GATE_ON = true
     private var gateAnim: ValueAnimator? = null
     private var gateUntil = 0L
     private val gatePoll = object : Runnable {
@@ -346,23 +346,26 @@ object LockPlayer {
                     Hooks.log("lock: player glow gate -> panel ${if (dozeMode) "doze ($st)" else "timeout"}")
                     gateAnim?.cancel()
                     gateAnim = ValueAnimator.ofFloat(glowGate, 1f).apply {
-                        duration = 600L; interpolator = android.view.animation.DecelerateInterpolator()
+                        startDelay = if (dozeMode) 120L else 0L
+                        duration = 600L; interpolator = android.view.animation.AccelerateDecelerateInterpolator()
                         addUpdateListener { v -> LockScreen.guard("glowGateAnim") { glowGate = v.animatedValue as Float; LockScreen.layer()?.invalidate() } }
                         start()
                     }
-                } else gateHandler.postDelayed(this, 100L)
+                } else gateHandler.postDelayed(this, 50L)
             }
         }
     }
     private val gateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private fun startGlowGate() {
         gateAnim?.cancel(); gateHandler.removeCallbacks(gatePoll)
-        // Owner (2026-12-01): the bubble must come at its final brightness at once; it started at 30 %
-        // and brightened ~4 s later, which read as a bug. The gate is kept (GATE_ON) only as a switch.
+        // Owner (2026-12-01): a 30 % bubble that brightened ~4 s later read as a bug, and switching the
+        // panel mode mid-fade flickered half the screen. Now the screen goes fully black first, the
+        // panel switches to LP_DOZE ~0.65 s in (LockHooks.DOZE_ENTER_MS), and only then does the glow
+        // fade in from nothing to its final level: nothing dim is on screen at the switch.
         if (!GATE_ON) { glowGate = 1f; return }
         glowGate = GATE_MIN
-        gateUntil = SystemClock.uptimeMillis() + 9_000L
-        gateHandler.postDelayed(gatePoll, 300L)
+        gateUntil = SystemClock.uptimeMillis() + 1_500L
+        gateHandler.postDelayed(gatePoll, 200L)
     }
 
     // ---------------------------------------------------------------- pull to close

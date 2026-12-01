@@ -231,8 +231,13 @@ object LockHooks {
         }
     }.getOrNull()
 
-    /** When the display may enter DOZE after the screen goes off (stock: 4000 ms); mid sleep transition. */
-    private const val DOZE_ENTER_MS = 240L
+    /**
+     * When the display may enter DOZE after the screen goes off (stock: 4000 ms). After the sleep fade
+     * (lock layer 440 ms, player 520 ms, stock ~500 ms) so the screen is black + white AOD text at the
+     * switch: at 240 ms the panel's NBM -> LP_DOZE switch landed mid-fade and half the screen flickered
+     * (owner, 10 Pro). The player's glow waits for the switch before fading in (LockPlayer glow gate).
+     */
+    private const val DOZE_ENTER_MS = 560L
     @Volatile private var dozeDelayHits = 0
 
     @Volatile var keyErr = "none"
