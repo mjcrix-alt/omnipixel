@@ -35,6 +35,22 @@ object LauncherUnlock {
     private const val STUB = "com.android.systemui.shared.system.smartspace.ILauncherUnlockAnimationController\$Stub"
     @Volatile var enabled = true
     private var launcher: WeakReference<Activity>? = null
+    private var launcherClass: Class<*>? = null
+
+    /**
+     * The launcher activity: from the onResume hook, else (Beta 4 on the 10 Pro: the Activity.onResume hook
+     * never fired after a launcher restart, so every unlock logged "no launcher") the app's live activities.
+     */
+    private fun findLauncher(): Activity? {
+        launcher?.get()?.let { if (!it.isDestroyed) return it }
+        val cls = launcherClass ?: return null
+        return runCatching {
+            val at = Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null)
+            val map = XposedHelpers.getObjectField(at, "mActivities") as Map<*, *>
+            map.values.mapNotNull { rec -> XposedHelpers.getObjectField(rec, "activity") as? Activity }
+                .firstOrNull { cls.isInstance(it) && !it.isDestroyed }
+        }.onFailure { log("findLauncher: $it") }.getOrNull()?.also { launcher = WeakReference(it); log("launcher found via ActivityThread") }
+    }
     private val hooked = HashSet<String>()
     private val main = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
@@ -44,6 +60,7 @@ object LauncherUnlock {
     fun install(cl: ClassLoader) {
         runCatching {
             val launcherCls = XposedHelpers.findClass("com.android.launcher3.Launcher", cl)
+            launcherClass = launcherCls
             XposedHelpers.findAndHookMethod(Activity::class.java, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     if (!launcherCls.isInstance(p.thisObject)) return
@@ -135,7 +152,7 @@ object LauncherUnlock {
     private fun checkWorkspace() {
         if (anim?.isRunning == true) { main.postDelayed(check, 400L); return }
         restoreAll()
-        val act = launcher?.get() ?: return
+        val act = findLauncher() ?: return
         val root = act.window?.decorView ?: return
         // Stock's unlock animation (j8.e, built in prepareForUnlock) scales each page's
         // ShortcutAndWidgetContainer (and moves the smartspace) from a small start to 1; playUnlockAnimation
@@ -228,15 +245,15 @@ object LauncherUnlock {
                 if (android.os.SystemClock.uptimeMillis() - lastPlayAt < 300L) return@runCatching
                 // Only when Home is what the unlock lands on (the launcher may see every task).
                 @Suppress("DEPRECATION")
-                val top = runCatching { launcher?.get()?.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName }.getOrNull()
-                val me = launcher?.get()?.packageName
+                val top = runCatching { findLauncher()?.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName }.getOrNull()
+                val me = findLauncher()?.packageName
                 log("hint top=$top")
                 if (top != null && top != me) return@runCatching
                 hintFlyAt = android.os.SystemClock.uptimeMillis()
                 scheduleCheck("hint")
                 // The launcher's window isn't shown yet when the hint arrives (items not on screen): start on
                 // its first frame instead, before it draws, so nothing is seen in place first (max 1.5 s).
-                val root = launcher?.get()?.window?.decorView ?: return@runCatching
+                val root = findLauncher()?.window?.decorView ?: return@runCatching
                 val vto = root.viewTreeObserver
                 val until = android.os.SystemClock.uptimeMillis() + 1500L
                 val l = object : android.view.ViewTreeObserver.OnPreDrawListener {
@@ -313,7 +330,7 @@ object LauncherUnlock {
 
     private fun flyIn(startDelay: Long) {
         if (!ringHooked) { log("flyIn: off (stock ring not hooked: the two would fight)"); return }
-        val act = launcher?.get() ?: run { log("flyIn: no launcher"); return }
+        val act = findLauncher() ?: run { log("flyIn: no launcher"); return }
         val root = act.window?.decorView ?: return
         val views = collect(root)
         if (views.isEmpty()) { log("flyIn: no items"); return }
