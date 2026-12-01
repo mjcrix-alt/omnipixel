@@ -210,12 +210,53 @@ object LockHooks {
                 if (due != null && due < 1000L) return@after
                 h.removeCallbacks(r)
                 h.postDelayed(r, DOZE_ENTER_MS)
+                dozeRequestAt = android.os.SystemClock.uptimeMillis(); dozeDeferring = true
+                deferRunnable = r; deferHandler = h
+                hookPendingRun(r)
                 dozeDelayHits++
                 if (dozeDelayHits <= 3) Hooks.log("lock: doze display state $pending in ${DOZE_ENTER_MS} ms (was ${due ?: "?"} ms)")
             }).size
             check(n > 0) { "DozeScreenState.transitionTo not found" }
+            // Owner (10 Pro): locking from home / an app with music still flickered half the screen: that
+            // screen-off (and the player lifting out of the bar) outlasts 560 ms. When the pending state
+            // comes due, wait (40 ms steps, at most 2 s after the request) until nothing is moving. Stock
+            // cancels by removing the same runnable, so a wake-up still cancels the re-posted one.
         }
     }
+
+    /**
+     * The pending-state runnable (Beta 4: a lambda doing applyScreenState(mPendingScreenState) then
+     * clearing it): when it comes due, wait in 40 ms steps (at most 2 s after the request) until nothing
+     * on screen is moving. Skipping run() keeps the pending state; stock still cancels by removing it.
+     */
+    private fun hookPendingRun(r: Runnable) {
+        if (pendingRunHooked) return
+        pendingRunHooked = true
+        runCatching {
+            XposedBridge.hookAllMethods(r.javaClass, "run", object : de.robv.android.xposed.XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        if (!dozeDeferring || p.thisObject !== deferRunnable) return
+                        val waited = android.os.SystemClock.uptimeMillis() - dozeRequestAt
+                        if (LockScreen.active && waited < 2000L && !LockScreen.dozeVisualsSettled()) {
+                            val h = deferHandler ?: return
+                            h.removeCallbacks(r); h.postDelayed(p.thisObject as Runnable, 40L)
+                            p.result = null
+                            return
+                        }
+                        dozeDeferring = false
+                        if (dozeSettleLogs++ < 5) Hooks.log("lock: doze display state applied ${waited} ms after the request")
+                    } catch (t: Throwable) { dozeDeferring = false }
+                }
+            })
+        }.onFailure { Hooks.log("lock: doze pending hook: $it") }
+    }
+    private var pendingRunHooked = false
+    @Volatile private var deferRunnable: Runnable? = null
+    @Volatile private var deferHandler: android.os.Handler? = null
+    @Volatile private var dozeRequestAt = 0L
+    @Volatile private var dozeDeferring = false
+    private var dozeSettleLogs = 0
 
     /** ms until [r] runs on [h] (its queued Message's `when`), or null if that can't be read. */
     private fun dueIn(h: android.os.Handler, r: Runnable): Long? = runCatching {

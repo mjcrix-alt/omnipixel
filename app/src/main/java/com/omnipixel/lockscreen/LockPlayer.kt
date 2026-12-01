@@ -223,6 +223,9 @@ object LockPlayer {
         Hooks.log("lock: player -> aod form")
     }
 
+    /** No open / close / sleep animation of the player running (the AOD panel switch waits for this). */
+    fun settled(): Boolean = anim?.isRunning != true && dzAnim?.isRunning != true
+
     /** Opened by the screen going off (the player wasn't open): waking puts the music back in the bar. */
     @Volatile var autoAod = false; private set
 

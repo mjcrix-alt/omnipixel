@@ -817,6 +817,13 @@ object LockScreen {
     fun awakeLockShowing(): Boolean = keyguard && !dozeLook() && !bouncer && !shadeOpen && away == 0f && !leaving
 
     /** Showing the AOD look: dozing, or asleep / falling asleep per the keyguard transition (AOD paused in the dark). */
+    /**
+     * Everything on screen has finished moving into the AOD look: no keyguard transition in flight
+     * (locking from an app / home runs a longer screen-off), the player's lift and sleep, and our dim.
+     * The panel's switch to LP_DOZE flickers dim content, so it waits for this (LockHooks).
+     */
+    fun dozeVisualsSettled(): Boolean = !inTransition() && LockPlayer.settled() && (overlay?.layer?.dozeSettled ?: true)
+
     fun dozeLook(): Boolean = dozing || overlay?.layer?.dozeTarget == true
 
     // ---- clock form (big = no notifications, compact = notifications)

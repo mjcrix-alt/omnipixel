@@ -148,6 +148,8 @@ class LockLayer(ctx: Context) : View(ctx) {
     val compactTarget get() = compactTo == 1f
     /** Heading to / at the AOD look. */
     val dozeTarget get() = dozeTo == 1f
+    /** The sleep / wake fade has finished. */
+    val dozeSettled get() = dozeStart == 0L || SystemClock.uptimeMillis() - dozeStart > (if (dozeTo == 1f) SLEEP_MS else WAKE_MS) + 40L
 
     fun setFade(visible: Boolean, animate: Boolean) {
         fadeTo = if (visible) 1f else 0f
