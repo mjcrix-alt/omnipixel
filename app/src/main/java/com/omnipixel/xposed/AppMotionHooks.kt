@@ -346,6 +346,17 @@ object AppMotionHooks {
                 p.args[2] = p.args[3]
             })
         }
+        safely("backScrim") {
+            // Back to home: Pixel fills its "Back to launcher background scrim" with black (80 % in dark
+            // theme) over the blur, so the home went near black behind the shrinking app. ColorOS shows
+            // the home bright and blurred. Skip the colour fill on that layer: it stays a pure blur.
+            XposedHelpers.findAndHookMethod(android.view.SurfaceControl.Transaction::class.java, "setColor",
+                android.view.SurfaceControl::class.java, FloatArray::class.java, before { p ->
+                    if (!Motion.appMotion) return@before
+                    if (p.args[0]?.toString()?.contains("Back to launcher background scrim") != true) return@before
+                    p.result = p.thisObject
+                })
+        }
         safely("tileShape") {
             // The flying icon keeps the icon's own shape (ColorOS: the squircle grows into a rounded
             // card). With a path-based icon shape (the owner's rounded squares) Pixel's reveal morphed
