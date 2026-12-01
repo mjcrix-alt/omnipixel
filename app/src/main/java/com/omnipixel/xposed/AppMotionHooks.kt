@@ -259,7 +259,9 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(qtm, "isAppLaunchBlurEnabled", before { p ->
                 val o = p.thisObject
                 val stock = stockBlur.getOrPut(o) { XposedHelpers.getBooleanField(o, "mIsAppLaunchBlurEnabled") }
-                val want = stock || Motion.appMotion
+                // Off with App animations: the launch scrim is black and darkened the home towards black
+                // (ColorOS keeps it bright, just blurred); the home blur is ours (appOpenHomeBlur).
+                val want = stock && !Motion.appMotion
                 if (XposedHelpers.getBooleanField(o, "mIsAppLaunchBlurEnabled") != want) {
                     XposedHelpers.setBooleanField(o, "mIsAppLaunchBlurEnabled", want)
                     log("app launch blur ${if (want) "on" else "stock"} (stock=$stock, max radius=${XposedHelpers.getIntField(o, "mMaxBlurRadius")} px)")
@@ -279,13 +281,44 @@ object AppMotionHooks {
                 val dl = fv.parent as? android.view.ViewGroup ?: return@after
                 val prog = (p.args[0] as? Float) ?: return@after
                 val t0 = openBlurT0.getOrPut(l) { android.os.SystemClock.uptimeMillis() }
-                // Once the launch's own blur is full (the app covers the tile by then), hand over to it:
-                // blurring the views as well would only cost GPU time for the rest of the launch.
-                if (prog >= 1f || Motion.openBlur.getInterpolation(prog) >= 0.999f) { clearOpenBlur(); return@after }
+                // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
+                // keeps a bright blurred home behind the growing app.
+                if (prog >= 1f) { clearOpenBlur(); return@after }
                 val r = Motion.openHomeBlur(android.os.SystemClock.uptimeMillis() - t0) *
                     Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
                 setOpenBlur(dl, fv, r)
             })
+        }
+        safely("dragFollow") {
+            // ColorOS drag: the card keeps shrinking with the finger the whole way (1.0 -> 0.93 at 60 px,
+            // 0.65 at 430 px, 0.55 at 1000 px of travel). Pixel maps travel linearly onto "shrink to
+            // the recents card" and stops once it gets there (~0.45 wide), so the card parked near the
+            // top after a short drag. Remap travel -> progress onto the ColorOS curve.
+            val logic = XposedHelpers.findClass("com.android.quickstep.SwipeUpAnimationLogic", cl)
+            XposedHelpers.findAndHookMethod(logic, "getShiftFromDisplacement", Float::class.javaPrimitiveType, after { p ->
+                if (!Motion.appMotion) return@after
+                val d = (p.args[0] as Float).coerceAtLeast(0f)
+                val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
+                val shift = Motion.dragShift(d * 2400f / h)
+                if (trace()) log("trace drag d=${d.toInt()} stock=${p.result} -> $shift L=${XposedHelpers.getIntField(p.thisObject, "mTransitionDragLength")}")
+                p.result = shift
+            })
+        }
+        safely("tileShape") {
+            // The flying icon keeps the icon's own shape (ColorOS: the squircle grows into a rounded
+            // card). With a path-based icon shape (the owner's rounded squares) Pixel's reveal morphed
+            // the tile into a CIRCLE as it grew. Use Pixel's rounded-square reveal instead, with the
+            // corner radius measured from the icon shape itself.
+            val generic = XposedHelpers.findClass("com.android.launcher3.graphics.ShapeDelegate\$GenericPathShape", cl)
+            val rounded = XposedHelpers.findClass("com.android.launcher3.graphics.ShapeDelegate\$RoundedSquare", cl)
+            XposedBridge.hookAllMethods(generic, "createRevealAnimator", before { p ->
+                if (!Motion.appMotion) return@before
+                val ratio = shapeRatio.getOrPut(p.thisObject) { measureCornerRatio(p.thisObject) }
+                if (ratio <= 0f) return@before
+                val rs = XposedHelpers.newInstance(rounded, ratio)
+                p.result = XposedHelpers.callMethod(rs, "createRevealAnimator", *p.args)
+                if (!loggedShape) { loggedShape = true; log("tile shape: rounded square, corner ratio $ratio") }
+            }).also { check(it.isNotEmpty()) { "createRevealAnimator not found" } }
         }
         safely("iconPress") {
             // ColorOS touch feedback: the icon darkens (~35 %) as soon as the finger is down and
@@ -315,6 +348,22 @@ object AppMotionHooks {
     }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
+    private val shapeRatio = java.util.WeakHashMap<Any, Float>()
+    private var loggedShape = false
+
+    /** Corner radius / half-size of a path icon shape (rounded-rect fit along the diagonal), 0 if unusable. */
+    private fun measureCornerRatio(shape: Any): Float = runCatching {
+        val r = 100f
+        val path = android.graphics.Path()
+        XposedHelpers.callMethod(shape, "addToPath", 0f, 0f, r, path)
+        val region = android.graphics.Region()
+        region.setPath(path, android.graphics.Region(0, 0, (2 * r).toInt(), (2 * r).toInt()))
+        var t = 0
+        while (t < r && !region.contains(t, t)) t++
+        // Rounded rect of radius R: the boundary on the diagonal is at R(1 - 1/sqrt2) from the corner.
+        val rr = t / (1f - 0.70710677f)
+        (rr / r).coerceIn(0f, 1f).also { log("icon shape corner: diagonal inset $t of $r -> ratio $it") }
+    }.getOrElse { log("shape measure: $it"); 0f }
 
     private class Press(val icon: android.graphics.drawable.Drawable, val original: android.graphics.ColorFilter?) {
         var k = 0f

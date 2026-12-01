@@ -83,6 +83,19 @@ object Motion {
     /** Its radius on a 1080 px wide screen (ColorOS open_notes: a ~40-60 px look). */
     const val OPEN_HOME_BLUR_PX = 60f
 
+    /**
+     * Swipe-up drag: Pixel's progress (0 = full screen, 1 = the recents card, ~[DRAG_CARD_SCALE] wide, more = overdrag)
+     * for [d] px of finger travel (2400 px tall screen), so the card's width follows ColorOS
+     * (open_photos_slowclose): 1 - 0.55 (1 - e^(-d/500)).
+     */
+    fun dragShift(d: Float): Float {
+        val scale = 1f - 0.55f * (1f - kotlin.math.exp(-d / 500f))
+        // Measured on the 7a: the card is ~0.68 wide at progress 1 and ~0.45 at 2.17 (Pixel's overdrag).
+        return if (scale >= DRAG_CARD_SCALE) (1f - scale) / (1f - DRAG_CARD_SCALE)
+        else 1f + (DRAG_CARD_SCALE - scale) / (DRAG_CARD_SCALE - 0.45f) * 1.17f
+    }
+    private const val DRAG_CARD_SCALE = 0.68f
+
     /** Icon touch feedback (ColorOS): darken by this much while pressed, in / out durations. */
     const val PRESS_DARKEN = 0.35f
     const val PRESS_IN_MS = 40L
