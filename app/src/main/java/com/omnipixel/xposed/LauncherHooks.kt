@@ -115,7 +115,7 @@ object LauncherHooks {
                     if (factoryObj !in redirected) return@before
                     val cur = p.args[0] as? RectF ?: return@before
                     // Per frame: cached target, no allocations beyond the hook itself.
-                    val pill = flightPill.getOrPut(factoryObj) { pillRect(factoryPkg[factoryObj]) } ?: return@before
+                    val pill = flightPill.getOrPut(factoryObj) { flightTarget() } ?: return@before
                     // A flick's upward speed can carry the rect's top past the pill (and off the
                     // screen, where it was cut flat): never above the pill's top.
                     if (cur.top < pill.top) cur.offset(0f, pill.top - cur.top)
@@ -138,8 +138,11 @@ object LauncherHooks {
                             "rad=${XposedHelpers.getFloatField(o, "mStartRadius")}->${XposedHelpers.getFloatField(o, "mEndRadius")} win=${(XposedHelpers.getObjectField(o, "mWindowCurrentRect") as RectF).toShortString()}")
                     }
                     if (TRACE) log("fly r=${"%.2f".format(ratio)} f=${"%.2f".format(f)} black=${"%.2f".format(black)} rect=${cur.toShortString()} emerged=${emergedFrames[factoryObj]} leash=${factoryLeash[factoryObj]?.isValid} layer=${blackLayers[factoryObj]?.isValid}")
-                        val justEmerged = black >= 0.99f && ratio <= EMERGE_RATIO &&
-                        pendingEmerge.remove(factoryObj)?.let { emerge(it, cur); emergedFrames[factoryObj] = 0; true } == true
+                    // Into the camera, then the island grows back out of it (no landing rect: SystemUI's
+                    // own expand from the hole). Fallback on progress in case the spring settles short.
+                    val inHole = ratio <= EMERGE_RATIO || (p.args[1] as? Float ?: 0f) >= 0.97f
+                    val justEmerged = inHole &&
+                        pendingEmerge.remove(factoryObj)?.let { emerge(it); emergedFrames[factoryObj] = 0; true } == true
                     // (The counter must advance on every later frame: it sat in an else branch of
                     // the emerge condition, which stays true, so the window never went away.)
                     if (!justEmerged) emergedFrames[factoryObj]?.let { n ->
@@ -158,10 +161,9 @@ object LauncherHooks {
             XposedHelpers.findAndHookMethod(handler, "findWorkspaceView", List::class.java, taskView,
                 before { p -> if (building) p.result = null })
 
-            // Aim at the pill (a capsule around the camera), not the bare hole: the window lands as
-            // the island rather than vanishing into a dot.
+            // Aim at the camera hole: the window shrinks into the camera, then the island grows out.
             XposedHelpers.findAndHookMethod(factory, "getWindowTargetRect", after { p ->
-                if (p.thisObject in redirected) pillRect(factoryPkg[p.thisObject])?.let { p.result = it }
+                if (p.thisObject in redirected) flightTarget()?.let { p.result = it }
             })
             // Called every frame with the animation's progress. The launcher fades the window out
             // over most of the flight; keep it solid until it's nearly in the camera, so you see
@@ -252,7 +254,7 @@ object LauncherHooks {
 
     private const val SPRING_RUNNER = "com.android.quickstep.SwipeUpAnimationLogic\$SpringAnimationRunner"
     /** The island takes over when the window is within this factor of the pill's size… */
-    private const val EMERGE_RATIO = 2.4f
+    private const val EMERGE_RATIO = 1.2f
     /** …and the window is fully opaque until it's within this factor. */
     private const val FADE_RATIO = 1.2f
     private val lastRatio = WeakHashMap<Any, Float>()
@@ -263,7 +265,7 @@ object LauncherHooks {
     private val emergedFrames = WeakHashMap<Any, Int>()
     /** Per-frame flight log; adb: `am broadcast -a com.omnipixel.LAUNCHER_DEBUG --es mode traceon|traceoff` (DUMP). */
     @Volatile private var TRACE = false
-    private const val HANDOVER_FRAMES = 10
+    private const val HANDOVER_FRAMES = 1
     private val flightPill = WeakHashMap<Any, RectF?>()
     private val tx by lazy { SurfaceControl.Transaction() }
     private const val BLACK_FROM = 0.3f
@@ -352,7 +354,7 @@ object LauncherHooks {
     /** True if this spring config flies a window into the island (its target is our pill rect). */
     fun isIslandTarget(config: Any): Boolean = runCatching {
         val t = XposedHelpers.getObjectField(config, "targetRect") as? RectF ?: return false
-        val pill = pillRect(null) ?: return false
+        val pill = flightTarget() ?: return false
         kotlin.math.abs(t.centerX() - pill.centerX()) < 2f && kotlin.math.abs(t.centerY() - pill.centerY()) < 2f &&
             kotlin.math.abs(t.height() - pill.height()) < 2f
     }.getOrDefault(false)
@@ -387,7 +389,10 @@ object LauncherHooks {
     @Volatile private var pillCx = 0f
     @Volatile private var pillCy = 0f
 
-    private fun pillRect(pkg: String?): RectF? {
+    /** Where an island-bound window flies: the camera hole itself (a circle). */
+    private fun flightTarget(): RectF? = islandRect()
+
+    @Suppress("unused") private fun pillRect(pkg: String?): RectF? {
         val hole = islandRect() ?: return null
         val d = app?.resources?.displayMetrics?.density ?: 2.625f
         val h = if (pillH > 0f) pillH else hole.height() + 10 * d

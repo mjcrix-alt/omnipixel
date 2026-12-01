@@ -457,19 +457,17 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     val landing = c.emergeSeq != handledEmerge
     if (!landing) delay(ROOM_LEAD_MS)
     handledEmerge = c.emergeSeq
-    if (landing) {
-        // An app's window is flying into the island: no dot. The island takes over in solid
-        // black at the window's own rect (sent by the launcher when the window got close), so
-        // the window becomes the pill; it then finishes the shrink to the pill and lands with a
-        // squash and a small widen.
-        val lr = c.takeLandingRect()
+    // An app's window flew into the camera (no landing rect): the island grows out of the camera
+    // like a normal appearance, from the hole itself, right away.
+    val lr = if (landing) c.takeLandingRect() else null
+    if (landing && lr != null) {
+        // The island takes over in solid black at the window's own rect, so the window becomes the
+        // pill; it then finishes the shrink to the pill and lands with a squash and a small widen.
         landAlpha.snapTo(0f)
-        if (lr != null) {
+        run {
             val rw = lr[2] - lr[0]; val rh = lr[3] - lr[1]
             pillW.snapTo(rw); pillH.snapTo(min(rh, rw))
             pillDy.snapTo((lr[1] + lr[3]) / 2f - geo.cy)
-        } else {
-            pillW.snapTo(w * 1.2f); pillH.snapTo(geo.h * 1.3f)
         }
         // Solid at once: it appears over the window's identical black capsule (a fade showed a
         // grey see-through capsule for a few frames).
@@ -484,8 +482,10 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
     }
     landAlpha.snapTo(1f)
     val dot = geo.dot
-    // Invisible until now, so starting from a small dot is not a jump.
-    pillW.snapTo(geo.hole * 0.35f); pillH.snapTo(geo.hole * 0.35f)
+    // Invisible until now, so starting from a small dot is not a jump. After a fly-in the window
+    // has just gone into the camera: start at the hole's size so it reads as coming back out.
+    val from = if (landing) geo.hole else geo.hole * 0.35f
+    pillW.snapTo(from); pillH.snapTo(from)
     launch { pillH.animateTo(dot, tween(45, easing = LinearOutSlowInEasing)) }
     pillW.animateTo(dot, tween(45, easing = LinearOutSlowInEasing))
     delay(15)
