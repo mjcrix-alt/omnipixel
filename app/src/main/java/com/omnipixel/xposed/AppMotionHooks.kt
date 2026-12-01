@@ -1030,6 +1030,7 @@ object AppMotionHooks {
     @Volatile private var closeHD = 0f
     @Volatile private var closeIconW = 0.2f
     private val pillT0 = java.util.WeakHashMap<Any, Long>()
+    private val prePushT0 = java.util.WeakHashMap<Any, Long>()
 
     /** The app window's geometry for this launch frame (null: leave the stock frame alone). */
     private fun pillGeometry(l: Any, prog: Float): PillFrame? {
@@ -1041,7 +1042,13 @@ object AppMotionHooks {
         if (win.width() <= 0 || win.height() <= 0 || icon.width() <= 0f) return null
         val now = frameMs()
         if (prog <= 0f && l !in pillT0) {
-            // Before the launch moves: the window stays hidden behind the icon.
+            // Before the launch moves: the window stays hidden behind the icon. The neighbours already start
+            // to give way (the reference's are ~0.02 out when its pill first shows): that also makes the
+            // launcher's heavier frames (redrawing the home every frame) begin here, not with the pill, whose
+            // first frame otherwise stayed up for two frames while the pipeline deepened.
+            val pt = (now - prePushT0.getOrPut(l) { now }).toFloat()
+            val k = (pt / 40f).coerceIn(0f, 1f)
+            pushIcons(icon, 0.3f * k * k * (3f - 2f * k))
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
         }
@@ -1067,7 +1074,7 @@ object AppMotionHooks {
         val sx = w / W; val sy = h / H
         val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
         // Squish the icons around the pill; they settle back as the card covers the home.
-        val fadeIn = (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val fadeIn = 0.3f + 0.7f * (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
