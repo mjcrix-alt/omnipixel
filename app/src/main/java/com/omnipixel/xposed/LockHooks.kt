@@ -192,20 +192,44 @@ object LockHooks {
             val cls = XposedHelpers.findClass("com.android.systemui.doze.DozeScreenState", cl)
             val n = XposedBridge.hookAllMethods(cls, "transitionTo", after { p ->
                 if (!LockScreen.active) return@after
+                // Only the 4000 ms AOD case: going to DOZE_AOD with no finger on the under-display
+                // sensor (stock's other, 1200 ms delay keeps the display on for a fingerprint auth).
+                if ((p.args.getOrNull(1) as? Enum<*>)?.name != "DOZE_AOD") return@after
                 val o = p.thisObject
+                val fingerDown = runCatching {
+                    XposedHelpers.getObjectField(o, "mUdfpsController")?.let { XposedHelpers.getBooleanField(it, "mOnFingerDown") }
+                }.getOrNull() == true
+                if (fingerDown) return@after
                 val pending = runCatching { XposedHelpers.getByteField(o, "mPendingScreenState").toInt() }.getOrDefault(0)
                 if (pending == 0) return@after
                 val h = XposedHelpers.getObjectField(o, "mHandler") as? android.os.Handler ?: return@after
                 val r = XposedHelpers.getObjectField(o, "mApplyPendingScreenState") as? Runnable ?: return@after
                 if (!h.hasCallbacks(r)) return@after
+                // Only a long wait (stock's 4000 ms one): an immediate post or a short delay stays stock.
+                val due = dueIn(h, r)
+                if (due != null && due < 1000L) return@after
                 h.removeCallbacks(r)
                 h.postDelayed(r, DOZE_ENTER_MS)
                 dozeDelayHits++
-                if (dozeDelayHits <= 3) Hooks.log("lock: doze display state $pending in ${DOZE_ENTER_MS} ms (was 4000)")
+                if (dozeDelayHits <= 3) Hooks.log("lock: doze display state $pending in ${DOZE_ENTER_MS} ms (was ${due ?: "?"} ms)")
             }).size
             check(n > 0) { "DozeScreenState.transitionTo not found" }
         }
     }
+
+    /** ms until [r] runs on [h] (its queued Message's `when`), or null if that can't be read. */
+    private fun dueIn(h: android.os.Handler, r: Runnable): Long? = runCatching {
+        val q = h.looper.queue
+        synchronized(q) {
+            var m = XposedHelpers.getObjectField(q, "mMessages") as? android.os.Message
+            var n = 0
+            while (m != null && n++ < 500) {
+                if (m.target === h && m.callback === r) return@runCatching m.`when` - android.os.SystemClock.uptimeMillis()
+                m = XposedHelpers.getObjectField(m, "next") as? android.os.Message
+            }
+            null
+        }
+    }.getOrNull()
 
     /** When the display may enter DOZE after the screen goes off (stock: 4000 ms); mid sleep transition. */
     private const val DOZE_ENTER_MS = 240L
