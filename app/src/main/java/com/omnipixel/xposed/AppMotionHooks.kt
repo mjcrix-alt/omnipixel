@@ -61,7 +61,7 @@ object AppMotionHooks {
             val qtm = XposedHelpers.findClass(TRANSITION_MANAGER, cl)
             XposedBridge.hookAllMethods(qtm, "getLauncherContentAnimator", after { p ->
                 // Only the icon launch (built right after its listener in getOpeningWindowAnimators).
-                if (!Motion.appMotion || !openHomePending) return@after
+                if (!Motion.appMotion || !openHomePending || !Motion.OPEN_HOME_ZOOM) return@after
                 openHomePending = false
                 val pair = p.result as? android.util.Pair<*, *> ?: return@after
                 val set = pair.first as? android.animation.AnimatorSet ?: return@after
@@ -164,15 +164,28 @@ object AppMotionHooks {
                         if (o.javaClass.name.endsWith("DepthController")) depthCtl = o
                         val hold = closeHoldDepth()
                         if (hold <= 0f) return
+                        // Hold the BLUR only: the same depth also sets the wallpaper zoom (first thing in
+                        // this method), so raising mDepth kept the wallpaper zoomed out and it snapped back
+                        // when the hold ended (owner, 7a). Scale the blur radius for this one call instead.
                         val d = XposedHelpers.getFloatField(o, "mDepth")
-                        if (hold > d) { p.setObjectExtra("depth", d); XposedHelpers.setFloatField(o, "mDepth", hold) }
+                        // BaseDepthControllerImpl.mapDepthToBlur: linear, full at depth 0.3.
+                        val bd = (d / 0.3f).coerceIn(0f, 1f)
+                        // Hold the blur's STRENGTH directly (depth -> blur is flat above 0.3, so a held
+                        // depth only cleared the blur in the last frame).
+                        val bh = closeHoldBlur()
+                        // While held the result is exactly bh (stock would be 0: the gesture pauses blur).
+                        if (bd > 0.01f && kotlin.math.abs(bh - bd) > 0.005f) {
+                            val max = XposedHelpers.getIntField(o, "mMaxBlurRadius")
+                            p.setObjectExtra("max", max)
+                            XposedHelpers.setIntField(o, "mMaxBlurRadius", (max * bh / bd).toInt().coerceAtMost(max * 8))
+                        }
                         // The gesture pauses launcher blurs (blur 0) for the whole swipe home; un-pause
                         // while we hold, so the blur clears as the icon lands instead of at once.
                         if (XposedHelpers.getBooleanField(o, "mPauseBlurs")) { p.setObjectExtra("pause", true); XposedHelpers.setBooleanField(o, "mPauseBlurs", false) }
                     } catch (t: Throwable) { log("close blur: $t") }
                 }
                 override fun afterHookedMethod(p: MethodHookParam) {
-                    (p.getObjectExtra("depth") as? Float)?.let { runCatching { XposedHelpers.setFloatField(p.thisObject, "mDepth", it) } }
+                    (p.getObjectExtra("max") as? Int)?.let { runCatching { XposedHelpers.setIntField(p.thisObject, "mMaxBlurRadius", it) } }
                     if (p.getObjectExtra("pause") == true) runCatching { XposedHelpers.setBooleanField(p.thisObject, "mPauseBlurs", true) }
                 }
             }).also { check(it.isNotEmpty()) { "applyDepthAndBlur not found" } }
@@ -218,6 +231,13 @@ object AppMotionHooks {
         val idle = android.os.SystemClock.uptimeMillis() - lastCloseFrame - 24L
         val fade = if (idle <= 0L) 1f else (1f - idle / 80f).coerceAtLeast(0f)
         return closeStartDepth * closeHeldK * fade
+    }
+
+    /** Blur strength (0..1 of max) to hold while a close flies. */
+    private fun closeHoldBlur(): Float {
+        val d = closeHoldDepth()
+        if (d <= 0f || closeStartDepth <= 0f) return 0f
+        return (closeStartDepth / 0.3f).coerceIn(0f, 1f) * (d / closeStartDepth)
     }
 
     private val fadeTick = object : android.view.Choreographer.FrameCallback {

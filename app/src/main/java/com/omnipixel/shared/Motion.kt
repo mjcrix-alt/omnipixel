@@ -23,7 +23,7 @@ object Motion {
     val openSize = SpringCurve(omega = 7.6f, zeta = 1.0f)
 
     /** App open: the whole launch (stock Pixel 500 ms; ColorOS ~360 ms from launch start). */
-    const val OPEN_MS = 400L
+    const val OPEN_MS = 440L
 
     /**
      * App open: the icon's own tile (background + glyph, stretched as the card) stays fully visible
@@ -37,22 +37,29 @@ object Motion {
         k * k * (3f - 2f * k)
     }
     /** Size progress (icon -> full) at which the crossfade starts / ends (card ~0.3 / ~0.5 screen wide). */
-    private const val ICON_FADE_FROM = 0.16f
-    private const val ICON_FADE_TO = 0.40f
+    // ColorOS (open_notes): app content 30 % at +48 ms, 100 % at +116 ms after launch start = size
+    // progress ~0.23 -> ~0.62 on [openSize]. Earlier (0.16 -> 0.40, ~35 ms) read as the app popping in.
+    private const val ICON_FADE_FROM = 0.22f
+    private const val ICON_FADE_TO = 0.62f
 
     /**
      * App open: home blur. The flying icon tile lives in the launcher window, under the launch's blur
      * scrim, so blurring at once hid the tile (7a, 2026-12-01: ~70 ms of plain blur, then the app).
-     * The blur ramps in as the app crossfades over the tile (size 0.30 -> 0.60, ~50-110 ms), like
-     * ColorOS's dock launches (blur from ~+105 ms).
+     * The tile grows over the sharp home, and the blur ramps in as the app has mostly covered it
+     * (size 0.50 -> 0.80), like ColorOS's dock launches (blur from ~+105 ms).
      */
     val openBlur = Interpolator { t ->
-        val k = ((openSize.getInterpolation(t) - 0.30f) / 0.30f).coerceIn(0f, 1f)
+        val k = ((openSize.getInterpolation(t) - 0.50f) / 0.30f).coerceIn(0f, 1f)
         k * k * (3f - 2f * k)
     }
 
     /** App open: home behind zooms IN slightly (ColorOS) instead of Pixel's zoom out. */
     const val OPEN_HOME_SCALE = 1.04f
+    /**
+     * Off: the icons zooming in while Pixel's wallpaper zooms out (depth) read as the wallpaper
+     * snapping (owner, 7a, 2026-12-01). Stock home motion under the blur instead.
+     */
+    const val OPEN_HOME_ZOOM = false
 
     /** App close: height progress for size progress [p] (ColorOS crops the card squarer early). */
     fun closeHeight(p: Float): Float = 1f - Math.pow((1f - p).toDouble(), 1.6).toFloat()
