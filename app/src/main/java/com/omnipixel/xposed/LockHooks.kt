@@ -182,7 +182,34 @@ object LockHooks {
                 if (com.omnipixel.lockscreen.CardMaterial.draw(p.thisObject as View, p.args[0] as android.graphics.Canvas)) p.result = null
             })
         }
+        hook("lockDozeDelay", report) {
+            // AOD bubble "flicker" (owner, 10 Pro): going to AOD, DozeScreenState keeps the display in
+            // STATE_ON for ENTER_DOZE_DELAY = 4000 ms and only then lets it go to DOZE, where the panel
+            // switches NBM -> LP_DOZE. The low-power mode maps dim colours differently, so the player's
+            // album-colour glow visibly steps ~4 s after the screen went off, long after everything
+            // settled. Pull that switch into the sleep transition itself (while the glow is still
+            // fading in), where the step can't be seen. Only while our lock screen is active.
+            val cls = XposedHelpers.findClass("com.android.systemui.doze.DozeScreenState", cl)
+            val n = XposedBridge.hookAllMethods(cls, "transitionTo", after { p ->
+                if (!LockScreen.active) return@after
+                val o = p.thisObject
+                val pending = runCatching { XposedHelpers.getByteField(o, "mPendingScreenState").toInt() }.getOrDefault(0)
+                if (pending == 0) return@after
+                val h = XposedHelpers.getObjectField(o, "mHandler") as? android.os.Handler ?: return@after
+                val r = XposedHelpers.getObjectField(o, "mApplyPendingScreenState") as? Runnable ?: return@after
+                if (!h.hasCallbacks(r)) return@after
+                h.removeCallbacks(r)
+                h.postDelayed(r, DOZE_ENTER_MS)
+                dozeDelayHits++
+                if (dozeDelayHits <= 3) Hooks.log("lock: doze display state $pending in ${DOZE_ENTER_MS} ms (was 4000)")
+            }).size
+            check(n > 0) { "DozeScreenState.transitionTo not found" }
+        }
     }
+
+    /** When the display may enter DOZE after the screen goes off (stock: 4000 ms); mid sleep transition. */
+    private const val DOZE_ENTER_MS = 240L
+    @Volatile private var dozeDelayHits = 0
 
     @Volatile var keyErr = "none"
     @Volatile private var shortcutHits = 0
