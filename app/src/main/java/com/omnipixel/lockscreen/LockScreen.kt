@@ -414,7 +414,7 @@ object LockScreen {
         when {
             ".clocks." in name || ".clocks." in (inner?.javaClass?.name ?: "") -> if (c.lockClock) hide(v)
             name.endsWith("BcSmartspaceView") || name.endsWith("DateSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
-            name.endsWith("DeviceEntryIconView") -> if (c.lockHideFingerprint) hide(v)
+            name.endsWith("DeviceEntryIconView") -> { entryRef = WeakReference(v); if (c.lockHideFingerprint) hide(v) }
             // Pixel's Now Playing line: the bar shows Now Playing, so the stock line never shows (lock
             // and AOD), from its first frame after a SystemUI start.
             name.endsWith("AmbientIndicationContainer") -> { ambientRef = WeakReference(v); if (handlesNowPlaying()) hide(v) }
@@ -541,7 +541,7 @@ object LockScreen {
                 }
                 name.endsWith("BcSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
                 name.endsWith("DateSmartspaceView") -> if (c.lockClock) { hide(v); collapsed += holder }
-                name.endsWith("DeviceEntryIconView") -> if (c.lockHideFingerprint) hide(v)
+                name.endsWith("DeviceEntryIconView") -> { entryRef = WeakReference(v); if (c.lockHideFingerprint) hide(v) }
                 name.endsWith("AmbientIndicationContainer") -> { ambientRef = WeakReference(v); if (handlesNowPlaying()) hide(v) }
                 name.endsWith("KeyguardIndicationArea") -> indicationRef = WeakReference(v)
                 // (Prefer the one on screen: a shown container is never swapped for a hidden one.)
@@ -563,6 +563,7 @@ object LockScreen {
             val loc = IntArray(2).also { v?.getLocationOnScreen(it) }
             "${v?.javaClass?.simpleName}@${loc[0]}/${loc[1]}:${v?.width}x${v?.height}:${v?.contentDescription}"
         }
+        sweepBlurs(force)
     }
 
     private fun findViewsHandler(v: View, depth: Int): ViewGroup? {
@@ -575,11 +576,112 @@ object LockScreen {
     private fun hide(v: View) {
         hidden[v] = Unit
         if (v.alpha != 0f) v.alpha = 0f
+        quenchBlurs(v, 0)
+    }
+
+    // ---- cross-window blurs under hidden stock views
+
+    /**
+     * BackgroundBlurDrawables (SurfaceFlinger blurs whatever is behind the window in the drawable's
+     * region) inside a stock view we hide. A view's alpha never reaches that blur, so the hidden
+     * fingerprint icon left its frosted background circle on the lock screen (owner, pass 11). The
+     * drawable's own alpha goes to 0, which drops its region; [restoreStock] puts it back.
+     * Value: the alpha it had.
+     */
+    private val quenched = java.util.WeakHashMap<android.graphics.drawable.Drawable, Int>()
+    /** The device-entry (fingerprint) icon view, hidden or not. */
+    private var entryRef: WeakReference<View>? = null
+    private var lastBlurSweep = 0L
+    @Volatile private var blurInfo = "none"
+
+    private fun quenchBlurs(v: View, depth: Int) {
+        quenchIn(v.background, v, 0)
+        quenchIn(v.foreground, v, 0)
+        if (v is android.widget.ImageView) quenchIn(v.drawable, v, 0)
+        if (v is ViewGroup && depth < 10) for (i in 0 until v.childCount) quenchBlurs(v.getChildAt(i), depth + 1)
+    }
+
+    private fun quenchIn(d: android.graphics.drawable.Drawable?, owner: View, depth: Int) {
+        forEachBlur(d, depth) { b -> quench(b, owner) }
+    }
+
+    /** Every BackgroundBlurDrawable in [d], also inside layer / wrapper / state drawables. */
+    private fun forEachBlur(d: android.graphics.drawable.Drawable?, depth: Int, fn: (android.graphics.drawable.Drawable) -> Unit) {
+        if (d == null || depth > 4) return
+        when {
+            d.javaClass.name.endsWith("BackgroundBlurDrawable") -> fn(d)
+            d is android.graphics.drawable.LayerDrawable -> for (i in 0 until d.numberOfLayers) forEachBlur(d.getDrawable(i), depth + 1, fn)
+            d is android.graphics.drawable.DrawableWrapper -> forEachBlur(d.drawable, depth + 1, fn)
+            d is android.graphics.drawable.DrawableContainer -> forEachBlur(d.current, depth + 1, fn)
+        }
+    }
+
+    private fun quench(d: android.graphics.drawable.Drawable, owner: View) {
+        if (d !in quenched) {
+            quenched[d] = blurAlpha(d) ?: d.alpha
+            Hooks.log("lock: quenched a background blur in ${owner.javaClass.simpleName} (${owner.width}x${owner.height})")
+        }
+        if ((blurAlpha(d) ?: 255) != 0) d.alpha = 0
+    }
+
+    /**
+     * The blur's real alpha (its mAlpha field, 0..1), or null if unreadable: Drawable.getAlpha() isn't
+     * overridden on every build and would always read 255 (setting 0 each frame could redraw in a loop).
+     */
+    private var blurAlphaField: java.lang.reflect.Field? = null
+    private var blurAlphaTried = false
+    private fun blurAlpha(d: android.graphics.drawable.Drawable): Int? {
+        if (!blurAlphaTried) {
+            blurAlphaTried = true
+            blurAlphaField = runCatching { d.javaClass.getDeclaredField("mAlpha").apply { isAccessible = true } }.getOrNull()
+        }
+        val f = blurAlphaField ?: return null
+        return runCatching {
+            when (val a = f.get(d)) { is Float -> (a * 255f).toInt(); is Int -> a; else -> null }
+        }.getOrNull()
+    }
+
+    /**
+     * Every few seconds (and on attach): the blurs in the shade window outside the notifications,
+     * for the debug dump; quenches those under a hidden view, and a small one over the hidden
+     * fingerprint icon's centre (its background, should a build draw it from another view).
+     */
+    private fun sweepBlurs(force: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastBlurSweep < 3000L) return
+        lastBlurSweep = now
+        val root = rootRef?.get() ?: return
+        val entry = entryRef?.get()?.takeIf { it in hidden && it.isAttachedToWindow && it.width > 0 }
+        val ec = entry?.let { e -> IntArray(2).also { e.getLocationOnScreen(it) }.let { floatArrayOf(it[0] + e.width / 2f, it[1] + e.height / 2f) } }
+        val found = ArrayList<String>()
+        val skip = setOf<View?>(overlay, backdropView, notifContainerRef?.get())
+        fun walk(v: View, depth: Int, underHidden: Boolean) {
+            if (v in skip) return
+            val h = underHidden || v in hidden
+            val ds = ArrayList<android.graphics.drawable.Drawable>()
+            forEachBlur(v.background, 0) { ds += it }
+            forEachBlur(v.foreground, 0) { ds += it }
+            if (v is android.widget.ImageView) forEachBlur(v.drawable, 0) { ds += it }
+            if (ds.isNotEmpty()) {
+                v.getLocationOnScreen(locTmp)
+                val over = ec != null && v.width < root.width / 3 &&
+                    ec[0] >= locTmp[0] && ec[0] <= locTmp[0] + v.width && ec[1] >= locTmp[1] && ec[1] <= locTmp[1] + v.height
+                ds.forEach { d ->
+                    if (h || over) quench(d, v)
+                    found += "${v.javaClass.simpleName}@${locTmp[0]},${locTmp[1]}:${v.width}x${v.height} a=${blurAlpha(d)}${if (h || over) " off" else ""}"
+                }
+            }
+            if (v is ViewGroup && depth < 14) for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1, h)
+        }
+        walk(root, 0, false)
+        blurInfo = found.joinToString(";").ifEmpty { "none" }
     }
 
     private fun restoreStock() {
         hidden.keys.weakSnapshot().forEach { runCatching { it.alpha = 1f } }
         hidden.clear()
+        quenched.keys.weakSnapshot().forEach { d -> quenched[d]?.let { a -> runCatching { d.alpha = a } } }
+        quenched.clear()
         classified.clear()
         collapsed.weakSnapshot().forEach { runCatching { it.requestLayout() } }
         collapsed.clear()
@@ -958,8 +1060,9 @@ object LockScreen {
         val o = overlay ?: return
         val l = o.layer
         if (!active) return
-        // Keep the stock views hidden (their binders sometimes reset alpha).
+        // Keep the stock views hidden (their binders sometimes reset alpha), their background blurs too.
         hidden.keys.forEach { if (it.alpha != 0f) it.alpha = 0f }
+        if (blurAlphaField != null) quenched.keys.weakSnapshot().forEach { d -> if ((blurAlpha(d) ?: 0) != 0) d.alpha = 0 }
         // Hidden stock views whose binder made them VISIBLE again over INVISIBLE (Now Playing): keep invisible.
         ambientRef?.get()?.let { a -> if (a in hidden && a.visibility == View.VISIBLE) a.visibility = View.INVISIBLE }
         // A going-away that never went (no keyguard drop, no cancel seen): whole again after 2.5 s.
@@ -1726,6 +1829,7 @@ object LockScreen {
         append("active=").append(active).append(" status=").append(status)
         append(" keyguard=").append(keyguard).append(" dozing=").append(dozing).append(" bouncer=").append(bouncer).append(" shade=").append(shadeOpen)
         append(" hidden=").append(hidden.keys.joinToString { it.javaClass.simpleName })
+        append(" blurs=").append(blurInfo).append(" quenched=").append(quenched.size)
         append(" collapsed=").append(collapsed.size)
         append(" items=").append(items.value.joinToString { it.id }).append(" idx=").append(barIndex.value)
         append(" wall=").append(WallBlur.info)
