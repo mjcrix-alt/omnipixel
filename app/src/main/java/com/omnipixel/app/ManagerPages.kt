@@ -312,6 +312,14 @@ internal val APP_MOTION = Page(
     listOf(Section("General", Icons.Rounded.Animation, listOf(
         SwitchItem("App open & close", { "The app races to the middle as a small card, then fills the screen; closing curves back into its icon (Pixel Launcher)" },
             { it.appMotion }, { c, v -> c.copy(appMotion = v) }),
+        ChoiceItem("Animation style", { c ->
+            when (c.motionStyle) {
+                1 -> "Soft: the same motion, slower, with a long gentle slow-down at the end"
+                2 -> "Fluid: springier; the app grows just past full screen and settles, icons land with a little give"
+                else -> "Fast: the timing measured on ColorOS"
+            }
+        }, listOf("Fast" to 0L, "Soft" to 1L, "Fluid" to 2L), { it.motionStyle.toLong() },
+            { c, v -> c.copy(motionStyle = v.toInt()) }, visible = { it.appMotion }),
     ))),
 )
 

@@ -138,6 +138,8 @@ data class Config(
     val noPipApps: Set<String> = setOf("com.google.android.apps.maps"),
     /** OmniPixel "App animations": ColorOS-style app open and close (Pixel Launcher). */
     val appMotion: Boolean = true,
+    /** App animations style: 0 Fast, 1 Soft, 2 Fluid (Motion.Style). */
+    val motionStyle: Int = 0,
     /** OmniPixel "Photo Signatures": signature switcher and grading inside Pixel Camera (needs Pixel Camera in LSPosed scope). */
     val photoSignatures: Boolean = true,
     /** OmniPixel "Lock screen": master switch for our keyguard (clock, bar, buttons, notification sheet). */
@@ -211,6 +213,7 @@ data class Config(
         put("hideForegroundApp", hideForegroundApp)
         put("hideInFullscreen", hideInFullscreen)
         put("appMotion", appMotion)
+        put("motionStyle", motionStyle)
         put("photoSignatures", photoSignatures)
         put("lockScreen", lockScreen)
         put("lockClock", lockClock)
@@ -282,6 +285,7 @@ data class Config(
                     hideForegroundApp = o.optBoolean("hideForegroundApp", d.hideForegroundApp),
                     hideInFullscreen = o.optBoolean("hideInFullscreen", d.hideInFullscreen),
                     appMotion = o.optBoolean("appMotion", d.appMotion),
+                    motionStyle = o.optInt("motionStyle", d.motionStyle).coerceIn(0, 2),
                     photoSignatures = o.optBoolean("photoSignatures", d.photoSignatures),
                     lockScreen = o.optBoolean("lockScreen", d.lockScreen),
                     lockClock = o.optBoolean("lockClock", d.lockClock),

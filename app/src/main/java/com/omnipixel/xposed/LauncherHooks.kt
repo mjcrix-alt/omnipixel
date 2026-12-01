@@ -251,6 +251,7 @@ object LauncherHooks {
             }.onFailure { log("config: $it") }.getOrNull()
             val cfg = com.omnipixel.shared.Config.fromJson(json)
             com.omnipixel.shared.Motion.appMotion = cfg.enabledAppMotion()
+            com.omnipixel.shared.Motion.setStyle(cfg.motionStyle)
             LauncherUnlock.enabled = cfg.lockScreen && cfg.lockUnlockAnim
             log("config: appMotion=${com.omnipixel.shared.Motion.appMotion}${if (json == null) " (defaults)" else ""}")
         }.start()

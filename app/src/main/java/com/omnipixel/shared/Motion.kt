@@ -15,8 +15,8 @@ object Motion {
     @Volatile var appMotion = true
 
     /**
-     * Motion style, switchable without a reinstall for A/B by feel (owner: "faster, not smoother"):
-     * `setprop persist.omnipixel.motion fast|soft|fluid` (root), read at each animation start.
+     * Motion style, chosen in the app (App animations > Animation style) for A/B by feel (owner:
+     * "faster, not smoother"):
      * - fast: ColorOS's measured timing (440 ms, critically damped);
      * - soft: the same shapes stretched (600 ms open, slower close);
      * - fluid: springier (560 ms open with a ~1-2 % settle, close lands with a little give).
@@ -29,19 +29,9 @@ object Motion {
     private val SOFT = Style("soft", 600L, SpringCurve(12f, 0.95f), SpringCurve(7.0f, 1.0f), 0.5f, 1.1f, 1f)
     private val FLUID = Style("fluid", 560L, SpringCurve(10.5f, 0.8f), SpringCurve(8.2f, 0.78f), 0.55f, 1.3f, 0.82f)
     @Volatile var style: Style = FAST; private set
-    private var styleReadAt = 0L
-    /** Re-read the style property (at most every 500 ms). */
-    fun refreshStyle(): Style {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now - styleReadAt < 500L) return style
-        styleReadAt = now
-        val v = runCatching {
-            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java)
-                .invoke(null, "persist.omnipixel.motion", "fast") as String
-        }.getOrDefault("fast")
-        style = when (v) { "soft" -> SOFT; "fluid" -> FLUID; else -> FAST }
-        return style
-    }
+    /** Set from OmniPixel's settings (App animations > Animation style) in the launcher process. */
+    fun setStyle(index: Int) { style = when (index) { 1 -> SOFT; 2 -> FLUID; else -> FAST } }
+    fun refreshStyle(): Style = style
 
     /** App open: position settles quickly (~45 % of the launch)… */
     val openPosition get() = style.openPosition
