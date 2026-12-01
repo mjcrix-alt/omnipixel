@@ -89,10 +89,42 @@ object SignatureStore {
 
     fun assetBytes(name: String) = asset(name)
 
+    /**
+     * The module APK, opened once and kept open. Pixel Camera's process lives for days (it stays
+     * cached for the lock-screen camera), while every OmniPixel update installs the APK under a new
+     * /data/app path and deletes the old one: re-opening [modulePath] then failed
+     * (NoSuchFileException) and every photo stayed untouched ("signature unavailable"). An open
+     * ZipFile keeps the old file readable, so the assets always match the code that is running.
+     */
+    @Volatile private var zip: ZipFile? = null
+
+    /** Opens the APK now (called when the camera hooks install, while [modulePath] still exists). */
+    fun openModule() { runCatching { moduleZip() }.onFailure { CamLog.w("open module apk", it) } }
+
+    @Synchronized private fun moduleZip(): ZipFile? {
+        zip?.let { return it }
+        val paths = listOfNotNull(modulePath, currentApkPath()).distinct()
+        for (p in paths) {
+            val z = runCatching { ZipFile(p) }.getOrNull() ?: continue
+            zip = z
+            if (p != modulePath) CamLog.i("module apk reopened at $p")
+            return z
+        }
+        error("module apk not found (${paths.joinToString()})")
+    }
+
+    /** Where the module APK is now (after an update), via the app's own package info. */
+    private fun currentApkPath(): String? = runCatching {
+        val c = StillHook.ctx ?: return null
+        c.packageManager.getApplicationInfo("com.omnipixel", 0).sourceDir
+    }.getOrNull()
+
     private fun asset(name: String): ByteArray? {
-        val p = modulePath ?: return null
-        return runCatching { ZipFile(p).use { z -> z.getEntry("assets/signatures/$name")?.let { e -> z.getInputStream(e).use { it.readBytes() } } } }
-            .onFailure { CamLog.w("asset $name", it) }.getOrNull()
+        if (modulePath == null) return null
+        return runCatching {
+            val z = moduleZip() ?: return null
+            z.getEntry("assets/signatures/$name")?.let { e -> z.getInputStream(e).use { it.readBytes() } }
+        }.onFailure { CamLog.w("asset $name", it); synchronized(this) { zip = null } }.getOrNull()
     }
 
     private fun overrideDirs(ctx: Context?): List<File> = listOfNotNull(

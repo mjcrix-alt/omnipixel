@@ -28,6 +28,8 @@ object PhotoSignatures {
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
     fun install() {
+        // Hold the module APK open now: an OmniPixel update deletes this path while the camera lives on.
+        SignatureStore.openModule()
         safely("context") {
             XposedHelpers.findAndHookMethod(android.app.Instrumentation::class.java, "callApplicationOnCreate", Application::class.java,
                 object : XC_MethodHook() { override fun afterHookedMethod(p: MethodHookParam) { runCatching { onApp(p.args[0] as Context) }.onFailure { CamLog.w("start", it) } } })
