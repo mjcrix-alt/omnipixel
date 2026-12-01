@@ -119,12 +119,12 @@ object Motion {
     const val PRESS_OUT_MS = 110L
 
     /** App open: home behind zooms IN slightly (ColorOS) instead of Pixel's zoom out. */
-    const val OPEN_HOME_SCALE = 1.04f
+    const val OPEN_HOME_SCALE = 1.06f
     /**
      * Off: the icons zooming in while Pixel's wallpaper zooms out (depth) read as the wallpaper
      * snapping (owner, 7a, 2026-12-01). Stock home motion under the blur instead.
      */
-    const val OPEN_HOME_ZOOM = false
+    const val OPEN_HOME_ZOOM = true
 
     /** App close: height progress for size progress [p] (ColorOS crops the card squarer early). */
     fun closeHeight(p: Float): Float = 1f - Math.pow((1f - p).toDouble(), 1.6).toFloat()
@@ -266,5 +266,72 @@ object OppoMotion {
     const val CLOSE_FADE_TO = 0.46f
 
     /** Drag: the card lags the finger with this time constant (a quick flick lets go of a big card). */
-    const val DRAG_LAG_MS = 110f
+    const val DRAG_LAG_MS = 50f
+}
+
+/**
+ * The owner's chosen app motion (2026-12-01): Ice Universe's own system animation (X post, left
+ * phone), measured frame by frame from a screen recording of it (reference/app-motion-2026-12-01).
+ *
+ * Open: no icon tile. The app's own window comes straight out of the icon as a thin, tall stadium
+ * pill (the whole window squeezed into it), whose height shoots up first while the width stays about
+ * icon-wide; the width catches up by ~100 ms and from there the card grows evenly to full screen with
+ * a gentle settle (~330 ms). Home behind blurs and zooms in a little.
+ */
+object PillMotion {
+    const val OPEN_MS = 340L
+
+    /** Height / width progress (icon -> full screen) over ms from the first frame. */
+    private fun tab(vararg p: Pair<Float, Float>) = TableCurve(p.toList(), 330f)
+    // Measured (fraction of the screen, left phone): h .06 -> .22 @14 -> .36 @46 -> .45 @62 -> .53 @85
+    // -> .60 @110 -> .67 @127 -> .75 @170 -> .82 @193 -> .89 @236 -> .96 @261 -> 1; w .11 -> .10 @14
+    // -> .11 @46 -> .20 @62 -> .34 @85 -> .50 @110 -> .60 @127 -> .70 @170 -> .77 @193 -> .86 @236 -> 1.
+    val openH = tab(0f to 0f, 14f to 0.17f, 46f to 0.32f, 62f to 0.415f, 85f to 0.50f, 110f to 0.575f,
+        127f to 0.65f, 170f to 0.735f, 193f to 0.81f, 236f to 0.885f, 261f to 0.957f, 290f to 0.99f, 330f to 1f)
+    val openW = tab(0f to 0f, 14f to -0.01f, 46f to 0f, 62f to 0.10f, 85f to 0.26f, 110f to 0.44f,
+        127f to 0.55f, 170f to 0.66f, 193f to 0.74f, 236f to 0.84f, 261f to 0.92f, 290f to 0.98f, 330f to 1f)
+
+    /** The pill starts a little narrower than the icon. */
+    const val START_W = 0.80f
+
+    /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
+    const val CARD_RADIUS = 0.085f
+
+    /** The icon itself fades out over the first ms of the open (the window shows from the start). */
+    const val ICON_FADE_MS = 70f
+
+    /** Home behind: zoom in a little as it blurs. */
+    const val HOME_ZOOM = 1.06f
+
+    /**
+     * Close (after release, left phone): fast ease-out, 0.50 -> 0.26 wide in ~37 ms, 0.20 by ~71 ms,
+     * icon by ~103 ms, landed ~120 ms. Size/position progress for [ms] after release.
+     */
+    const val CLOSE_MS = 170f
+    fun closeProgress(ms: Float): Float {
+        val e = 1f - kotlin.math.exp(-ms / 28f)
+        return (e / (1f - kotlin.math.exp(-CLOSE_MS / 28f))).coerceIn(0f, 1f)
+    }
+
+    /** Close: the card keeps the screen's tall shape until ~1.5x the icon wide, then squashes onto the icon. */
+    fun closeHeight(w: Float, screenW: Float, screenH: Float, iconW: Float, iconH: Float): Float {
+        val k = ((w / iconW - 1f) / 0.5f).coerceIn(0f, 1f)
+        val tall = w * screenH / screenW
+        return iconH + (tall - iconH) * k
+    }
+
+    /** Close: the app shows until the card is ~1.45x its icon, then turns into the icon by ~1.08x. */
+    fun closeIconIn(w: Float, iconW: Float): Float {
+        val k = ((1.32f * iconW - w) / (0.30f * iconW)).coerceIn(0f, 1f)
+        return k * k * (3f - 2f * k)
+    }
+
+    /** Close: on-screen corner radius for a card [w] x [h] px: a stadium when small, a rounded card when big. */
+    fun closeRadius(w: Float, h: Float, screenW: Float): Float = minOf(minOf(w, h) / 2f, 0.2f * screenW)
+
+    /** Close: home stays blurred until the icon has landed (~100 ms), then clears over ~120 ms. */
+    fun closeBlurHeld(ms: Float): Float {
+        val k = ((ms - 95f) / 120f).coerceIn(0f, 1f)
+        return 1f - k * k * (3f - 2f * k)
+    }
 }

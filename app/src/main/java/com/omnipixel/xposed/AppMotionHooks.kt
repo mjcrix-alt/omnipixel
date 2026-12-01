@@ -38,9 +38,12 @@ object AppMotionHooks {
                 val l = p.thisObject
                 val st = Motion.refreshStyle()
                 if (st.name != loggedStyle) { loggedStyle = st.name; log("motion style: ${st.name}") }
-                POSITION.forEach { setCurve(l, it, Motion.openPosition) }
-                SIZE.forEach { setCurve(l, it, Motion.openSize) }
-                setCurve(l, "mIconAlpha", Motion.openIconAlpha)
+                // Pill open: the window's shape is ours (pillOpen below); the stock props only drive the
+                // flying icon, which stays on its slot and fades out while the window comes out of it.
+                POSITION.forEach { setCurve(l, it, HOLD) }
+                SIZE.forEach { setCurve(l, it, HOLD) }
+                setCurve(l, "mIconAlpha", android.view.animation.Interpolator { t ->
+                    (t * com.omnipixel.shared.PillMotion.OPEN_MS / com.omnipixel.shared.PillMotion.ICON_FADE_MS).coerceIn(0f, 1f) })
                 setCurve(l, "mBlurRadius", Motion.openBlur)
                 setCurve(l, "mBlurScrimAlpha", Motion.openBlur)
                 openListeners.add(l)
@@ -53,7 +56,7 @@ object AppMotionHooks {
                     val l = p.args[0] ?: return@after
                     if (l !in openListeners) return@after
                     val a = p.thisObject as android.animation.ValueAnimator
-                    if (!a.isStarted) a.duration = Motion.OPEN_MS
+                    if (!a.isStarted) a.duration = com.omnipixel.shared.PillMotion.OPEN_MS
                     if (!loggedOpen) { loggedOpen = true; log("open: ${Motion.OPEN_MS} ms, icon tile held to ~0.3 width, fast blur") }
                 })
         }
@@ -150,46 +153,48 @@ object AppMotionHooks {
                         // starting where this card's width sits on it, instead of Pixel's springs.
                         val st = closeTraj.getOrPut(o) {
                             val sr = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
-                            val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels.coerceAtLeast(1)
-                            val u0 = com.omnipixel.shared.OppoMotion.closeStartFor(sr.width() / sw)
-                            Traj(now, u0, com.omnipixel.shared.OppoMotion.close.getInterpolation(u0), sr.centerX(), sr.centerY())
+                            Traj(now, 0f, 0f, sr.centerX(), sr.centerY())
                         }
-                        val u = (st.u0 + (now - st.t0) / com.omnipixel.shared.OppoMotion.CLOSE_MS).coerceAtMost(1f)
-                        val c = com.omnipixel.shared.OppoMotion.close.getInterpolation(u)
-                        val tp = if (st.p0 >= 0.999f) 1f else ((c - st.p0) / (1f - st.p0)).coerceIn(0f, 1f)
-                        run {
-                            val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
-                            val start = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
-                            val cx = st.cx + (target.centerX() - st.cx) * tp
-                            val cy = st.cy + (target.centerY() - st.cy) * tp
-                            val h = start.height() + (target.height() - start.height()) * Motion.closeHeight(tp)
-                            XposedHelpers.setFloatField(o, "mCurrentScaleProgress", tp)
-                            XposedHelpers.setFloatField(o, "mCurrentCenterX", cx)
-                            val y = when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - h / 2; 2 -> cy + h / 2; else -> cy }
-                            XposedHelpers.setFloatField(o, "mCurrentY", y)
-                            // Done: finish the springs instead of waiting for them (they are slowed to outlast us).
-                            if (u >= 1f && !st.ended) {
-                                st.ended = true
-                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                    runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
-                                }, 24L)
-                            }
+                        val pm = com.omnipixel.shared.PillMotion
+                        val el = (now - st.t0).toFloat()
+                        val tp = pm.closeProgress(el)
+                        val dm = android.content.res.Resources.getSystem().displayMetrics
+                        val SW = dm.widthPixels.toFloat().coerceAtLeast(1f); val SH = dm.heightPixels.toFloat().coerceAtLeast(1f)
+                        val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
+                        val start0 = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
+                        val wD = start0.width() + (target.width() - start0.width()) * tp
+                        val hD = minOf(pm.closeHeight(wD, SW, SH, target.width(), target.height()), start0.height())
+                        val cx = st.cx + (target.centerX() - st.cx) * tp
+                        val cy = st.cy + (target.centerY() - st.cy) * tp
+                        closeIconW = target.width() / SW
+                        XposedHelpers.setFloatField(o, "mCurrentScaleProgress", tp)
+                        XposedHelpers.setFloatField(o, "mCurrentCenterX", cx)
+                        XposedHelpers.setFloatField(o, "mCurrentY", when (XposedHelpers.getIntField(o, "mTracking")) { 0 -> cy - hD / 2; 2 -> cy + hD / 2; else -> cy })
+                        // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
+                        val sx = wD / SW; val sy = hD / SH
+                        closeFrame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
+                            android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (pm.closeRadius(wD, hD, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+                        closeHD = hD
+                        if (el >= pm.CLOSE_MS && !st.ended) {
+                            st.ended = true
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
+                            }, 24L)
                         }
                         val prog = tp
                         closeProgress = prog; lastCloseFrame = now
                         if (prog <= 0.001f || prog >= 0.98f) return
-                        val start = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
-                        val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
+                        val start = start0
                         val h0 = start.height(); val h1 = target.height()
                         if (h0 <= h1) return
-                        val g = Motion.closeHeight(prog)
-                        val hs = (h0 + (h1 - h0) * g - h1 * prog) / (1f - prog)
+                        val hs = (closeHD - h1 * prog) / (1f - prog)
                         if (hs <= 0f) return
                         p.setObjectExtra("start", android.graphics.RectF(start))
                         start.bottom = start.top + hs
                     } catch (t: Throwable) { log("close shape: $t") }
                 }
                 override fun afterHookedMethod(p: MethodHookParam) {
+                    closeFrame = null
                     try {
                         if (p.thisObject in islandAnims) islandAt = android.os.SystemClock.uptimeMillis()
                         else {
@@ -212,7 +217,8 @@ object AppMotionHooks {
                             if (tgt.width() > 1f) closeSizeRatio = cur.width() / tgt.width()
                             val h = android.content.res.Resources.getSystem().displayMetrics.heightPixels.coerceAtLeast(1)
                             val dist = kotlin.math.hypot(cur.centerX() - tgt.centerX(), cur.centerY() - tgt.centerY()) / h
-                            closeHeldK = 1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist)
+                            closeHeldK = closeTraj[p.thisObject]?.let { com.omnipixel.shared.PillMotion.closeBlurHeld((android.os.SystemClock.uptimeMillis() - it.t0).toFloat()) }
+                                ?: (1f - Motion.closeBlurOut(closeSizeRatio) * Motion.closeBlurNear(dist))
                             depthCtl?.let { XposedHelpers.callMethod(it, "applyDepthAndBlur") }
                             scheduleBlurFade()
                         }
@@ -273,7 +279,7 @@ object AppMotionHooks {
                         // The card's real width on screen (it is already ~half the screen when the finger
                         // lets go, so progress alone swapped too late); progress if no spring is running.
                         val fresh = android.os.SystemClock.uptimeMillis() - cardWAt < 60L
-                        p.result = 1f - (if (fresh) Motion.closeIconInWidth(cardW, releaseW) else Motion.closeIconIn(prog))
+                        p.result = 1f - (if (fresh) com.omnipixel.shared.PillMotion.closeIconIn(cardW, closeIconW) else Motion.closeIconIn(prog))
                         lastAlpha = p.result as Float
                     } catch (t: Throwable) { log("close icon: $t") }
                 }
@@ -308,6 +314,33 @@ object AppMotionHooks {
                     log("app launch blur ${if (want) "on" else "stock"} (stock=$stock, max radius=${XposedHelpers.getIntField(o, "mMaxBlurRadius")} px)")
                 }
             }).also { check(it.isNotEmpty()) { "isAppLaunchBlurEnabled not found" } }
+        }
+        safely("pillOpen") {
+            // Every launch frame the listener writes the app window's matrix, crop, alpha and corner
+            // radius into a SurfaceTransaction. While it runs, replace those for the app's leash with the
+            // pill geometry (PillMotion): the whole window squeezed into a rect that grows from the icon.
+            val listener = XposedHelpers.findClass(LAUNCH_LISTENER, cl)
+            XposedBridge.hookAllMethods(listener, "onUpdate", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    pillFrame = null
+                    try {
+                        if (!Motion.appMotion) return
+                        pillFrame = pillGeometry(p.thisObject, (p.args[0] as? Float) ?: return)
+                    } catch (t: Throwable) { log("pill open: $t") }
+                }
+                override fun afterHookedMethod(p: MethodHookParam) { pillFrame = null }
+            })
+            val props = XposedHelpers.findClass("com.android.quickstep.util.SurfaceTransaction\$SurfaceProperties", cl)
+            fun mine(p: XC_MethodHook.MethodHookParam): PillFrame? {
+                // Close: every window the home animation moves this frame is the closing app.
+                closeFrame?.let { return it }
+                val f = pillFrame ?: return null
+                return if (XposedHelpers.getObjectField(p.thisObject, "mSurface") === f.leash) f else null
+            }
+            XposedHelpers.findAndHookMethod(props, "setMatrix", android.graphics.Matrix::class.java, before { p -> mine(p)?.let { p.args[0] = it.matrix } })
+            XposedHelpers.findAndHookMethod(props, "setWindowCrop", android.graphics.Rect::class.java, before { p -> mine(p)?.let { p.args[0] = it.crop } })
+            XposedHelpers.findAndHookMethod(props, "setCornerRadius", Float::class.javaPrimitiveType, before { p -> mine(p)?.let { p.args[0] = it.radius } })
+            XposedHelpers.findAndHookMethod(props, "setAlpha", Float::class.javaPrimitiveType, before { p -> if (closeFrame == null) mine(p)?.let { p.args[0] = 1f } })
         }
         safely("appOpenHomeBlur") {
             // ColorOS blurs the home (icons and all) within ~40 ms of the launch, with the growing icon
@@ -383,7 +416,7 @@ object AppMotionHooks {
                 val prop = p.args[1] as? android.util.Property<*, *> ?: return@before
                 if (!prop.name.orEmpty().contains("scale", ignoreCase = true)) return@before
                 if (!loggedReveal) { loggedReveal = true; log("home reveal: ${prop.name} ${p.args[2]} -> ${p.args[3]} held at ${p.args[3]}") }
-                p.args[2] = p.args[3]
+                p.args[2] = com.omnipixel.shared.PillMotion.HOME_ZOOM
             })
         }
         safely("backScrim") {
@@ -441,6 +474,48 @@ object AppMotionHooks {
     }
 
     private val openT0 = java.util.WeakHashMap<Any, Long>()
+
+    private val HOLD = android.view.animation.Interpolator { 0f }
+    private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float)
+    @Volatile private var pillFrame: PillFrame? = null
+    @Volatile private var closeFrame: PillFrame? = null
+    @Volatile private var closeHD = 0f
+    @Volatile private var closeIconW = 0.2f
+    private val pillT0 = java.util.WeakHashMap<Any, Long>()
+
+    /** The app window's geometry for this launch frame (null: leave the stock frame alone). */
+    private fun pillGeometry(l: Any, prog: Float): PillFrame? {
+        val surfaces = XposedHelpers.getObjectField(l, "val\$appSurfaces") as? Array<*> ?: return null
+        val leash = surfaces.firstOrNull()?.let { XposedHelpers.getObjectField(it, "leash") } ?: return null
+        val win = XposedHelpers.getObjectField(l, "val\$windowTargetBounds") as android.graphics.Rect
+        val icon = android.graphics.RectF(XposedHelpers.getObjectField(l, "val\$launcherIconBounds") as android.graphics.RectF)
+        (XposedHelpers.getObjectField(l, "val\$dragLayerBounds") as? IntArray)?.let { icon.offset(it[0].toFloat(), it[1].toFloat()) }
+        if (win.width() <= 0 || win.height() <= 0 || icon.width() <= 0f) return null
+        val now = android.os.SystemClock.uptimeMillis()
+        if (prog <= 0f && l !in pillT0) {
+            // Before the launch moves: the window stays hidden behind the icon.
+            return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
+                android.graphics.Rect(0, 0, win.width(), win.height()), 0f)
+        }
+        val t0 = pillT0.getOrPut(l) { now }
+        val u = ((now - t0).toFloat() / 330f).coerceIn(0f, 1f)
+        val pm = com.omnipixel.shared.PillMotion
+        val hp = pm.openH.getInterpolation(u); val wp = pm.openW.getInterpolation(u)
+        val W = win.width().toFloat(); val H = win.height().toFloat()
+        val w0 = icon.width() * pm.START_W; val h0 = icon.height()
+        val w = w0 + (W - w0) * wp; val h = h0 + (H - h0) * hp
+        val cx = icon.centerX() + (win.exactCenterX() - icon.centerX()) * hp
+        val cy = icon.centerY() + (win.exactCenterY() - icon.centerY()) * hp
+        val sx = w / W; val sy = h / H
+        val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
+        // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
+        val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
+        val card = pm.CARD_RADIUS * W
+        val k = ((wp - 0.70f) / 0.30f).coerceIn(0f, 1f)
+        val rs = minOf(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)))
+        val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
+        return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer)
+    }
     private class Traj(val t0: Long, val u0: Float, val p0: Float, val cx: Float, val cy: Float) { var ended = false }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private var dragShift = 0f
