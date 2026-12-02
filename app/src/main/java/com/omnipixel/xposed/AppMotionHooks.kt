@@ -503,6 +503,31 @@ object AppMotionHooks {
                 }
             }).also { check(it.isNotEmpty()) { "onBuildTargetParams not found" } }
         }
+        safely("inputLinger") {
+            // r27: taps 150-185 ms after a flick's lift were lost (s6c k1/k3/k4, s6e p4/p5): our early end finishes Pixel's recents
+            // transition ~125-135 ms after the lift, the launcher drops its recents input consumer's listener at once
+            // (InputConsumerProxy.destroy), but WM keeps the recents_animation_input_consumer window up until it has finished the
+            // transition on its side (~40 ms): touches in between reach a consumer nobody reads. After an early end the proxy now
+            // lingers ~150 ms (keeps forwarding to the launcher's drag layer), unless a newer gesture has its own proxy by then.
+            val icp = XposedHelpers.findClass("com.android.quickstep.util.InputConsumerProxy", cl)
+            XposedBridge.hookAllMethods(icp, "enable", after { p -> lastProxy = java.lang.ref.WeakReference(p.thisObject) })
+            XposedBridge.hookAllMethods(icp, "destroy", before { p ->
+                if (!Motion.appMotion || noLinger || noEarly) return@before
+                if (android.os.SystemClock.uptimeMillis() - earlyEndAt > 150L) return@before
+                val proxy = p.thisObject
+                if (XposedHelpers.getAdditionalInstanceField(proxy, "omniLinger") != null) return@before
+                XposedHelpers.setAdditionalInstanceField(proxy, "omniLinger", true)
+                p.result = null
+                if (trace()) log("trace input linger +${android.os.SystemClock.uptimeMillis() - earlyEndAt}")
+                mainHandler.postDelayed({
+                    runCatching {
+                        if (lastProxy?.get() === proxy) XposedBridge.invokeOriginalMethod(p.method, proxy, p.args)
+                        else XposedHelpers.setBooleanField(proxy, "mDestroyed", true)
+                        if (trace()) log("trace input linger end newer=${lastProxy?.get() !== proxy}")
+                    }.onFailure { log("input linger: $it") }
+                }, 150L)
+            })
+        }
         safely("openInterrupt") {
             // r20 (see Gap): the launch's task surfaces (each launch target's leash wraps one), the cut, and the recents start.
             val tc = XposedHelpers.findClass("com.android.systemui.animation.RemoteAnimationTargetCompat", cl)
@@ -728,7 +753,11 @@ object AppMotionHooks {
                 val S = root.scaleX
                 if (kotlin.math.abs(S - 1f) < 0.0005f || root === p.thisObject) return@before
                 val e = android.view.MotionEvent.obtain(p.args[0] as android.view.MotionEvent)
-                val m = android.graphics.Matrix().apply { postTranslate(-root.pivotX, -root.pivotY); postScale(1f / S, 1f / root.scaleY); postTranslate(root.pivotX, root.pivotY) }
+                // r27: the forwarded events are not screen coordinates: they come offset by the zoomed root's on-screen origin
+                // (translation only): raw - tap = (S - 1) * pivot at every zoom (s7a p140-p190, s6e: 1.036 -> (20,44) ... 1.195 ->
+                // (105,234), pivot 540,1200). r24's inverse scale left taps ~20-60 px off. A/B: debug.omnipixel.motion=oldproxy.
+                val m = if (oldProxy) android.graphics.Matrix().apply { postTranslate(-root.pivotX, -root.pivotY); postScale(1f / S, 1f / root.scaleY); postTranslate(root.pivotX, root.pivotY) }
+                    else android.graphics.Matrix().apply { postTranslate(-(S - 1f) * root.pivotX, -(root.scaleY - 1f) * root.pivotY) }
                 e.transform(m)
                 if (trace() && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) log("trace proxy down ${(p.args[0] as android.view.MotionEvent).x.toInt()},${(p.args[0] as android.view.MotionEvent).y.toInt()} -> ${e.x.toInt()},${e.y.toInt()} S=${"%.3f".format(S)}")
                 p.args[0] = e
@@ -1093,7 +1122,7 @@ object AppMotionHooks {
         // the rest of the way on its own (close thread), with the home icon it lands on hidden until it arrives. A tap on
         // the home now works while the icon is still landing: the next app opens alongside. A/B: debug.omnipixel.motion=noearly.
         if (!st.earlyEnded && !noEarly && !st.ended && iconKNow >= 1f && tau < pm.CLOSE_END_TAU - 20f && ic?.sc != null && faces.containsValue(ic.sc)) {
-            st.earlyEnded = true; flyingClose = true
+            st.earlyEnded = true; flyingClose = true; earlyEndAt = android.os.SystemClock.uptimeMillis()
             if (trace()) log("trace early end tau=${tau.toInt()} el=${el.toInt()}")
             hideSlot(st, target)
             mainHandler.post { runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }.onFailure { log("early end: $it") } }
@@ -1225,7 +1254,7 @@ object AppMotionHooks {
                 // r19: Pixel ended it before our early end: a touch during the close (ResetGestureInputConsumer finishes the
                 // recents transition at once; s4g/k60: the pill vanished and the blur popped). Fly on with the face.
                 if (noEarly || st.ended || st.icon?.sc == null) return@runCatching
-                st.earlyEnded = true; st.forceFace = true; flyingClose = true
+                st.earlyEnded = true; st.forceFace = true; flyingClose = true; earlyEndAt = android.os.SystemClock.uptimeMillis()
                 hideSlot(st, XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF)
                 if (trace()) log("trace close cut short tau=${st.tau.toInt()}: face flies on")
             }
@@ -2343,6 +2372,14 @@ object AppMotionHooks {
     @Volatile private var openBlurK = 0f
     /** r19: an early-ended close's face is still flying (see closeStep0). */
     @Volatile private var flyingClose = false
+    /** r27: when our early end finished Pixel's close (its recents transition). */
+    @Volatile private var earlyEndAt = 0L
+    /** r27: the input consumer proxy enabled last (a newer gesture's), see the "inputLinger" hooks. */
+    @Volatile private var lastProxy: java.lang.ref.WeakReference<Any>? = null
+    /** A/B (r27): nolinger = the recents input consumer proxy is destroyed at once after the early end. */
+    @Volatile private var noLinger = false
+    /** A/B (r27): oldproxy = r24's inverse-zoom mapping of forwarded taps. */
+    @Volatile private var oldProxy = false
 
     /**
      * r20: home blur held across a close and the launch that follows it (parallel animations: the Telegram reference stays
@@ -2452,7 +2489,7 @@ object AppMotionHooks {
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
-            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
+            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
         }
         return traceOn
