@@ -669,7 +669,11 @@ object AppMotionHooks {
                 if (gapOpen?.get() === l) return@after
                 // Pixel sends a few frames at progress 0 (~30 ms) before the launch moves: the reference's
                 // home starts blurring ~35 ms before its pill shows, so the blur starts with those.
-                val t0 = openBlurT0[l] ?: frameMs().also { openBlurT0[l] = it; if (holdTapAt != 0L) holdOpenAt = android.os.SystemClock.uptimeMillis() }
+                // r37: only a live hold (a tap during a landing, no launch yet) is handed to this launch. A stale one (any earlier
+                // interruption) was re-armed by every later open: the home jumped to full blur and zoom in one frame at the tap
+                // and sat there ~45 ms before the pill showed (s9v/o2, since r30). A/B: debug.omnipixel.motion=stalehold.
+                val t0 = openBlurT0[l] ?: frameMs().also { openBlurT0[l] = it; val nowU = android.os.SystemClock.uptimeMillis()
+                    if (holdTapAt != 0L) { if (staleHold || holdActive(nowU)) holdOpenAt = nowU else holdTapAt = 0L } }
                 // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
                 // keeps a bright blurred home behind the growing app.
                 if (prog >= 1f) {
@@ -2613,7 +2617,8 @@ object AppMotionHooks {
         trace()
         if (noHold || !Motion.appMotion) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (!flyingClose && now - lastCloseFrame > 200L) return
+        // r37: a close frame in the last 200 ms (a flying face still ticks): flyingClose alone goes stale when a close never ends.
+        if ((staleHold && flyingClose) == false && now - lastCloseFrame > 200L) return
         holdFromK = maxOf(homeBlurK, 0f); holdOpenAt = 0L; holdTapAt = now
         if (trace()) log("trace hold tap k=${"%.2f".format(holdFromK)} flying=$flyingClose")
         tickAnim?.get()?.let { scheduleCloseTick(it) }
@@ -2680,6 +2685,7 @@ object AppMotionHooks {
     @Volatile private var noBridgeAhead = false
     @Volatile private var keepBack = false
     @Volatile private var proxyS = false
+    @Volatile private var staleHold = false
     @Volatile private var proxyLoc: IntArray? = null
     @Volatile private var oldPrio = false
     @Volatile private var bridgeEarlyMs = 2L
@@ -2715,7 +2721,7 @@ object AppMotionHooks {
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }
