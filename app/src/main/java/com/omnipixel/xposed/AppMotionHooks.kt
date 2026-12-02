@@ -100,8 +100,24 @@ object AppMotionHooks {
             // tick now draws on the back leash from its first frame, and the close carries on from the last swipe card
             // (size, position, speed) like a swipe-up. A/B: debug.omnipixel.motion=oldback.
             val bc = XposedHelpers.findClass("com.android.quickstep.LauncherBackAnimationController", cl)
+            // r35: a late back card (the main thread ran after our bridge had drawn this vsync, or after the close took the
+            // leash) is Pixel's own transaction on the same leash: applied after ours, it put the older card back on screen
+            // (s9f/lb1: a held frame, then a 2-step jump), and its sample reset the bridge's card. Dropped.
+            // A/B: debug.omnipixel.motion=keepback.
+            XposedBridge.hookAllMethods(bc, "applyTransform", before { p ->
+                if (!Motion.appMotion || oldBack || keepBack || closeFrame != null) return@before
+                val now = if (inFrame()) frameMs() else android.os.SystemClock.uptimeMillis()
+                val half = (frameStepMs() * 0.5f).toLong()
+                val closing = dragWatchFrom > 0L && closeStartedAt > dragWatchFrom && android.os.SystemClock.uptimeMillis() - closeStartedAt < 600L
+                val stale = bridgeBack && bridgeRun > 0 && now < dragLastT + half
+                if (closing || stale) {
+                    p.result = null
+                    p.setObjectExtra("dropped", true)
+                    if (trace()) log("trace backcard dropped +${now % 100000} closing=$closing bridged=+${dragLastT % 100000}")
+                }
+            })
             XposedBridge.hookAllMethods(bc, "applyTransform", after { p ->
-                if (!Motion.appMotion || closeFrame != null) return@after
+                if (!Motion.appMotion || closeFrame != null || p.getObjectExtra("dropped") == true) return@after
                 val r = p.args.getOrNull(0) as? android.graphics.RectF ?: return@after
                 val tgt = runCatching { XposedHelpers.getObjectField(p.thisObject, "mBackTarget") }.getOrNull() ?: return@after
                 val leash = runCatching { XposedHelpers.getObjectField(tgt, "leash") as? android.view.SurfaceControl }.getOrNull() ?: return@after
@@ -818,13 +834,21 @@ object AppMotionHooks {
                 if (trace() && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) log("trace proxy down ${(p.args[0] as android.view.MotionEvent).x.toInt()},${(p.args[0] as android.view.MotionEvent).y.toInt()} -> ${e.x.toInt()},${e.y.toInt()} S=${"%.3f".format(S)}")
                 p.args[0] = e
             })
+            // Trace only (r32, the tap lost ~200 ms after a lift): every forwarded event, whether views may take it, and who did.
+            XposedHelpers.findAndHookMethod(bdl, "proxyTouchEvent", android.view.MotionEvent::class.java, Boolean::class.javaPrimitiveType, after { p ->
+                if (!trace()) return@after
+                val e = p.args[0] as android.view.MotionEvent
+                if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE) return@after
+                fun cls(n: String) = runCatching { XposedHelpers.getObjectField(p.thisObject, n)?.javaClass?.simpleName }.getOrNull()
+                log("trace proxy ev ${e.actionMasked} ${e.x.toInt()},${e.y.toInt()} views=${p.args[1]} result=${p.result} state=${runCatching { XposedHelpers.getIntField(p.thisObject, "mTouchDispatchState") }.getOrNull()} proxyCtl=${cls("mProxyTouchController")} activeCtl=${cls("mActiveController")} t=${e.eventTime % 100000}")
+            })
         }
         safely("touchTrace") {
             // Trace only: where a tap during/after a close goes (the drag layer gets it? which controller takes it?).
             XposedHelpers.findAndHookMethod(android.app.Activity::class.java, "dispatchTouchEvent", android.view.MotionEvent::class.java, object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     val e = p.args[0] as android.view.MotionEvent
-                    if (e.actionMasked != android.view.MotionEvent.ACTION_DOWN && e.actionMasked != android.view.MotionEvent.ACTION_UP) return
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE) return
                     if (!trace()) return
                     val dl = runCatching { XposedHelpers.callMethod(p.thisObject, "getDragLayer") }.getOrNull()
                     val ac = dl?.let { runCatching { XposedHelpers.getObjectField(it, "mActiveController")?.javaClass?.simpleName }.getOrNull() }
@@ -1200,7 +1224,7 @@ object AppMotionHooks {
         }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
             st.ended = true; flyingClose = false
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, if (oldLand) 60L else 60L + LAND_TAIL)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(rims) { rims.keys.toList() }.forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, if (oldLand) 60L else 60L + LAND_TAIL)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
             }, 24L)
@@ -1685,6 +1709,9 @@ object AppMotionHooks {
             // was the one lost after a bridge frame, r13c f2/f6), then the close tick carries on.
             if (closeStartedAt > dragWatchFrom) { dragWatchOn = false; tickFrame(fd); return@runCatching }
             if (ft - maxOf(dragLastT, dragCardSince) > 400L) { dragWatchOn = false; return@runCatching }
+            // r31: ~2 ms in, if the launcher's main thread has not even started this vsync's frame (it was ~25 ms late at
+            // about half the back releases, s8l/ab4: its late frame applied after SurfaceFlinger's commit), draw it now.
+            if (!lateBridge) closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present, early = true) }.onFailure { log("bridge: $it") } }, bridgeEarlyMs)
             closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present) }.onFailure { log("bridge: $it") } }, 5L)
             android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCallback())
         }.onFailure { dragWatchOn = false; log("drag watch: $it") }
@@ -1695,23 +1722,52 @@ object AppMotionHooks {
     private fun startDragWatch() {
         if (!Motion.appMotion || !directOn() || noThread || noBridge) return
         dragWatchFrom = android.os.SystemClock.uptimeMillis()
+        mainChoreo = android.view.Choreographer.getInstance()
+        // r32: URGENT_DISPLAY (nice -8): at DISPLAY (-4) the close thread sat runnable ~1-3 ms behind ordinary (nice 0)
+        // threads right at release (s9b/tb2: the bridge woke on time, ran 0.9 ms late, then waited 3 ms after its apply).
+        val prio = if (oldPrio) android.os.Process.THREAD_PRIORITY_DISPLAY else android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+        if (prio != closePrio) { closePrio = prio; closeHandler.post { runCatching { android.os.Process.setThreadPriority(prio) }.onFailure { log("close thread priority: $it") } } }
         if (dragWatchOn) return
         dragWatchOn = true
         android.view.Choreographer.getInstance().postFrameCallback(mainFrameCb)
         closeHandler.post { runCatching { android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCb) }.onFailure { dragWatchOn = false; log("drag watch: $it") } }
     }
-    private fun bridgeFrame(ft: Long, present: Long) {
+    /** The launcher main thread's Choreographer (its mLastFrameTimeNanos is set as a frame starts, before input). */
+    @Volatile private var mainChoreo: android.view.Choreographer? = null
+    @Volatile private var closePrio = android.os.Process.THREAD_PRIORITY_DISPLAY
+    /** Frame time (ms) of the main thread's latest started frame; -1 if unknown. */
+    private fun mainStartedMs(): Long {
+        val c = mainChoreo ?: return -1L
+        return runCatching { XposedHelpers.getLongField(c, "mLastFrameTimeNanos") / 1_000_000L }.getOrDefault(-1L)
+    }
+    private fun bridgeFrame(ft: Long, present: Long, early: Boolean = false) {
         synchronized(closeLock) {
             if (!dragWatchOn) return
+            // r31 early check: only when the main thread has not started a frame for this vsync (a healthy one starts
+            // ~0.3 ms after it); otherwise the +5 ms check below decides as before.
+            // r32: the same test as at +5 ms (nothing applied for this vsync yet), not "main has not started": at release
+            // the main thread's frame usually starts on time and then spends it on finger-up, and the +5 ms draw missed
+            // SurfaceFlinger's commit (~5.5 ms after the app vsync; s9d/lb2). bdmain = r31's "main not started" test.
+            if (early) {
+                val ms = mainStartedMs()
+                if (bdMain && (ms < 0L || ft - ms < (frameStepMs() * 0.5f).toLong())) return
+                if (trace()) log("trace bridge early +${ft % 100000} main=+${ms % 100000}")
+            }
             if (closeStartedAt > dragWatchFrom) {
                 // r18: the close started (out of frame, right after this vsync) but has drawn nothing for it yet: the close
                 // thread draws this vsync's close frame now, else the last card showed twice (s4d tb4/tb8: back releases
                 // whose close began 1 ms after the vsync, just before this check). The next tick carries on.
                 if (oldBack) return
                 val st = tickAnim?.get()?.let { closeTraj[it] } ?: return
-                if (st.appliedAt < 0L && (st.leash != null || backLeash != null)) {
-                    if (trace()) log("trace bridge close +${ft % 100000}")
-                    tickAt(ft * 1_000_000L, present, onlyNow = true)
+                // r34: and the NEXT vsync's frame too, even when the main thread drew this one: the close thread's first own
+                // tick (next vsync) ran ~6 ms late in s9f/lb8 (after SurfaceFlinger's commit), so that vsync showed the
+                // first close frame again and the whole close ran a frame late. Queued now, it has a frame of margin.
+                // A/B: debug.omnipixel.motion=nobridgeahead (r33: this vsync only, when nothing was drawn for it).
+                val ahead = !noBridgeAhead && !noLookahead
+                if ((st.appliedAt < 0L || ahead) && (st.leash != null || backLeash != null)) {
+                    if (trace()) log("trace bridge close +${ft % 100000}${if (early) " early" else ""} applied=${st.appliedAt % 100000}")
+                    android.os.Trace.beginSection(if (early) "OmniPixel bridge close early" else "OmniPixel bridge close")
+                    try { tickAt(ft * 1_000_000L, present, onlyNow = !ahead) } finally { android.os.Trace.endSection() }
                 }
                 return
             }
@@ -1741,7 +1797,8 @@ object AppMotionHooks {
             XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
             stamp(t, if (noDesired) 0L else present)
             bridgeRun++
-            t.apply()
+            android.os.Trace.beginSection(if (early) "OmniPixel bridge early" else "OmniPixel bridge")
+            try { t.apply() } finally { android.os.Trace.endSection() }
             dragLastT = ft; dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy
             if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000} v=${dragVel[0]}")
         }
@@ -1997,7 +2054,26 @@ object AppMotionHooks {
     }
 
     /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
-    private val rims = java.util.WeakHashMap<android.view.SurfaceControl, Array<android.view.SurfaceControl>>()
+    private val rims = java.util.Collections.synchronizedMap(java.util.WeakHashMap<android.view.SurfaceControl, Array<android.view.SurfaceControl>>())
+    private val rimBuilding = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(java.util.WeakHashMap<android.view.SurfaceControl, Boolean>()))
+    private val rimHandler: android.os.Handler by lazy { val t = android.os.HandlerThread("OmniPixel rim"); t.start(); android.os.Handler(t.looper) }
+    /** 4 blur strips, then two rings of milky white (wide and narrow: a soft step towards the edge); hidden until placed. */
+    private fun buildRim(leash: android.view.SurfaceControl): Array<android.view.SurfaceControl> {
+        val strips = Array(12) {
+            val b = android.view.SurfaceControl.Builder().setName("OmniPixel pill rim").setParent(leash).setHidden(false)
+            XposedHelpers.callMethod(b, "setEffectLayer")
+            b.build()
+        }
+        // (fully transparent until the first frame that places them)
+        val t = android.view.SurfaceControl.Transaction(); for (s in strips) t.setAlpha(s, 0f); t.apply()
+        rims[leash] = strips
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeRim(leash) }, 2500L)
+        return strips
+    }
+    private fun buildRimAsync(leash: android.view.SurfaceControl) {
+        if (!rimBuilding.add(leash)) return
+        rimHandler.post { runCatching { if (leash.isValid && rims[leash] == null) buildRim(leash) }.onFailure { log("rim build: $it") }; rimBuilding.remove(leash) }
+    }
 
     private fun applyRim(tx: android.view.SurfaceControl.Transaction, leash: android.view.SurfaceControl, f: PillFrame) {
         val pm = com.omnipixel.shared.PillMotion
@@ -2007,14 +2083,11 @@ object AppMotionHooks {
         if (f.rim <= 0.01f && (strips != null || !f.prepareRim)) { if (strips != null) for (s in strips) tx.setAlpha(s, 0f); return }
         if (strips == null) {
             if (!leash.isValid) return
-            // 4 blur strips, then two rings of milky white (wide and narrow: a soft step towards the edge).
-            strips = Array(12) {
-                val b = android.view.SurfaceControl.Builder().setName("OmniPixel pill rim").setParent(leash).setHidden(false)
-                XposedHelpers.callMethod(b, "setEffectLayer")
-                b.build()
-            }
-            rims[leash] = strips
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeRim(leash) }, 2500L)
+            // r32: built on a worker thread (12 synchronous createSurface calls took 14 ms when a back gesture's close needed
+            // them on the close thread, s9b/tb3: that tick's frames merged, a held frame mid-close); the rim joins a frame or
+            // two later (it ramps in over 80 ms anyway). A/B: debug.omnipixel.motion=syncrim.
+            if (!syncRim) { buildRimAsync(leash); return }
+            strips = buildRim(leash)
             if (f.rim <= 0.01f) { for (s in strips) tx.setAlpha(s, 0f); return }
         }
         val W = f.crop.width().toFloat(); val H = f.crop.height().toFloat()
@@ -2576,6 +2649,15 @@ object AppMotionHooks {
      *  zoomed with a hold, hold let go 130 ms into the next open, wallpaper depth steps to 0 at a launch). */
     @Volatile private var oldIconZoom = false
     private var noBridge = false
+    /** A/B (r31): latebridge = only the +5 ms bridge check (no early draw when the main thread hasn't started the vsync); bd<ms> = early check delay. */
+    @Volatile private var lateBridge = false
+    /** A/B (r32): syncrim = rim layers built on the drawing thread when first needed; oldprio = close thread at DISPLAY priority (not URGENT_DISPLAY). */
+    @Volatile private var syncRim = false
+    @Volatile private var bdMain = false
+    @Volatile private var noBridgeAhead = false
+    @Volatile private var keepBack = false
+    @Volatile private var oldPrio = false
+    @Volatile private var bridgeEarlyMs = 2L
     private var mainApply = false
     private var noLookahead = false
     private var oldBlurFade = false
@@ -2608,6 +2690,7 @@ object AppMotionHooks {
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }
