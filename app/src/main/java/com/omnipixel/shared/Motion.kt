@@ -417,6 +417,18 @@ object PillMotion {
     }
     /** The app's content turns into its solid icon over 140..170. */
     fun closeIconK(tau: Float): Float { val k = ((tau - 140f) / 30f).coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
+    /**
+     * Home blur after release, as a share of the full radius, starting from the drag's [k0]. Reference (left phone):
+     * blurred from ~30 ms after release, then its sharpness rises evenly until clear ~210-240 ms after release (flick
+     * and slow close). Perceived sharpness goes with ~exp(-radius / 7 px) (measured on the 7a: 11 px still looks fully
+     * blurred), so the radius follows -7 ln(c) with c easing 0 -> 1; a linear radius cleared all at once at the end.
+     */
+    fun closeBlurFade(elMs: Float, k0: Float): Float {
+        val x = ((elMs - 30f) / 180f).coerceIn(0f, 1f)
+        val u = x * x * (3f - 2f * x)
+        val c = 0.0025f + 0.9975f * u
+        return minOf(k0, (-7f * kotlin.math.ln(c) / 42f).coerceIn(0f, 1f))
+    }
     /** Home blur: full until ~210, clear by ~320. */
     fun closeBlurK(tau: Float): Float { val k = ((tau - 210f) / 110f).coerceIn(0f, 1f); return 1f - k * k * (3f - 2f * k) }
     /** The landing icon's tile: a light tint over the blurred home (this launcher's "clear" icons are glass). */
