@@ -424,6 +424,20 @@ object PillMotion {
      * blurred), so the radius follows -7 ln(c) with c easing 0 -> 1; a linear radius cleared all at once at the end.
      */
     fun closeBlurFade(elMs: Float, k0: Float): Float {
+        // r12: measured as a blur radius instead (tools/blursig.py: the Gaussian sigma that turns the clear home into
+        // each frame, reference flick 0.37 s, sky strip): fully blurred until ~100 ms after release, then the radius
+        // falls smoothly (share of full) .74 @115, .60 @132, .49 @150, .36 @167, .30 @185, .24 @201, .20 @215, .16 @233,
+        // .11 @250, .06 @268, 0 by ~290. r9-r11's linear-clarity fade had our home visibly sharp ~45 ms after release
+        // (icons readable while the pill was still mid-flight), the reference's only after the icon lands.
+        // A drag that let go before the home was fully blurred (a short or slow swipe) blurs the rest of the way first.
+        val up = if (k0 >= 1f) 1f else { val k = (elMs / 70f).coerceIn(0f, 1f); k0 + (1f - k0) * k * k * (3f - 2f * k) }
+        return minOf(up, BLUR_OUT.getInterpolation((elMs / BLUR_OUT_MS).coerceIn(0f, 1f)))
+    }
+    private const val BLUR_OUT_MS = 300f
+    private val BLUR_OUT = TableCurve(listOf(0f to 1f, 92f to 1f, 115f to 0.74f, 132f to 0.60f, 150f to 0.49f, 167f to 0.37f,
+        185f to 0.30f, 201f to 0.24f, 215f to 0.20f, 233f to 0.15f, 250f to 0.10f, 268f to 0.05f, 288f to 0.01f, 300f to 0f), BLUR_OUT_MS)
+    /** r9-r11's close blur fade (A/B: debug.omnipixel.motion=oldblur). */
+    fun closeBlurFadeOld(elMs: Float, k0: Float): Float {
         // Clarity rises linearly over 25..275 ms (reference, sharpness normalised from its blurred minimum: 0.18, 0.47,
         // 0.69, 0.91, 1.0 at 50, 100, 150, 200, 250 ms; the smoothstep over 30..210 cleared ~35% too fast, r8;
         // 40..280 started ~15 ms late, r9).

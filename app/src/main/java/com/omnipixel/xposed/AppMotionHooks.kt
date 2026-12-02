@@ -487,7 +487,15 @@ object AppMotionHooks {
                 // and the whole shrink plays after release (OppoMotion.DRAG_LAG_MS).
                 val now = frameMs()  // vsync clock: the lag filter stepped unevenly on the callback time
                 val dt = (now - dragAt).toFloat()
-                val shift = if (dragAt == 0L || dt > 200f || d < 4f) target
+                // Pick-up: the card only shows once Pixel's recents transition hands over the app's leash (~30-80 ms
+                // into a swipe); the filter ran on before that, so the first card on screen was already 0.89..0.53 wide
+                // (one-frame jump from full screen, r12 tf4 / r11 f1). Hold the shift at 0 until the card has been
+                // built, then follow from there (the reference's card leaves full size smoothly).
+                val fresh = dragAt == 0L || dt > 200f
+                if (fresh) dragCardSince = 0L
+                val shift = if (d < 4f || (noPickup && fresh)) target
+                    // (a hair above 0 that still changes with d: Pixel only rebuilds the card when the shift changes)
+                    else if (!noPickup && (fresh || dragCardSince == 0L)) 0.0005f + d * 1e-6f
                     else dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
                 dragShift = shift; dragAt = now
                 if (trace()) log("trace drag d=${d.toInt()} stock=${p.result} -> $shift L=${XposedHelpers.getIntField(p.thisObject, "mTransitionDragLength")}")
@@ -668,6 +676,7 @@ object AppMotionHooks {
         val m = XposedHelpers.getObjectField(o, "mMatrix") as android.graphics.Matrix
         val crop = XposedHelpers.getObjectField(o, "mTmpCropRect") as android.graphics.Rect
         if (crop.isEmpty) return
+        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); if (trace()) log("trace drag card up") }
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         val r = android.graphics.RectF(crop); m.mapRect(r)
@@ -845,7 +854,8 @@ object AppMotionHooks {
         st.frame = frame
         if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${pm.closeIconK(tau)} face=${faces.size}")
         closeHeldK = if (oldDepth) pm.closeBlurK(tau)
-            else if (st.blurK0 < 0f) pm.closeBlurFade(el, 1f) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+            else if (st.blurK0 < 0f) (if (oldBlurFade) pm.closeBlurFadeOld(el, 1f) else pm.closeBlurFade(el, 1f)) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+            else if (oldBlurFade) pm.closeBlurFadeOld(el, st.blurK0)
             else pm.closeBlurFade(el, st.blurK0)
         st.blurK = closeHeldK
         openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs)
@@ -1433,6 +1443,8 @@ object AppMotionHooks {
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private var dragShift = 0f
     private var dragAt = 0L
+    /** Frame time the current swipe's card was first built (Pixel has the app's leash); 0: not yet. */
+    private var dragCardSince = 0L
     @Volatile private var buildingReveal = false
     private var loggedReveal = false
 
@@ -1534,12 +1546,15 @@ object AppMotionHooks {
     private var noThread = false
     /** A/B: debug.omnipixel.motion=nodesired applies the pill's transactions as soon as possible (r6). */
     private var noDesired = false
+    /** A/B: nopickup = the drag filter runs from the swipe's first move (r11); oldblur = r10's close blur fade. */
+    private var noPickup = false
+    private var oldBlurFade = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"
         }
         return traceOn
     }
