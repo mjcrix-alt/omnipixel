@@ -1000,7 +1000,11 @@ object AppMotionHooks {
                 // mid-close, r14c b2). The close is a canned curve after release, so each tick also queues the NEXT
                 // vsync's frame for its present: a whole extra frame of margin. The first tick draws both.
                 val stepMs = frameStepMs().toLong()
-                val targets = if (noLookahead) longArrayOf(now) else if (st.appliedAt < 0L) longArrayOf(now, now + stepMs) else longArrayOf(now + stepMs)
+                // r16: this vsync too whenever it has no frame yet (not only on the close's first tick): when the main
+                // thread applied a timely first close frame for the vsync before, the first tick queued only the one after
+                // and this vsync showed that first frame again (a held frame, then a 2-step jump: s4a at1/at3, ~1 in 3
+                // untraced flicks, more often the faster the main thread ran).
+                val targets = if (noLookahead) longArrayOf(now) else longArrayOf(now, now + stepMs)
                 val half = (frameStepMs() * 0.5f).toLong()
                 for (target in targets) {
                     // (same vsync within half a frame: the main thread's frame times run ~2 ms off this thread's)
