@@ -2340,7 +2340,9 @@ object AppMotionHooks {
         // on the landing face to reopen the app was lost ~1 in 3 times with r20's opaque face.
         tx.setAlpha(sc, f.iconK * f.faceA * FACE_LAYER_ALPHA)
         // r38: the glass: what is behind the face (the blurred home, the app as it fades) frosted, like the slot icon's own tile.
-        XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", sc, if (oldFace || Motion.r19Look) 0 else (faceBlurPx * f.faceBlurK).toInt())
+        // (r39: grown with iconK^2: SurfaceFlinger draws a backdrop blur at full strength whatever the layer's alpha, and the
+        // face, still at alpha ~0 from tau ~130, frosted the whole app pill before the icon showed: s10d/sbs_f3_mid +102..+119.)
+        XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", sc, if (oldFace || Motion.r19Look) 0 else (faceBlurPx * f.faceBlurK * f.iconK * f.iconK).toInt())
         // Shown only together with its first position (its buffer lands in a transaction of its own).
         tx.setVisibility(sc, true)
         iconFaceAt = android.os.SystemClock.uptimeMillis()
@@ -2765,7 +2767,7 @@ object AppMotionHooks {
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
-            oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
+            Motion.oldOpenBlur = "oldopenblur" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
             lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L

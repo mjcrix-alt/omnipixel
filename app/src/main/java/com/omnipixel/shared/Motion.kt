@@ -99,8 +99,20 @@ object Motion {
             val k = (ms / 80f).coerceIn(0f, 1f)
             return k * k * (3f - 2f * k)
         }
-        return OPEN_BLUR.getInterpolation((ms / OPEN_BLUR_MS).coerceIn(0f, 1f))
+        if (oldOpenBlur) return OPEN_BLUR.getInterpolation((ms / OPEN_BLUR_MS).coerceIn(0f, 1f))
+        return OPEN_BLUR2.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
     }
+    /**
+     * r39 (s10e/sbs_o_early.jpg, homezoom.py relative to each pill's first frame): the reference's home is at sigma 24 ~16 ms
+     * after its pill shows, 42 @+88, 66 @+121; ours (r37, OPEN_BLUR) only at +53 / +120: ~33 ms behind (its table times run
+     * from the launch's first progress-0 frame, and the blur shows ~2 frames after it is set). Zoom likewise. Shifted ~30 ms
+     * earlier (ICE 1.02 @+16, 1.06 @+48, 1.10 @+104, 1.14 @+121). A/B: debug.omnipixel.motion=oldopenblur.
+     */
+    @Volatile @JvmStatic var oldOpenBlur = false
+    private const val OPEN_BLUR2_MS = 235f
+    private val OPEN_BLUR2 = TableCurve(listOf(0f to 0f, 15f to 0.10f, 40f to 0.25f, 90f to 0.43f, 125f to 0.68f, 175f to 0.88f, 235f to 1f), OPEN_BLUR2_MS)
+    private const val OPEN_ZOOM2_MS = 270f
+    private val OPEN_ZOOM2 = TableCurve(listOf(0f to 0f, 15f to 0.10f, 70f to 0.33f, 120f to 0.47f, 170f to 0.75f, 220f to 0.93f, 270f to 1f), OPEN_ZOOM2_MS)
     /**
      * r20 (Ice Universe's left phone, tools/homezoom.py on the open at 7.65 s): blur sigma (share of its full ~95 px) .12 @+34 ms,
      * .25 @+66, .43 @+120, .68 @+160, then on to full; r19's ramp was full by +88 ms and its full radius much lighter.
@@ -115,7 +127,8 @@ object Motion {
     const val HOME_ZOOM = 0.30f
     private const val OPEN_ZOOM_MS = 300f
     private val OPEN_ZOOM = TableCurve(listOf(0f to 0f, 30f to 0.13f, 100f to 0.33f, 150f to 0.47f, 200f to 0.75f, 250f to 0.93f, 300f to 1f), OPEN_ZOOM_MS)
-    fun openHomeZoom(ms: Long): Float = OPEN_ZOOM.getInterpolation((ms / OPEN_ZOOM_MS).coerceIn(0f, 1f))
+    fun openHomeZoom(ms: Long): Float = if (oldOpenBlur) OPEN_ZOOM.getInterpolation((ms / OPEN_ZOOM_MS).coerceIn(0f, 1f))
+        else OPEN_ZOOM2.getInterpolation((ms / OPEN_ZOOM2_MS).coerceIn(0f, 1f))
     private const val CLOSE_ZOOM_MS = 190f
     private val CLOSE_ZOOM = TableCurve(listOf(0f to 1f, 30f to 1f, 47f to 0.8f, 63f to 0.73f, 81f to 0.53f, 99f to 0.4f, 113f to 0.27f,
         130f to 0.2f, 148f to 0.07f, 170f to 0.015f, 190f to 0f), CLOSE_ZOOM_MS)
