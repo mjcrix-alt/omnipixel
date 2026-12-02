@@ -424,9 +424,10 @@ object PillMotion {
      * blurred), so the radius follows -7 ln(c) with c easing 0 -> 1; a linear radius cleared all at once at the end.
      */
     fun closeBlurFade(elMs: Float, k0: Float): Float {
-        // Clarity rises linearly over 40..280 ms (reference, sharpness normalised from its blurred minimum: 0.18, 0.47,
-        // 0.69, 0.91, 1.0 at 50, 100, 150, 200, 250 ms; the smoothstep over 30..210 cleared ~35% too fast, r8).
-        val x = ((elMs - 40f) / 240f).coerceIn(0f, 1f)
+        // Clarity rises linearly over 25..275 ms (reference, sharpness normalised from its blurred minimum: 0.18, 0.47,
+        // 0.69, 0.91, 1.0 at 50, 100, 150, 200, 250 ms; the smoothstep over 30..210 cleared ~35% too fast, r8;
+        // 40..280 started ~15 ms late, r9).
+        val x = ((elMs - 25f) / 250f).coerceIn(0f, 1f)
         val c = 0.0025f + 0.9975f * x
         return minOf(k0, (-7f * kotlin.math.ln(c) / 42f).coerceIn(0f, 1f))
     }

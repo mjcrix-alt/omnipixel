@@ -324,6 +324,8 @@ object AppMotionHooks {
             }).also { check(it.isNotEmpty()) { "isAppLaunchBlurEnabled not found" } }
         }
         safely("pillOpen") {
+            // The close/vsync thread exists before the first gesture (made lazily, it was made on an open's first frame).
+            runCatching { closeHandler }
             // Every launch frame the listener writes the app window's matrix, crop, alpha and corner
             // radius into a SurfaceTransaction. While it runs, replace those for the app's leash with the
             // pill geometry (PillMotion): the whole window squeezed into a rect that grows from the icon.
@@ -805,7 +807,9 @@ object AppMotionHooks {
             // Time-warp, not an offset: the close's clock runs (1 + k) times as fast at first, k
             // easing to 0, so the pill leaves at the card's speed and simply arrives a little sooner
             // (an offset that had to be given back made the pill shrink, grow again, then shrink).
-            st.dvw = if (fresh && cw < -0.1f && dragVel[0] < 0f) (dragVel[0] / cw - 1f).coerceIn(-0.6f, 1.2f) else 0f
+            // No swipe-up drag to carry on from (back gesture, back key): ease in from half the curve's speed. The back
+            // swipe's own card moves ~16-24 px/frame; starting at the curve's full -56..-72 was a visible kick (r10).
+            st.dvw = if (fresh && cw < -0.1f && dragVel[0] < 0f) (dragVel[0] / cw - 1f).coerceIn(-0.6f, 1.2f) else if (!fresh) -0.5f else 0f
             // Position keeps the finger's momentum (the reference's pill coasts on a little in the
             // fling's direction before heading for the slot): an offset dv * t * e^(-t/40).
             st.dvx = if (fresh) (dragVel[1] - vx).coerceIn(-6f, 6f) else 0f
@@ -894,7 +898,7 @@ object AppMotionHooks {
      * then a 2-frame jump, about once per close).
      */
     private fun recordOffset(fd: android.view.Choreographer.FrameData): Long {
-        val present = fd.preferredFrameTimeline.expectedPresentationTimeNanos - (frameStepMs() * 500_000f).toLong()
+        val present = fd.preferredFrameTimeline.expectedPresentationTimeNanos - frameIntervalNs() / 2
         val off = present - fd.frameTimeNanos
         if (off in 1_000_000L..100_000_000L) presentOffsetNs = off
         return present
@@ -905,11 +909,24 @@ object AppMotionHooks {
         offsetProbeAt = now
         closeHandler.post { runCatching { android.view.Choreographer.getInstance().postVsyncCallback { fd -> recordOffset(fd) } } }
     }
+    /**
+     * This thread's current frame's present time (see recordOffset), from Choreographer's own vsync data (hidden
+     * getExpectedPresentationTimeNanos / getFrameIntervalNanos: right at 60 and 90 Hz alike; the 7a idles at 60);
+     * else frame time + the last offset seen; 0 outside a frame.
+     */
     private fun desiredNsForMainFrame(): Long {
         if (noDesired) return 0L
+        val ch = android.view.Choreographer.getInstance()
+        val exp = runCatching { XposedHelpers.callMethod(ch, "getExpectedPresentationTimeNanos") as Long }.getOrDefault(0L)
+        val f = runCatching { XposedHelpers.callMethod(ch, "getFrameTimeNanos") as Long }.getOrDefault(0L)
+        if (f <= 0L) return 0L
+        if (exp > f && exp - f < 100_000_000L) return exp - frameIntervalNs() / 2
         val off = presentOffsetNs; if (off <= 0L) return 0L
-        val f = runCatching { XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameTimeNanos") as Long }.getOrDefault(0L)
-        return if (f > 0L) f + off else 0L
+        return f + off
+    }
+    private fun frameIntervalNs(): Long {
+        val n = runCatching { XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameIntervalNanos") as Long }.getOrDefault(0L)
+        return if (n in 4_000_000L..40_000_000L) n else (frameStepMs() * 1_000_000f).toLong()
     }
     private fun stamp(t: android.view.SurfaceControl.Transaction, ns: Long) { if (ns > 0L) t.setDesiredPresentTimeNanos(ns) }
     /** View work from the close (icon push): on the main thread; the latest one only. */
