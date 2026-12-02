@@ -1759,6 +1759,7 @@ object AppMotionHooks {
             // about half the back releases, s8l/ab4: its late frame applied after SurfaceFlinger's commit), draw it now.
             if (!lateBridge) closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present, early = true) }.onFailure { log("bridge: $it") } }, bridgeEarlyMs)
             closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present) }.onFailure { log("bridge: $it") } }, 5L)
+            if (!noPre) closeHandler.postDelayed({ runCatching { preBridge(ft, present) }.onFailure { log("pre bridge: $it") } }, (frameStepMs() * 0.6f).toLong())
             android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCallback())
         }.onFailure { dragWatchOn = false; log("drag watch: $it") }
     }
@@ -1845,9 +1846,60 @@ object AppMotionHooks {
             bridgeRun++
             android.os.Trace.beginSection(if (early) "OmniPixel bridge early" else "OmniPixel bridge")
             try { t.apply() } finally { android.os.Trace.endSection() }
-            dragLastT = ft; dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy
+            dragLastT = ft; dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy; bridgedT = ft
             if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000} v=${dragVel[0]}")
         }
+    }
+    /**
+     * r49: the NEXT vsync's frame, queued during this one (~0.6 frame in: after SurfaceFlinger's commit for this vsync, so
+     * it never shows early), stamped for the next vsync's present. s12/tb traces of held back releases: the close thread was
+     * woken on time for the release vsync but sat RUNNABLE 5-9 ms (other processes' nice 0..10 threads ran on its CPU: t3
+     * 9.3 ms, b2 5.7 ms), or waited on the main thread's first closeStep (b1), so the frame for that vsync came after
+     * SurfaceFlinger's commit: the last card showed again, then a double step. Queued a vsync early, there is a whole frame of
+     * slack: if the main thread or the close thread draws that vsync on time, its later transaction wins (same commit,
+     * applied in order); if not, this one shows and the motion goes on. Before the close starts: the card extrapolated at
+     * its speed (dragLast is not moved: it may never show); after: the close's own frame for that vsync. A/B: nopre.
+     */
+    private fun preBridge(ft: Long, present: Long) {
+        if (!dragWatchOn && closeStartedAt <= dragWatchFrom) return
+        val step = frameStepMs(); val stepL = step.toLong()
+        val target = ft + stepL
+        val pNs = if (noDesired) 0L else present + stepL * 1_000_000L
+        if (closeStartedAt > dragWatchFrom) {
+            if (oldBack || noLookahead) return
+            val st = tickAnim?.get()?.let { closeTraj[it] } ?: return
+            if (st.appliedAt >= target - stepL / 2 || (st.leash == null && backLeash == null)) return
+            if (trace()) log("trace pre close +${target % 100000} applied=${st.appliedAt % 100000}")
+            android.os.Trace.beginSection("OmniPixel pre close")
+            try { tickAt(target * 1_000_000L, pNs, onlyNow = true) } finally { android.os.Trace.endSection() }
+            return
+        }
+        // Cards only after a vsync the main thread already missed (this one was bridged: finger-up / back hand-over). While
+        // the main thread keeps up, Pixel builds a card only when the finger moved, and an extrapolated card in a vsync
+        // without one overshot the next real card (s12/ab49 aflick1 at the pick-up: -92 then 0).
+        if (bridgedT < ft - (step * 0.5f).toLong()) return
+        val last = dragLastT
+        if (last <= 0L || target - last < (step * 0.5f).toLong() || target - last > (step * 2.7f).toLong()) return
+        if (kotlin.math.abs(dragVel[0]) < (if (bridgeBack) 0.5f else 1.5f) || bridgeRun >= 4) return
+        val leash = dragLeash ?: return
+        if (!leash.isValid) return
+        val dm = android.content.res.Resources.getSystem().displayMetrics
+        val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
+        val pm = com.omnipixel.shared.PillMotion
+        val dt = (target - last).toFloat()
+        val w0 = dragLast[1]
+        val w = (w0 + dragVel[0] * dt).coerceIn(w0 * 0.7f, w0)
+        val cx = dragLast[2] + dragVel[1] * dt; val cy = dragLast[3] + dragVel[2] * dt
+        val h = w * pm.dragAspect(SW, SH)
+        val sx = w / SW; val sy = h / SH
+        val t = android.view.SurfaceControl.Transaction()
+        XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }, FloatArray(9))
+        XposedHelpers.callMethod(t, "setWindowCrop", leash, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
+        XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        stamp(t, pNs)
+        android.os.Trace.beginSection("OmniPixel pre card")
+        try { t.apply() } finally { android.os.Trace.endSection() }
+        if (trace()) log("trace pre card +${target % 100000} w=${w.toInt()} dt=$dt v=${dragVel[0]}")
     }
     /** One display frame (ms), from the drag's own frame times (90 Hz on the 7a: ~11.1). */
     private var frameStep = 0f
@@ -1863,6 +1915,8 @@ object AppMotionHooks {
     /** The bridge is carrying a back swipe's card (else a swipe-up's); bridged frames in a row; Pixel's last back card radius. */
     @Volatile private var bridgeBack = false
     @Volatile private var bridgeRun = 0
+    /** The last vsync whose card the bridge drew (the main thread missed it). */
+    @Volatile private var bridgedT = 0L
     @Volatile private var backRadius = -1f
     /** Last drag frame (time, width, cx, cy) and the card's velocity (px/ms: width, cx, cy). */
     private val dragLast = FloatArray(4)
@@ -1993,8 +2047,17 @@ object AppMotionHooks {
             val z = if (Motion.r19Look) 0f else zoom.coerceIn(0f, 1f)
             val S = 1f + Motion.HOME_ZOOM * z
             // r43: the wallpaper's own zoom (see wallCap): down at once, back up over ~140 ms (never a jump)
-            run { val nowU = android.os.SystemClock.uptimeMillis(); val dt = (nowU - wallCapAt).coerceIn(0L, 50L).toFloat()
-                wallCap = if (wallCapTarget > wallCap) minOf(wallCapTarget, wallCap + dt / 140f) else wallCapTarget; wallCapAt = nowU }
+            run { val nowU = android.os.SystemClock.uptimeMillis()
+                if (oldWallRamp) { val dt = (nowU - wallCapAt).coerceIn(0L, 50L).toFloat()
+                    wallCap = if (wallCapTarget > wallCap) minOf(wallCapTarget, wallCap + dt / 140f) else wallCapTarget }
+                else if (wallCapTarget > wallCap + 0.0005f) {
+                    // r50: an eased ramp from where it is, timed from the ramp's own start. The linear one advanced by the time since
+                    // the last homeBlur call (up to 50 ms: a 0.36 step when the relaunch after a cut came after a pause) and
+                    // started at full speed: the relaunch zoomed the blurred wallpaper in within 1-4 frames (s11 rd70). A/B: oldwallramp.
+                    if (wallRampTo != wallCapTarget || wallRampAt == 0L) { wallRampFrom = wallCap; wallRampTo = wallCapTarget; wallRampAt = nowU }
+                    wallCap = wallRampFrom + (wallRampTo - wallRampFrom) * smooth01((nowU - wallRampAt) / WALL_RAMP_MS)
+                } else { wallCap = wallCapTarget; wallRampAt = 0L }
+                wallCapAt = nowU }
             val Sw = 1f + (S - 1f) * (if (oldWallCap) 1f else wallCap)
             val zoomChanged = kotlin.math.abs(S - homeZoomS) >= 0.0005f || kotlin.math.abs(Sw - homeWallS) >= 0.0005f
             if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r zoom=${"%.2f".format(z)} Sw=${"%.3f".format(Sw)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
@@ -2075,6 +2138,11 @@ object AppMotionHooks {
     @Volatile private var homeWallS = 1f
     @Volatile private var wallCapAt = 0L
     @Volatile private var wallCapTarget = 1f
+    @Volatile private var wallRampFrom = 1f
+    @Volatile private var wallRampTo = 1f
+    @Volatile private var wallRampAt = 0L
+    @Volatile private var oldWallRamp = false
+    private const val WALL_RAMP_MS = 200f
     @Volatile private var oldWallCap = false
     /**
      * r22: the launcher's home is zoomed as a view transform of its root view (pivot: its centre), not by scaling its window
@@ -2765,6 +2833,8 @@ object AppMotionHooks {
     @Volatile private var proxyLoc: IntArray? = null
     @Volatile private var oldPrio = false
     @Volatile private var bridgeEarlyMs = 2L
+    /** A/B (r49): nopre = no next-vsync frame queued during the drag watch (preBridge). */
+    @Volatile private var noPre = false
     private var mainApply = false
     private var noLookahead = false
     private var oldBlurFade = false
@@ -2820,7 +2890,7 @@ object AppMotionHooks {
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }
