@@ -905,18 +905,40 @@ class IslandController(val ctx: Context) {
     // ---------------------------------------------------------------- system
 
     fun onShadeState(shadeOpen: Boolean, keyguard: Boolean, dozing: Boolean, bouncer: Boolean) {
+        val before = if (systemAllows) display else null
         this.shadeOpen = shadeOpen
         this.keyguard = keyguard
         // Overlay off until paging and z-order are reliable (see ShadeMediaOverlay): stock + our colours.
         runCatching { ShadeMediaOverlay.enabled = OVERLAY_READY && config.shadeMediaOppo; ShadeMediaOverlay.onShade(shadeOpen) }
         this.dozing = dozing
         this.bouncer = bouncer
+        if (!systemAllows && (keyguard || dozing) && !shadeOpen && !bouncer) offerAodFlight(before)
         if (!systemAllows) {
             collapse()
             eventQueue.clear()
             if (event != null) advanceEvent()
         }
         refreshFootprint()
+    }
+
+    /**
+     * The island is going away because the phone is locking (keyguard / dozing / screen off) while it
+     * showed [before]: music in the pill (or the expanded stack's media card) may fly into the AOD
+     * player instead of shrinking into the camera (see [AodFlight]). OPPO style only.
+     */
+    private fun offerAodFlight(before: Display?) {
+        if (!config.oppo || before == null) return
+        val a = when (before) {
+            is Display.Compact -> before.activity.takeIf { it.media != null }
+            is Display.Stack -> before.activities.firstOrNull { it.media != null }
+            else -> null
+        } ?: return
+        if (AodFlight.offer(a)) {
+            // The flight crosses the screen: the window must reach the AOD art circle (resized ahead of
+            // the flight's first frame; back to its strip afterwards).
+            windowRef.fullHeightFor(3500)
+            log("aod flight: offered ${a.id} (${before.key}) accepted")
+        } else log("aod flight: ${a.id} declined")
     }
 
     private var footLeft = 0
@@ -990,7 +1012,12 @@ class IslandController(val ctx: Context) {
                     when (intent.action) {
                         Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
                         Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
-                        Intent.ACTION_SCREEN_OFF -> { screenOn = false; collapse(); refreshFootprint() }
+                        Intent.ACTION_SCREEN_OFF -> {
+                            val before = if (systemAllows) display else null
+                            screenOn = false
+                            if (before != null && !shadeOpen && !bouncer) offerAodFlight(before)
+                            collapse(); refreshFootprint()
+                        }
                         Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)
                         Ipc.ACTION_CLOCK_TIMER -> onClockTimer(intent.getLongExtra(Ipc.EXTRA_UNTIL, 0L))
                         Ipc.ACTION_ISLAND_EMERGE -> intent.getStringExtra(Ipc.EXTRA_PACKAGE)?.let {

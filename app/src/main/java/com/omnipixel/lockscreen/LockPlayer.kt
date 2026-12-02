@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import com.omnipixel.hypercapsule.AodFlight
 import com.omnipixel.hypercapsule.Expressive
 import com.omnipixel.hypercapsule.Glyph
 import com.omnipixel.hypercapsule.GlyphButton
@@ -144,7 +145,7 @@ object LockPlayer {
             dzAnim?.cancel(); dz.floatValue = 0f; waking = false
             pausedAt = if (a.media?.playing == false) SystemClock.elapsedRealtime() else 0L
             lifted = false; cleanClose.value = false
-            autoAod = false
+            autoAod = false; fromIsland.value = false
             open.value = true
             if (LockTicks.enabled) LockTicks.open() else Island.controller?.haptic(Haptic.Long)
             animate(1f)
@@ -170,6 +171,8 @@ object LockPlayer {
 
     private fun finish() {
         mediaId = null; act.value = null; kept = false; autoAod = false
+        islandWake = false
+        if (fromIsland.value) { fromIsland.value = false; AodFlight.abort("player closed") }
         // dz stays where it is (an AOD revert ends at 1): resetting it here let the cover draw opaque at the
         // bar's thumbnail for the last frame before the layer went. tryOpen resets it.
         dzAnim?.cancel()
@@ -231,25 +234,87 @@ object LockPlayer {
 
     private fun openForAod(): Boolean {
         val c = LockScreen.config
-        val item = LockScreen.items.value.getOrNull(LockScreen.barIndex.value) as? BarItem.Act ?: return false
-        val a = item.a
-        if (!c.lockPlayer || a.media?.playing != true || !LockScreen.keyguard) return false
+        // Locked from an app / home with music in the island: the island flies into the player (AodFlight).
+        val plan = AodFlight.current()
+        val a = (if (plan != null) islandActivity(plan.id) else null)
+            ?: (LockScreen.items.value.getOrNull(LockScreen.barIndex.value) as? BarItem.Act)?.a ?: return false
+        val island = plan != null && a.id == plan.id
+        // Music in the bar: only playing music. From the island: what it showed (paused too: it was on screen).
+        if (!c.lockPlayer || a.media == null || (!island && a.media.playing != true) || !LockScreen.keyguard) return false
         LockScreen.collapseStack(animate = false)
         mediaId = a.id; act.value = a
         PlayerArt.show(art(a), animate = false)
         dzAnim?.cancel(); dz.floatValue = 0f; waking = false
-        pausedAt = 0L
+        pausedAt = if (a.media.playing) 0L else SystemClock.elapsedRealtime()
         lifted = false; cleanClose.value = false
         autoAod = true
+        fromIsland.value = island; islandWake = false
         open.value = true
-        animate(1f)
+        // From the island: no lift out of the bar (the island's art is the one that moves); the player is
+        // laid out open at once and only its AOD form (text, line) fades in around the arriving art.
+        if (island) { anim?.cancel(); setT(1f) } else animate(1f)
         LockScreen.onItemsChanged()
-        Hooks.log("lock: player opened for the aod (music in the bar)")
+        Hooks.log("lock: player opened for the aod (${if (island) "island flight" else "music in the bar"})")
         return true
     }
 
+    /** The island's activity [id] as the bar knows it (or the island's own copy). */
+    private fun islandActivity(id: String): LiveActivity? =
+        LockScreen.items.value.firstNotNullOfOrNull { (it as? BarItem.Act)?.a?.takeIf { a -> a.id == id } }
+            ?: Island.controller?.liveById(id)
+
+    /**
+     * Opened for the AOD by the island flying into it (AodFlight): the player's own cover, field and the
+     * text's first half of the sleep stay hidden; the island draws the art. Cleared by a wake / close.
+     */
+    val fromIsland = mutableStateOf(false)
+
+    /** The island going away for a lock while showing [a]: will the AOD player take it (AodFlight.accept)? */
+    fun acceptIsland(a: LiveActivity): Boolean {
+        var ok = false
+        LockScreen.guard("playerAcceptIsland") {
+            val c = LockScreen.config
+            if (!LockScreen.active || !c.lockPlayer || a.media == null || art(a) == null || !aodEnabled()) return@guard
+            // Already open on the lock screen by hand (can't really happen from an unlocked phone): leave it.
+            if (open.value && !autoAod) return@guard
+            if (open.value && autoAod && !fromIsland.value) {
+                // The sleep came first and the art already started out of the bar: the island takes over
+                // while that has barely begun (else the bar's lift runs on and the island tucks as before).
+                if (mediaId != a.id || t.floatValue > 0.35f || dz.floatValue > 0.3f) return@guard
+                anim?.cancel(); setT(1f); fromIsland.value = true
+                Hooks.log("lock: player aod from the bar -> island flight")
+            }
+            ok = true
+        }
+        return ok
+    }
+
+    private fun aodEnabled(): Boolean = runCatching {
+        android.provider.Settings.Secure.getInt(LockScreen.context()?.contentResolver, "doze_always_on", 1) != 0
+    }.getOrDefault(true)
+
+    /** The island's art circle target on AOD: where the glow is (screen px): centre x, centre y, diameter. */
+    fun aodArtTarget(): FloatArray? {
+        val l = LockScreen.layer() ?: return null
+        val sc = LockScreen.screenW.value / 1080f
+        return floatArrayOf(LockScreen.screenW.value / 2f + l.burnX, GLOW_CY * sc + l.burnY, COVER_S * 0.4f * sc)
+    }
+
+    /** Woken while the island's art was waiting at the AOD circle: the cover starts as that circle. */
+    @Volatile var islandWake = false; private set
+
+    /** Island mode (still asleep): the player's own cover / field don't draw; the island's art is the one shown. */
+    fun islandHides(): Boolean = fromIsland.value && !waking && !AodFlight.failed
+
+    /** Island mode: the AOD text / line fade in around the arriving art (second half of the sleep). */
+    fun islandTextIn(): Float = if (fromIsland.value && !waking) phase(dz.floatValue, 0.45f, 0.55f) else 1f
+
     /** The screen woke: the AOD form springs back to the full player. */
     fun wake(): Unit = LockScreen.guard("playerWake") {
+        // Woken while the island's art waits at the circle: the cover takes over from it in place (round,
+        // sharp, opaque at once) and springs back from there.
+        // (Once per wake: the transition and the shade state both call this.)
+        if (fromIsland.value && !waking) { islandWake = AodFlight.holding; AodFlight.abort("wake", handBack = islandWake) }
         if (autoAod && open.value) {
             // Back to the normal lock screen: the art sinks into the bar's thumbnail while the AOD form brightens.
             autoAod = false
@@ -312,7 +377,7 @@ object LockPlayer {
     /** Field (screen-on background) opacity over the wallpaper: fades in with the open, out with the close. */
     fun fieldAlpha(): Float {
         val tt = t.floatValue
-        if (tt <= 0f) return 0f
+        if (tt <= 0f || islandHides()) return 0f
         val p = phase(tt, 0.16f, 0.44f)
         return p * p * (3f - 2f * p)
     }
@@ -524,14 +589,18 @@ fun PlayerLayer(c: IslandController) {
                         (LockPlayer.GLOW_CY * sc - (artY + artS / 2)) * k + burn.second * k
                     translationX += burn.first * k
                     val ka = LockPlayer.aodK(0.05f, 0.6f, 0f, 0.4f)
-                    alpha = 1f - ka
+                    // Locked from the island: the island's own art flies into the circle instead.
+                    val iw = LockPlayer.islandWake && LockPlayer.waking
+                    alpha = if (LockPlayer.islandHides()) 0f else if (iw) 1f else 1f - ka
                     // Always opaque while opening / closing: it lifts off / sinks into the thumbnail it
                     // exactly covers (the bar, drawn above, shows the same picture at that spot).
-                    val blur = maxOf((1f - phase(tt, 0.5f, 0.3f)) * 28f * sc, k.coerceIn(0f, 1f) * 36f * sc)
+                    val blur = maxOf((1f - phase(tt, 0.5f, 0.3f)) * 28f * sc, if (iw) 0f else k.coerceIn(0f, 1f) * 36f * sc)
                     renderEffect = if (blur > 0.5f) BlurEffect(blur, blur, TileMode.Decal) else null
                     clip = true
                     // Local radius (it scales with the layer): the thumbnail's 9 units at the start, 54 px at the end.
-                    shape = RoundedCornerShape(dp(lerp(9f * u / s0.coerceAtLeast(0.01f) / sc, LockPlayer.COVER_R, e.coerceIn(0f, 1f))))
+                    val r0 = lerp(9f * u / s0.coerceAtLeast(0.01f) / sc, LockPlayer.COVER_R, e.coerceIn(0f, 1f))
+                    // From the island's round art (woken while it waited): round -> the cover's corners as it springs back.
+                    shape = RoundedCornerShape(dp(if (iw) lerp(r0, LockPlayer.COVER_S / 2, k.coerceIn(0f, 1f)) else r0))
                     // Soft shadow under the landed cover (not while it flies, never on AOD).
                     shadowElevation = 30f * sc * phase(tt, 0.6f, 0.4f) * (1f - ka)
                     ambientShadowColor = Color.Black; spotShadowColor = Color.Black
@@ -559,7 +628,7 @@ fun PlayerLayer(c: IslandController) {
                     val p = phase(tt, 0.32f, 0.45f)
                     val e = ease(p, LockPlayer.cleanClose.value)
                     transformOrigin = TransformOrigin(0.5f, 0f)
-                    alpha = p
+                    alpha = p * LockPlayer.islandTextIn()
                     scaleY = lerp(0.82f, 1f, e); scaleX = lerp(0.94f, 1f, e)
                     val k = LockPlayer.aodK(0.05f, 0.9f, 0.15f, 0.75f, spring = true)
                     translationY = (1f - e) * 220f * sc + (LockPlayer.CARD_Y_AOD - LockPlayer.CARD_Y) * sc * k + burn.second * k

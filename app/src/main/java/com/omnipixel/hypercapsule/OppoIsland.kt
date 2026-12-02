@@ -175,6 +175,8 @@ private class CardAnim(val id: String, var last: LiveActivity) {
     var backdrop by mutableStateOf<ImageBitmap?>(null)
     /** Media card (bigger corners differ; art-tinted, more opaque) vs a compact smoky one. */
     var media by mutableStateOf(false)
+    /** Its shape is drawn by the AOD flight instead (its content still fades out in place). */
+    var shapeHidden by mutableStateOf(false)
     val shown get() = !warm && !leaving
 }
 
@@ -209,6 +211,55 @@ private class OState {
     /** Outline opacity (0..1), and whether the sampler last saw black around the island. */
     val outline = Animatable(0f)
     var aroundBlack by mutableStateOf(false)
+    /** Locking with music: the island flying into the AOD player's art circle (see [AodFlight]). */
+    var flight by mutableStateOf<Flight?>(null)
+}
+
+/**
+ * The island's way into the always-on player: [from] (the pill, or the expanded media card) travels
+ * to the AOD art circle while it closes around its album art; the art grows into that circle and,
+ * once the player's glow comes in, dissolves into it.
+ */
+private class Flight(
+    val from: R4, val fromCorner: Float, val fromColor: Color, val fromColor2: Color,
+    /** The pill's art circle (it is the flying art from frame 0); null = a card: the art fades in. */
+    val artFrom: R4?,
+    val art: ImageBitmap,
+    /** Diameter the art's layer is composed at (the AOD circle's), so it is only ever scaled down. */
+    val d0: Float,
+) {
+    /** 0 = where it started, 1 = at the AOD circle (a spring: may pass 1 a little). */
+    val move = Animatable(0f)
+    /** The shape closing around the art: 0 = pill / card, 1 = the art circle. */
+    val hug = Animatable(0f)
+    /** Art opacity (pill: 1 from the start; card: fades in as the card's own content goes). */
+    val artIn = Animatable(if (artFrom != null) 1f else 0f)
+    /** Card colour -> black. */
+    val black = Animatable(if (artFrom != null) 1f else 0f)
+    /** Dissolve into the glow: 0 = sharp, 1 = gone. */
+    val gone = Animatable(0f)
+    /** The dissolve blooms out (into the glow) rather than just fading; an abort only fades. */
+    var bloom = true
+    /** Target (live: the AOD layout moves with burn-in): centre x, centre y, diameter. */
+    var tx = 0f; var ty = 0f; var td = 0f
+    val sx get() = artFrom?.let { (it.l + it.r) / 2 } ?: ((from.l + from.r) / 2)
+    val sy get() = artFrom?.let { (it.t + it.b) / 2 } ?: ((from.t + from.b) / 2)
+    val sd get() = artFrom?.w ?: (min(from.w, from.h) * 0.5f)
+
+    /** The art circle now. */
+    fun artRect(): R4 {
+        val m = move.value
+        val cx = lerpF(sx, tx, m); val cy = lerpF(sy, ty, m)
+        val d = max(1f, lerpF(sd, td, m)) * (1f + (if (bloom) 0.35f else 0f) * gone.value)
+        return R4(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2)
+    }
+
+    /** The black (card: tinted) shape now: [from] carried along with the art, closing around it. */
+    fun shapeRect(a: R4): R4 {
+        val dx = (a.l + a.r) / 2 - sx; val dy = (a.t + a.b) / 2 - sy
+        val carried = R4(from.l + dx, from.t + dy, from.r + dx, from.b + dy)
+        return lerpR(carried, a, hug.value.coerceIn(0f, 1f))
+    }
 }
 
 private fun targetOf(c: IslandController): Target {
@@ -419,6 +470,8 @@ internal fun OppoSurface(c: IslandController) {
                             scaleY = st.pressY.value * (0.92f + 0.08f * v.coerceIn(0f, 1f))
                             translationX = st.dragX.value * 0.7f
                             translationY = st.dragY.value * 0.35f
+                            // Flying into the AOD player: what's left of the content (fading) goes with the shape.
+                            st.flight?.let { f -> val a = f.artRect(); translationX += (a.l + a.r) / 2 - f.sx; translationY += (a.t + a.b) / 2 - f.sy }
                         }
                     }
                 }
@@ -433,6 +486,35 @@ internal fun OppoSurface(c: IslandController) {
 
         // Cards.
         CardsLayer(c, st, geo)
+
+        // Locking with music: the album art flying into the AOD player (over everything of ours).
+        st.flight?.let { f -> key(f) { FlightArt(f) } }
+    }
+}
+
+/** The flying album art: composed at the AOD circle's size, scaled / moved / dissolved on its layer only. */
+@Composable
+private fun FlightArt(f: Flight) {
+    val d = LocalDensity.current
+    Box(
+        Modifier
+            .size(with(d) { f.d0.toDp() })
+            .graphicsLayer {
+                val a = f.artRect()
+                transformOrigin = TransformOrigin(0f, 0f)
+                translationX = a.l; translationY = a.t
+                val s = a.w / f.d0
+                scaleX = s; scaleY = s
+                val g = f.gone.value.coerceIn(0f, 1f)
+                alpha = (f.artIn.value.coerceIn(0f, 1f) * (1f - g * g)).coerceIn(0f, 1f)
+                // Local px (the layer is scaled): ~30 px on screen at the circle's size.
+                val blur = g * 30f * f.d0 / 305f
+                renderEffect = if (blur > 0.5f) BlurEffect(blur, blur, TileMode.Decal) else null
+                clip = true
+                shape = CircleShape
+            },
+    ) {
+        Image(f.art, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -593,6 +675,14 @@ private fun OState.untuck(c: IslandController) {
 private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
     StatusBarBridge.setChargingChrome(false, false)
     val visible = pillW.value > 0.5f || cards.any { it.shown }
+    // Locking with music in the island: it flies into the AOD player instead of into the camera.
+    val plan = if (fast) AodFlight.current() else null
+    if (plan != null) {
+        // (Not consumed: the lock's sleep may come after this and reads it too; it goes stale by itself.)
+        if (visible && flyToAod(c, geo, plan.id)) return
+        AodFlight.failed = true
+        c.log("aod flight: not flown (visible=$visible pill=${pill?.activityId} cards=${cards.count { it.shown }})")
+    }
     if (fast && visible) {
         // Shade / screen off: SystemUI's main thread is busy, so the shrink runs on the
         // RenderThread (whole window into the hole), then the state is cleared while invisible.
@@ -619,6 +709,113 @@ private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
     }
     clearAll(c, geo)
 }
+
+/**
+ * Locking with music in the island (see [AodFlight]): the pill (or the expanded media card) travels
+ * down into the always-on player's art circle, closing around its album art as it goes; the art
+ * holds there until the player's glow comes in and then dissolves into it. False = can't (no art,
+ * nothing of [id] on screen): the caller tucks into the camera as usual.
+ */
+private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String): Boolean {
+    val a = c.liveById(id) ?: (pill?.snapshot as? Display.Compact)?.activity?.takeIf { it.id == id }
+    val bmp = ((a?.leading ?: (pill?.snapshot as? Display.Compact)?.activity?.leading) as? Glyph.Picture)?.bitmap ?: return false
+    val tgt = AodFlight.target?.invoke() ?: return false
+    val card = cards.firstOrNull { it.shown && it.id == id }
+    val f: Flight
+    if (card != null) {
+        val r = card.rect(geo, kpW)
+        val corner = if (card.media || geo.concentric) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
+        f = Flight(r, min(corner, min(r.w, r.h) / 2), card.color, card.color2, null, bmp.asImageBitmap(), tgt[2])
+    } else {
+        if (pill?.activityId != id || pillW.value < 1f) return false
+        val pw = pillW.value; val ph = min(pillH.value, pw)
+        val top = geo.cy + pillDy.value - ph / 2
+        val r = R4(geo.cx - pw / 2, top, geo.cx + pw / 2, top + ph)
+        // MediaRow: the art circle (the camera hole's size) sits [inset] in from the pill's left end.
+        val inset = (geo.h - geo.hole) / 2
+        val artL = r.l + inset; val artCy = top + ph / 2
+        val art = R4(artL, artCy - geo.hole / 2, artL + geo.hole, artCy + geo.hole / 2)
+        f = Flight(r, ph / 2, Color.Black, Color.Black, art, bmp.asImageBitmap(), tgt[2])
+    }
+    f.tx = tgt[0]; f.ty = tgt[1]; f.td = tgt[2]
+    StatusBarBridge.setChargingChrome(false, false)
+    val t0 = android.os.SystemClock.uptimeMillis()
+    AodFlight.aborted = false; AodFlight.handBack = false; AodFlight.holding = false
+    AodFlight.flying = true
+    AodFlight.startedAt = t0
+    AodFlight.last = "flying ${if (card != null) "card" else "pill"} from ${f.from.l.roundToInt()},${f.from.t.roundToInt()} " +
+        "${f.from.w.roundToInt()}x${f.from.h.roundToInt()} to ${f.tx.roundToInt()},${f.ty.roundToInt()} d${f.td.roundToInt()}"
+    c.log("aod flight: ${AodFlight.last}")
+    c.windowRef.boostFrameRate(3000)
+    try {
+        // The flight takes over from the pill / card in the same frame: their shapes stop drawing
+        // (the flight draws the same shape at the same place), their content fades out on top.
+        flight = f
+        coroutineScope {
+            if (card != null) {
+                cards.filter { it.shown }.forEach { cd ->
+                    launch { cd.content.animateTo(0f, tween(110, easing = LinearEasing)) }
+                    if (cd === card) cd.shapeHidden = true
+                    else launch { cd.fade.animateTo(0f, tween(140, easing = LinearEasing)) }
+                }
+            } else {
+                pillW.snapTo(0f)
+                launch { contentOut(90) }
+            }
+            // Follow the AOD layout while flying (burn-in offset settles as the screen dozes).
+            val follow = launch {
+                while (true) {
+                    AodFlight.target?.invoke()?.let { f.tx = it[0]; f.ty = it[1]; f.td = it[2] }
+                    delay(32)
+                }
+            }
+            launch { f.hug.animateTo(1f, tween(340, easing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f))) }
+            if (card != null) {
+                launch { delay(40); f.artIn.animateTo(1f, tween(260, easing = LinearOutSlowInEasing)) }
+                launch { f.black.animateTo(1f, tween(320, easing = LinearEasing)) }
+            }
+            // Travel: eased, slow to leave the camera (SystemUI's main thread is busiest in the first
+            // ~100 ms of a screen-off: a spring's quick start showed as a jump there), quick through
+            // the middle, a long soft landing in the circle.
+            val travel = launch { f.move.animateTo(1f, tween(TRAVEL_MS, easing = CubicBezierEasing(0.5f, 0f, 0.12f, 1f))) }
+            // Hold at the circle until the player's glow comes in (its gate waits for the panel's
+            // doze mode, at most ~1.5 s), then dissolve into it; no player / a wake: go sooner.
+            while (true) {
+                val now = android.os.SystemClock.uptimeMillis() - t0
+                AodFlight.holding = now > TRAVEL_MS && f.hug.value >= 1f
+                if (AodFlight.aborted) break
+                val open = AodFlight.playerOpen?.invoke() == true
+                val g = AodFlight.glow?.invoke() ?: 0f
+                if (now > 420 && (g > 0.04f || (!open && now > 700) || now > HOLD_MAX_MS)) break
+                delay(16)
+            }
+            val aborted = AodFlight.aborted
+            f.bloom = !aborted
+            AodFlight.last = "${if (aborted) "aborted" else "dissolving"} at ${android.os.SystemClock.uptimeMillis() - t0} ms"
+            c.log("aod flight: ${AodFlight.last}")
+            AodFlight.holding = false
+            // Woken while it waited at the circle: the player's cover is drawn over it in its place now.
+            if (aborted && AodFlight.handBack) f.gone.snapTo(1f)
+            else if (aborted) f.gone.animateTo(1f, tween(160, easing = LinearEasing))
+            else f.gone.animateTo(1f, tween(DISSOLVE_MS, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)))
+            travel.cancel(); follow.cancel()
+        }
+    } finally {
+        flight = null
+        AodFlight.flying = false; AodFlight.holding = false
+        // (Also when cancelled: the island came back mid-flight; it starts again from nothing.)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { clearAll(c, geo) }
+    }
+    c.log("aod flight: done in ${android.os.SystemClock.uptimeMillis() - t0} ms")
+    return true
+}
+
+/** Flight: top of the screen to the AOD circle. */
+private const val TRAVEL_MS = 640
+/** Flight: the longest the art waits at the AOD circle for the glow (ms after the flight began). */
+private const val HOLD_MAX_MS = 2200L
+/** Flight: the art dissolving into the glow (the glow's own fade-in is 600 ms). */
+private const val DISSOLVE_MS = 600
 
 /** Nothing on screen: make the state say so too. */
 private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
@@ -854,7 +1051,7 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     val black = Color.Black
     // Cards (and the goo neck while a drop is still attached to the pill).
     st.cards.forEach { cd ->
-        if (cd.warm || cd.finalH <= 0f) return@forEach
+        if (cd.warm || cd.finalH <= 0f || cd.shapeHidden) return@forEach
         val r0 = cd.rect(geo, st.kpW)
         val ps = cd.press.value
         val r = if (ps == 1f) r0 else R4(
@@ -897,6 +1094,20 @@ private fun DrawScope.drawShapes(st: OState, geo: OGeo) {
     }
     // Blur regions of cards that weren't drawn this frame are cleared (else they stay on screen).
     st.blur?.endFrame(this)
+    // Locking with music: the pill / media card on its way into the AOD player (its art is drawn above, FlightArt).
+    st.flight?.let { f ->
+        val a = f.artRect()
+        val r = f.shapeRect(a)
+        if (r.w > 0.5f && r.h > 0.5f) {
+            val hug = f.hug.value.coerceIn(0f, 1f)
+            val corner = min(lerpF(f.fromCorner, a.w / 2, hug), min(r.w, r.h) / 2)
+            val alpha = (1f - f.gone.value).coerceIn(0f, 1f)
+            val k = f.black.value.coerceIn(0f, 1f)
+            if (k >= 1f) drawRoundRect(black, Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
+            else drawRoundRect(Brush.horizontalGradient(listOf(lerp(f.fromColor, black, k), lerp(f.fromColor2, black, k)), startX = r.l, endX = r.r),
+                Offset(r.l, r.t), Size(r.w, r.h), CornerRadius(corner), alpha = alpha)
+        }
+    }
     // The pill.
     if (pw > 0.5f && ph > 0.5f) {
         val top = geo.cy + st.pillDy.value - ph / 2
@@ -977,7 +1188,7 @@ private fun DrawScope.drawOutline(st: OState, geo: OGeo, k: Float) {
             else drawRoundRect(OUTLINE, Offset(l, t), Size(ww, hh), CornerRadius(corner), alpha = (k * a).coerceIn(0f, 1f), style = stroke)
         }
         st.cards.forEach { cd ->
-            if (cd.warm || cd.finalH <= 0f) return@forEach
+            if (cd.warm || cd.finalH <= 0f || cd.shapeHidden) return@forEach
             val r0 = cd.rect(geo, st.kpW)
             val ps = cd.press.value
             val r = if (ps == 1f) r0 else R4(
@@ -1339,6 +1550,8 @@ private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, st: OState,
     val (leading, trailing, kind) = parts
     // The two sides come in one after the other (glyph first), each with a small scale.
     val lead = Modifier.graphicsLayer {
+        // Flying into the AOD player: the flight draws this art (same place at its first frame).
+        if (st.flight != null) { alpha = 0f; return@graphicsLayer }
         val p = (st.content.value / 0.75f).coerceIn(0f, 1f)
         alpha = p; scaleX = 0.85f + 0.15f * p; scaleY = scaleX
     }

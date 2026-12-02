@@ -166,6 +166,11 @@ object LockScreen {
             }, IntentFilter("com.omnipixel.LOCK_DEBUG"), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
             Thread { Digits.load(ctx)?.let { d -> main.post { overlay?.layer?.digits = d } } }.start()
             PlayerArt.onChange = { overlay?.layer?.invalidate(); backdropView?.sync() }
+            // Locking with music in the island: it flies into the AOD player (see AodFlight).
+            com.omnipixel.hypercapsule.AodFlight.accept = { a -> LockPlayer.acceptIsland(a) }
+            com.omnipixel.hypercapsule.AodFlight.target = { runCatching { LockPlayer.aodArtTarget() }.getOrNull() }
+            com.omnipixel.hypercapsule.AodFlight.glow = { runCatching { LockPlayer.glowAlpha() }.getOrDefault(0f) }
+            com.omnipixel.hypercapsule.AodFlight.playerOpen = { LockPlayer.open.value && LockPlayer.fromIsland.value }
             WallBlur.addListener { overlay?.layer?.invalidate() }
         }
     }
@@ -832,7 +837,8 @@ object LockScreen {
      * (locking from an app / home runs a longer screen-off), the player's lift and sleep, and our dim.
      * The panel's switch to LP_DOZE flickers dim content, so it waits for this (LockHooks).
      */
-    fun dozeVisualsSettled(): Boolean = !inTransition() && LockPlayer.settled() && (overlay?.layer?.dozeSettled ?: true)
+    fun dozeVisualsSettled(): Boolean = !inTransition() && LockPlayer.settled() && (overlay?.layer?.dozeSettled ?: true) &&
+        !com.omnipixel.hypercapsule.AodFlight.flying
 
     fun dozeLook(): Boolean = dozing || overlay?.layer?.dozeTarget == true
 
@@ -1941,7 +1947,7 @@ object LockScreen {
         append(" charging=").append(Charging.debug())
         append(" notifStyle=").append(NotifStyle.debug())
         append(" stack=").append(stackOpen.value).append("/").append(stackT.floatValue)
-        append(" player=").append(LockPlayer.debug()).append(" backdrop=").append(backdropView?.let { "${it.visibility}/${"%.2f".format(it.shownAlpha)}/${it.isAttachedToWindow}" })
+        append(" player=").append(LockPlayer.debug()).append(" flight={").append(com.omnipixel.hypercapsule.AodFlight.debug()).append("}").append(" backdrop=").append(backdropView?.let { "${it.visibility}/${"%.2f".format(it.shownAlpha)}/${it.isAttachedToWindow}" })
         append(" np=").append(NowPlaying.debug())
         append(" vp=").append(visibilityProvider != null).append(" keyErr=").append(com.omnipixel.xposed.LockHooks.keyErr)
         append(" filter=").append(filterLog.entries.joinToString { "${it.key}:${it.value}" })
