@@ -696,6 +696,23 @@ object AppMotionHooks {
                 if (!loggedShape) { loggedShape = true; log("tile shape: rounded square, corner ratio $ratio") }
             }).also { check(it.isNotEmpty()) { "createRevealAnimator not found" } }
         }
+        safely("proxyZoom") {
+            // r23: while a recents transition runs, Pixel forwards taps to the drag layer itself (proxyTouchEvent) in screen
+            // coordinates, bypassing the root view: with the home zoomed as a root-view transform (r22) a tap on the dock went
+            // ~100 px low and missed (s6d/p1, p2: Opera tapped during a flick's landing never opened; surfzoom / r19look fine).
+            // Map the event through the root's inverse zoom first.
+            val bdl = XposedHelpers.findClass("com.android.launcher3.views.BaseDragLayer", cl)
+            XposedHelpers.findAndHookMethod(bdl, "proxyTouchEvent", android.view.MotionEvent::class.java, Boolean::class.javaPrimitiveType, before { p ->
+                val root = (p.thisObject as android.view.View).rootView ?: return@before
+                val S = root.scaleX
+                if (kotlin.math.abs(S - 1f) < 0.0005f || root === p.thisObject) return@before
+                val e = android.view.MotionEvent.obtain(p.args[0] as android.view.MotionEvent)
+                val m = android.graphics.Matrix().apply { postTranslate(-root.pivotX, -root.pivotY); postScale(1f / S, 1f / root.scaleY); postTranslate(root.pivotX, root.pivotY) }
+                e.transform(m)
+                if (trace() && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) log("trace proxy down ${(p.args[0] as android.view.MotionEvent).x.toInt()},${(p.args[0] as android.view.MotionEvent).y.toInt()} -> ${e.x.toInt()},${e.y.toInt()} S=${"%.3f".format(S)}")
+                p.args[0] = e
+            })
+        }
         safely("touchTrace") {
             // Trace only: where a tap during/after a close goes (the drag layer gets it? which controller takes it?).
             XposedHelpers.findAndHookMethod(android.app.Activity::class.java, "dispatchTouchEvent", android.view.MotionEvent::class.java, object : XC_MethodHook() {
