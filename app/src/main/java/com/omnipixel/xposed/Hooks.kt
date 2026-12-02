@@ -44,6 +44,8 @@ object Hooks {
 
         ShadeMedia.install(cl) { name, result -> status[name] = result }
         LockHooks.install(cl) { name, result -> status[name] = result }
+        // Pill app animation, shell side (an open cut short by a swipe home: no full-screen frame at the recents start).
+        PillShell.install(cl) { name, result -> status[name] = result }
 
         hook("statusBarLayout") {
             XposedHelpers.findAndHookMethod(PHONE_STATUS_BAR_VIEW, cl, "onAttachedToWindow", after {

@@ -535,6 +535,27 @@ object AppMotionHooks {
                 if (trace()) log("trace merge +${android.os.SystemClock.uptimeMillis() % 100000} type=${runCatching { XposedHelpers.callMethod(p.args[1], "getType") }.getOrNull()} cuts=$cut")
                 if (cut && Motion.appMotion) runCatching { startGap() }.onFailure { log("gap: $it") }
             }).also { check(it.isNotEmpty()) { "mergeAnimation not found" } }
+            // r26: the cut launch's finish. WM's finish transaction for the launch puts the task surface back to identity: one
+            // full-screen frame of the app (s7a/g3 1679) before the gap tick re-applied the pill. The shell merges the
+            // transaction we send with the finish on top of WM's, so the pill goes in there.
+            runCatching {
+                val fcb = XposedHelpers.findClass("android.window.IRemoteTransitionFinishedCallback\$Stub\$Proxy", cl)
+                XposedBridge.hookAllMethods(fcb, "onTransitionFinished", before { p ->
+                    val g = gap ?: return@before
+                    if (noShellGap || g.finishSent || g.recents != null || g.done || android.os.SystemClock.uptimeMillis() - g.at > 150L) return@before
+                    val t = p.args.getOrNull(1) as? android.view.SurfaceControl.Transaction ?: return@before
+                    synchronized(closeLock) {
+                        if (!g.task.isValid) return@before
+                        g.finishSent = true
+                        gapTx(t, g.task, g.geo(android.os.SystemClock.uptimeMillis() + frameStepMs().toLong()))
+                        // ... and WM's finish hides the home task and the wallpaper (the launch had sent them to the back): the pill
+                        // showed on black for a frame (s7a/g7 1565) until the recents start showed them again.
+                        launchHome?.takeIf { it.isValid }?.let { t.setVisibility(it, true); t.setAlpha(it, 1f) }
+                        wallSurface?.takeIf { it.isValid }?.let { t.setVisibility(it, true) }
+                    }
+                    if (trace()) log("trace gap -> launch finish")
+                })
+            }.onFailure { log("gap finish hook: $it") }
             val cb = XposedHelpers.findClass("com.android.quickstep.RecentsAnimationCallbacks", cl)
             XposedBridge.hookAllMethods(cb, "onAnimationStart", before { p ->
                 val apps = p.args.getOrNull(1) as? Array<*>
@@ -1343,6 +1364,8 @@ object AppMotionHooks {
     private class Gap(val task: android.view.SurfaceControl, val taskId: Int, val at: Long, val t0: Long, val g0: FloatArray, val v: FloatArray, val blurK: Float) {
         @Volatile var recents: android.view.SurfaceControl? = null
         @Volatile var done = false
+        /** r26: the pill went out with the launch's finish transaction. */
+        @Volatile var finishSent = false
         @Volatile var picked: FloatArray? = null
         @Volatile var pickedAt = 0L
         var applied = -1L
@@ -1360,11 +1383,13 @@ object AppMotionHooks {
     @Volatile private var gapOpen: java.lang.ref.WeakReference<Any>? = null
     /** Launch leash -> (a handle on the task surface it wraps, task id), from the last wrapApps. */
     private val taskSurfaces = java.util.HashMap<android.view.SurfaceControl, Pair<android.view.SurfaceControl, Int>>()
+    /** The last launch's home task surface (one of taskSurfaces' handles). */
+    @Volatile private var launchHome: android.view.SurfaceControl? = null
     private fun recordTaskSurfaces(map: Map<*, *>, targets: Array<*>) {
         synchronized(taskSurfaces) {
             val keep = gap?.task
             for ((_, v) in taskSurfaces) if (v.first !== keep) runCatching { v.first.release() }
-            taskSurfaces.clear()
+            taskSurfaces.clear(); launchHome = null
             for ((k, v) in map) {
                 val change = k as? android.view.SurfaceControl ?: continue
                 val leash = v as? android.view.SurfaceControl ?: continue
@@ -1375,6 +1400,8 @@ object AppMotionHooks {
                 val copy = runCatching { XposedHelpers.newInstance(android.view.SurfaceControl::class.java, change, "OmniPixel task") as android.view.SurfaceControl }
                     .onFailure { log("task surface: $it") }.getOrNull() ?: continue
                 taskSurfaces[leash] = copy to id
+                // r26: the home task (the launch's closing target): kept shown in a cut launch's finish.
+                if (runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(tgt, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(false)) launchHome = copy
             }
         }
     }
@@ -1409,6 +1436,13 @@ object AppMotionHooks {
             }.onFailure { log("gap start: $it") }
         }
         if (trace()) log("trace gap start w=${last[0].toInt()} h=${last[1].toInt()} cy=${last[3].toInt()} v=${"%.2f".format(v[0])} task=${ts.second} el=${now - openTickT0}")
+        // r26: the shell applies the recents start (the task back at full screen, the home hidden) before it tells us: one
+        // full-screen sharp frame. SystemUI (PillShell) puts the pill into that start transaction from this state.
+        if (!noShellGap) runCatching {
+            (launcherRef?.get() as? android.content.Context)?.sendBroadcast(android.content.Intent(PillShell.ACTION_GAP)
+                .setPackage(com.omnipixel.shared.Ipc.SYSTEMUI_PKG).addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra("task", ts.second).putExtra("at", now).putExtra("t0", lt).putExtra("g", last.copyOf()).putExtra("v", v))
+        }.onFailure { log("gap to shell: $it") }
         scheduleGapTick()
     }
     private val gapScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -2406,6 +2440,8 @@ object AppMotionHooks {
     private var noHold = false
     private var noReopen = false
     private var noGap = false
+    /** A/B (r26): noshellgap = the launcher doesn't send the cut open's pill to SystemUI (the recents start shows the app full screen). */
+    @Volatile private var noShellGap = false
     /** A/B (debug.omnipixel.motion=elfade): r20/r21's close blur/zoom by ms after release, drag zoom = blur. */
     @Volatile private var tauFadeOff = false
     private fun trace(): Boolean {
@@ -2416,7 +2452,7 @@ object AppMotionHooks {
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
-            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
+            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
         }
         return traceOn
