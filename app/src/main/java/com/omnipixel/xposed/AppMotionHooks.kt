@@ -152,7 +152,7 @@ object AppMotionHooks {
                             closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
                         }
                         val now = frameMs()
-                        val f = synchronized(closeLock) { closeStep(o, now) } ?: return
+                        val f = synchronized(closeLock) { stepDesiredNs = desiredNsForMainFrame(); closeStep(o, now) } ?: return
                         val st = closeTraj[o] ?: return
                         closeFrame = f
                         XposedHelpers.setFloatField(o, "mCurrentScaleProgress", st.tp)
@@ -674,7 +674,8 @@ object AppMotionHooks {
         XposedHelpers.callMethod(b, "setMatrix", mm)
         XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
         XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
-        openBlurOn = false; homeBlur((((1f - r.width() / SW) / 0.25f).coerceIn(0f, 1f)))
+        if (inFrame) probePresentOffset()
+        openBlurOn = false; homeBlur((((1f - r.width() / SW) / 0.25f).coerceIn(0f, 1f)), if (inFrame) desiredNsForMainFrame() else 0L)
         // The card's motion, so the close can carry on at the same speed when the finger lets go: one
         // sample per frame (Pixel builds the card 2-3 times a frame), velocity over the last ~3 frames.
         // Only frame-aligned builds count (finger-up's out-of-frame builds are dropped, see onBuildTargetParams).
@@ -726,6 +727,7 @@ object AppMotionHooks {
     }
     private fun flushDirect0() {
         val t = android.view.SurfaceControl.Transaction()
+        stamp(t, desiredNsForMainFrame())
         for ((sc, d) in pending) {
             if (!sc.isValid) continue
             d.matrix?.let { XposedHelpers.callMethod(t, "setMatrix", sc, it, FloatArray(9)) }
@@ -839,7 +841,7 @@ object AppMotionHooks {
             else if (st.blurK0 < 0f) pm.closeBlurFade(el, 1f) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             else pm.closeBlurFade(el, st.blurK0)
         st.blurK = closeHeldK
-        openBlurOn = false; homeBlur(closeHeldK)
+        openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs)
         // Squish the icons around the pill as it comes in; they settle as it lands.
         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         // (sqrt(1 - tp) had an infinite slope at the end: the neighbours snapped home)
@@ -871,6 +873,42 @@ object AppMotionHooks {
         android.os.Handler(t.looper).also { h -> h.post { runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }.onFailure { log("close thread priority: $it") } } }
     }
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    /**
+     * Present-time pacing: every pill transaction (drag, close, home blur) asks to be shown at its frame's expected
+     * present time (frame time + this offset, from Choreographer's FrameData), so the geometry for frame time T is on
+     * screen at T + offset, every frame. Applied "as soon as possible", each one raced SurfaceFlinger's commit (as
+     * early as ~4 ms after the app vsync): the release frame's apply missed it (a held vsync), and two later ones
+     * merged into one commit (a 2-frame jump). A/B: debug.omnipixel.motion=nodesired.
+     */
+    @Volatile private var presentOffsetNs = 0L
+    @Volatile private var offsetProbeAt = 0L
+    /** The present time the close step being computed is for (0: as soon as possible); set under closeLock. */
+    private var stepDesiredNs = 0L
+    /**
+     * The present time asked for: half a vsync before the frame's expected present. SurfaceFlinger latches a timed
+     * transaction once its own frame's expected present reaches it; asking for exactly the expected present sat on that
+     * edge (+-0.1 ms vsync prediction jitter) and now and then waited a vsync, then merged with the next (r7: a hold,
+     * then a 2-frame jump, about once per close).
+     */
+    private fun recordOffset(fd: android.view.Choreographer.FrameData): Long {
+        val present = fd.preferredFrameTimeline.expectedPresentationTimeNanos - (frameStepMs() * 500_000f).toLong()
+        val off = present - fd.frameTimeNanos
+        if (off in 1_000_000L..100_000_000L) presentOffsetNs = off
+        return present
+    }
+    private fun probePresentOffset() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - offsetProbeAt < 1000L) return
+        offsetProbeAt = now
+        closeHandler.post { runCatching { android.view.Choreographer.getInstance().postVsyncCallback { fd -> recordOffset(fd) } } }
+    }
+    private fun desiredNsForMainFrame(): Long {
+        if (noDesired) return 0L
+        val off = presentOffsetNs; if (off <= 0L) return 0L
+        val f = runCatching { XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameTimeNanos") as Long }.getOrDefault(0L)
+        return if (f > 0L) f + off else 0L
+    }
+    private fun stamp(t: android.view.SurfaceControl.Transaction, ns: Long) { if (ns > 0L) t.setDesiredPresentTimeNanos(ns) }
     /** View work from the close (icon push): on the main thread; the latest one only. */
     @Volatile private var mainWork: (() -> Unit)? = null
     private val mainWorkRun = Runnable { mainWork?.let { mainWork = null; runCatching { it() }.onFailure { e -> log("close main: $e") } } }
@@ -885,11 +923,13 @@ object AppMotionHooks {
         if (tickAnim?.get() !== o) tickAnim = java.lang.ref.WeakReference(o)
         if (!tickScheduled.compareAndSet(false, true)) return
         closeHandler.post {
-            runCatching { android.view.Choreographer.getInstance().postFrameCallback(closeTick) }.onFailure { tickScheduled.set(false); log("close tick: $it") }
+            runCatching { android.view.Choreographer.getInstance().postVsyncCallback(closeTick) }.onFailure { tickScheduled.set(false); log("close tick: $it") }
         }
     }
-    private val closeTick = android.view.Choreographer.FrameCallback { nanos ->
+    private val closeTick = android.view.Choreographer.VsyncCallback { fd ->
         tickScheduled.set(false)
+        val nanos = fd.frameTimeNanos
+        val present = recordOffset(fd)
         var again = false
         runCatching {
             val o = tickAnim?.get() ?: return@runCatching
@@ -898,6 +938,7 @@ object AppMotionHooks {
             val now = nanos / 1_000_000L
             synchronized(closeLock) {
                 if (st.appliedAt < now) {
+                    stepDesiredNs = if (noDesired) 0L else present
                     val f = closeStep(o, now)
                     val leash = st.leash
                     if (f != null && leash != null && leash.isValid) {
@@ -909,10 +950,11 @@ object AppMotionHooks {
                             XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
                             t.setAlpha(leash, if (f.icon?.sc != null) 1f - f.iconK else st.alpha)
                             runCatching { applyRim(t, leash, f); applyIconFace(t, leash, f) }.onFailure { if (!loggedRim) { loggedRim = true; log("rim: $it") } }
+                            stamp(t, stepDesiredNs)
                             t.apply()
                         } finally { android.os.Trace.endSection() }
                         st.appliedAt = now
-                        if (trace()) log("trace tick +${now - st.t0} tau=${st.tau.toInt()}")
+                        if (trace()) log("trace tick +${now - st.t0} tau=${st.tau.toInt()} off=${presentOffsetNs / 100_000L / 10f}ms")
                     }
                 }
             }
@@ -1020,7 +1062,7 @@ object AppMotionHooks {
     private var homeBlurR = -1
     /** The share of the full home blur last set (homeBlur's k). */
     private var homeBlurK = 0f
-    private fun homeBlur(k: Float) { synchronized(closeLock) {
+    private fun homeBlur(k: Float, desiredNs: Long = 0L) { synchronized(closeLock) {
         runCatching {
             val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return
             val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
@@ -1044,6 +1086,7 @@ object AppMotionHooks {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (homeBlurLayer === mine) removeHomeBlur() }, 3000L)
             }
             XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, r)
+            stamp(t, desiredNs)
             t.apply()
             homeBlurR = r
         }.onFailure { if (!loggedPush) log("home blur: $it") }
@@ -1469,12 +1512,14 @@ object AppMotionHooks {
     private var noDirect = false
     /** A/B: debug.omnipixel.motion=nothread runs no close-thread tick (the close follows Pixel's onUpdate only). */
     private var noThread = false
+    /** A/B: debug.omnipixel.motion=nodesired applies the pill's transactions as soon as possible (r6). */
+    private var noDesired = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"
         }
         return traceOn
     }
