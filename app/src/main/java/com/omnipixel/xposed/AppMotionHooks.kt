@@ -163,6 +163,8 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(springAnim, "start", before { p ->
                 if (!Motion.appMotion || p.thisObject !in closeAnims) return@before
                 val v = p.args.lastOrNull() as? android.graphics.PointF ?: return@before
+                // r55: the finger's own release velocity (px/ms), before it is cut down for Pixel's springs: closeStep0's hand-off.
+                closeFlingV = android.graphics.PointF(v.x, v.y); closeFlingAt = android.os.SystemClock.uptimeMillis()
                 v.x *= Motion.CLOSE_FLING_KEEP_X; v.y *= Motion.CLOSE_FLING_KEEP_Y
             })
             XposedHelpers.findAndHookConstructor(springAnim, cfgClass, before { p ->
@@ -1141,14 +1143,48 @@ object AppMotionHooks {
             // (an offset that had to be given back made the pill shrink, grow again, then shrink).
             // No swipe-up drag to carry on from (back gesture, back key): ease in from half the curve's speed. The back
             // swipe's own card moves ~16-24 px/frame; starting at the curve's full -56..-72 was a visible kick (r10).
-            st.dvw = if (fresh && cw < -0.1f && dragVel[0] < 0f) (dragVel[0] / cw - 1f).coerceIn(-0.6f, 1.2f) else if (!fresh) -0.5f else 0f
-            // Position keeps the finger's momentum (the reference's pill coasts on a little in the
-            // fling's direction before heading for the slot): an offset dv * t * e^(-t/40).
-            st.dvx = if (fresh) (dragVel[1] - vx).coerceIn(-6f, 6f) else 0f
-            st.dvy = if (fresh) (dragVel[2] - vy).coerceIn(-6f, 6f) else 0f
-            if (trace()) log("trace handoff tau0=$it dragV=${dragVel.joinToString { "%.2f".format(it) }} curveVw=${"%.2f".format(cw)} dv=${"%.2f".format(st.dvw)},${"%.2f".format(st.dvx)},${"%.2f".format(st.dvy)} fresh=$fresh")
+            if (r54Close) {
+                st.dvw = if (fresh && cw < -0.1f && dragVel[0] < 0f) (dragVel[0] / cw - 1f).coerceIn(-0.6f, 1.2f) else if (!fresh) -0.5f else 0f
+                st.dvx = if (fresh) (dragVel[1] - vx).coerceIn(-6f, 6f) else 0f
+                st.dvy = if (fresh) (dragVel[2] - vy).coerceIn(-6f, 6f) else 0f
+            } else {
+                // r55 (owner: "not dynamic at all"): the close's clock starts at the card's own speed at the lift, over a wide
+                // range (0 = the card was still: it pulls away from rest; ~4x = a hard flick), and relaxes onto the curve's own
+                // speed like a critically damped spring (w0 = sqrt(260): the research recipe's close stiffness). r54's warp was
+                // clamped to 0.4..2.2x and gone in ~45 ms, so every close took about the same time and slow or hard lifts got a
+                // speed step. Size and centre stay on this one clock (one arc). The time a hard flick gains is used up before the
+                // tile turn, so the landing (hover, blur clearing) plays at its own pace.
+                val r = if (fresh && cw < -0.1f) (dragVel[0] / cw).coerceAtLeast(0f) else if (!fresh) 0.5f else 1f
+                st.r0 = adjustRate(r)
+                // The finger's fling (swipe-up only, not a back): the card trails the finger (drag follow) and a hard flick is often
+                // picked up only a frame or two before the lift (s14 n_hard: one card, dragV 0), so the card's speed undersells it.
+                // The clock then catches up with the finger's rate within ~20 ms from the card's own speed (no step at the lift).
+                val fv = closeFlingV
+                val rf = if (fv != null && cw < -0.1f && android.os.SystemClock.uptimeMillis() - closeFlingAt < 150L && now - backLastT > 300L)
+                    FLING_K * maxOf(-fv.y, 0f) * (w0 / SW) / -cw else 0f
+                st.rb = maxOf(st.r0, adjustRate(rf))
+                val gainMax = (0.7f * (PATH_END_TAU - it)).coerceAtLeast(0f)
+                // (slower lifts relax more slowly too: a card let go of gently drifts before it is pulled home; T 62 -> 124 ms at
+                // a quarter of the curve's speed. Hard flicks: at least 30 ms of throw before the brake, 12 braked ~200 -> 10 px per
+                // frame within 4 frames in a simulation.)
+                st.warpT = if (st.rb > 1f) minOf(CLOSE_SPRING_T, gainMax / (2f * (st.rb - 1f)).coerceAtLeast(1e-3f)).coerceAtLeast(30f)
+                    else CLOSE_SPRING_T / kotlin.math.sqrt(st.r0.coerceAtLeast(0.25f))
+                // The centre carries the finger's momentum on top of the path (same spring: offset dv t e^(-t/T)): the path's own
+                // speed at the lift is the curve's times r0.
+                val cp0 = closeCentreProg(it, it, SW, tile, target); val cp1 = closeCentreProg(it + 4f, it, SW, tile, target)
+                val pv = (cp1 - cp0) / 4f * st.r0
+                st.dvx = if (fresh) softCap(dragVel[1] - (target.centerX() - st.cx) * pv, 3f, 8f) else 0f
+                st.dvy = if (fresh) softCap(dragVel[2] - (target.centerY() - st.cy) * pv, 3f, 8f) else 0f
+            }
+            if (trace()) log("trace handoff tau0=$it dragV=${dragVel.joinToString { "%.2f".format(it) }} curveVw=${"%.2f".format(cw)} dv=${"%.2f".format(st.dvw)},${"%.2f".format(st.dvx)},${"%.2f".format(st.dvy)} r0=${"%.2f".format(st.r0)} rb=${"%.2f".format(st.rb)} fling=${closeFlingV?.y} T=${"%.0f".format(st.warpT)} fresh=$fresh")
         }
-        val tau = tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
+        val tau = if (r54Close) tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
+            // (a lift slower than the curve: first-order, so the card pulls away at once; the critically damped form starts with
+            // zero acceleration and sat nearly still for ~3 frames. Faster: critically damped, the throw carries on, then brakes.)
+            else if (st.rb <= 1f) tau0 + el + (st.r0 - 1f) * st.warpT * (1f - kotlin.math.exp(-el / st.warpT))
+            // (rate 1 + (rb - 1)(1 + t/T)e^(-t/T) - (rb - r0)e^(-t/20): r0 at the lift, up to the finger's rb in ~20 ms, then home)
+            else tau0 + el + (st.rb - 1f) * (2f * st.warpT - (2f * st.warpT + el) * kotlin.math.exp(-el / st.warpT)) -
+                (st.rb - st.r0) * FLING_CATCH_MS * (1f - kotlin.math.exp(-el / FLING_CATCH_MS))
         st.tau = tau
         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
         val wD = pm.closeWidth(tau, SW, tile)
@@ -1186,7 +1222,7 @@ object AppMotionHooks {
             val pw = ((st.pathW0 - wD) / (st.pathW0 - st.pathW1)).coerceIn(0f, 1f)
             tp1 + (maxOf(pw, tp1) - tp1) * st.pathL
         } else tp1
-        val coast = el * kotlin.math.exp(-el / 40f)
+        val coast = el * kotlin.math.exp(-el / (if (r54Close) 40f else CLOSE_SPRING_T))
         val cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
         val cy0 = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
         // r17: the tall pill heading for a dock icon ran off the bottom of the screen (s4c/dock2): its bottom edge stays
@@ -1234,7 +1270,7 @@ object AppMotionHooks {
         st.frame?.let { pf -> st.prevPill = pf.pill; st.prevAt = st.frameAt }
         st.frame = frame; st.frameAt = now
         if (st.target == null) st.target = android.graphics.RectF(target)
-        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${iconKNow} face=${faces.size}")
+        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${iconKNow} face=${faces.size} at=${now % 100000} cx=${cx.toInt()}")
         closeHeldK = if (oldDepth) pm.closeBlurK(tau)
             else if (st.blurK0 < 0f) (if (oldBlurFade) pm.closeBlurFadeOld(el, 1f) else pm.closeBlurFade(el, 1f)) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             else if (oldBlurFade) pm.closeBlurFadeOld(el, st.blurK0)
@@ -1416,7 +1452,14 @@ object AppMotionHooks {
             synchronized(closeLock) {
                 // Nothing of the close shown yet (its start came late or outside a frame): its clock starts one frame
                 // back from here, so the first frame on screen is one step on, not two or three (r14b backs: -160).
-                if (st.appliedAt < 0L && !mainApply) st.t0 = now - frameStepMs().toLong()
+                // r55: ...unless the drag's last card (or the release bridge's) was shown at this vsync or the one before: then the
+                // clock runs from that card, so the first close frame is exactly one step on from it (the bridge had drawn this very
+                // vsync's card at el 0, the rebase then put the next frame at el 22: a double step at a back's lift, s14 n_back).
+                if (st.appliedAt < 0L && !mainApply) {
+                    val dl = dragLastT
+                    val t0 = if (!r54Close && now - dl in -(frameStepMs() * 0.5f).toLong()..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong()
+                    if (t0 != st.t0) { st.t0 = t0; st.stepAt = -1L }
+                }
                 // r14: one frame ahead. A tick applied for this vsync's own present had ~5 ms before SurfaceFlinger
                 // latched it; a tick ~4 ms late (thread jitter) missed it and merged with the next (a held frame
                 // mid-close, r14c b2). The close is a canned curve after release, so each tick also queues the NEXT
@@ -1436,6 +1479,9 @@ object AppMotionHooks {
                     val f = closeStep(o, target)
                     // r18: a back gesture's close has no leash of Pixel's yet for its first frames: the back leash is the same.
                     if (st.leash == null && !oldBack) backLeash?.takeIf { it.isValid && now - backLastT in 0L..400L }?.let { st.leash = it }
+                    // r55: a swipe-up's close has no leash of Pixel's for its first frame or two either (s14 n_slow: "tick skipped:
+                    // leash=false", one held frame at the lift): the drag's leash is the same app surface.
+                    if (st.leash == null && !r54Close) dragLeash?.takeIf { it.isValid && now - dragLastT in 0L..100L }?.let { st.leash = it }
                     val leash = st.leash
                     if (f != null && leash != null && !leash.isValid && st.earlyEnded) {
                         // r19: after the early end the app's leash is gone; only the face (and the home) move on.
@@ -2617,8 +2663,16 @@ object AppMotionHooks {
             }
             val e = (now - ro.t0).toFloat().coerceAtLeast(0f)
             faceD = (1f + e / REOPEN_TAU) * kotlin.math.exp(-e / REOPEN_TAU)
-            w = (w + off[0] * faceD).coerceIn(1f, W); h = (h + off[1] * faceD).coerceIn(1f, H)
-            cx0 += off[2] * faceD; cy0 += off[3] * faceD
+            // r55: plus (face velocity - the open's own start velocity) * e * exp(-e / tau): the same critically damped spring,
+            // started with the face's speed (r20's offset started from the open curve's speed: the face's motion stopped dead).
+            val dv = if (r54Close) FloatArray(4) else ro.dv ?: run {
+                val c0 = pm.openC(0f); val c4 = pm.openC(4f)
+                floatArrayOf(ro.v[0] - W * (pm.openW(4f) - pm.openW(0f)) / 4f, ro.v[1] - H * (pm.openH(4f) - pm.openH(0f)) / 4f,
+                    ro.v[2] - (win.exactCenterX() - icon.centerX()) * (c4 - c0) / 4f, ro.v[3] - (win.exactCenterY() - icon.centerY()) * (c4 - c0) / 4f).also { ro.dv = it }
+            }
+            val dvK = e * kotlin.math.exp(-e / REOPEN_TAU)
+            w = (w + off[0] * faceD + dv[0] * dvK).coerceIn(1f, W); h = (h + off[1] * faceD + dv[1] * dvK).coerceIn(1f, H)
+            cx0 += off[2] * faceD + dv[2] * dvK; cy0 += off[3] * faceD + dv[3] * dvK
             faceK = 1f - smooth01(e / REOPEN_FACE_MS)
             if (e > REOPEN_FACE_MS + 30f && !ro.faceGone) {
                 ro.faceGone = true
@@ -2663,8 +2717,10 @@ object AppMotionHooks {
     }
     private const val REOPEN_TAU = 40f
     private const val REOPEN_FACE_MS = 70f
-    private class Reopen(val t0: Long, val face: android.graphics.RectF, val ic: CloseIcon, val rFrac: Float, val oldLeash: android.view.SurfaceControl?) {
+    private class Reopen(val t0: Long, val face: android.graphics.RectF, val ic: CloseIcon, val rFrac: Float, val oldLeash: android.view.SurfaceControl?, val v: FloatArray = FloatArray(4)) {
         @Volatile var off: FloatArray? = null
+        /** r55: face velocity minus the open curve's own at its start (px/ms: w, h, cx, cy). */
+        @Volatile var dv: FloatArray? = null
         @Volatile var faceGone = false
     }
     @Volatile private var reopenL: java.lang.ref.WeakReference<Any>? = null
@@ -2687,9 +2743,13 @@ object AppMotionHooks {
             if (kotlin.math.abs(tg.centerX() - icon.centerX()) > icon.width() * 0.6f || kotlin.math.abs(tg.centerY() - icon.centerY()) > icon.height() * 0.6f) return
             st.reopen = true; flyingClose = false
             st.slot?.get()?.alpha = 1f
-            reopenSt = Reopen(now, android.graphics.RectF(pill), ic, f.rScreen / pill.width(), st.leash)
+            // r55: the face's own velocity (its last two frames) goes with it, so the turnaround continues its motion.
+            val pp = st.prevPill; val dtv = (st.frameAt - st.prevAt).toFloat()
+            val fv = if (pp != null && st.prevAt > 0L && dtv in 4f..40f) floatArrayOf((pill.width() - pp.width()) / dtv, (pill.height() - pp.height()) / dtv,
+                (pill.centerX() - pp.centerX()) / dtv, (pill.centerY() - pp.centerY()) / dtv) else FloatArray(4)
+            reopenSt = Reopen(now, android.graphics.RectF(pill), ic, f.rScreen / pill.width(), st.leash, fv)
             reopenL = java.lang.ref.WeakReference(l)
-            if (trace()) log("trace reopen from face w=${pill.width().toInt()} h=${pill.height().toInt()} cx=${pill.centerX().toInt()} cy=${pill.centerY().toInt()} tau=${st.tau.toInt()}")
+            if (trace()) log("trace reopen from face w=${pill.width().toInt()} h=${pill.height().toInt()} cx=${pill.centerX().toInt()} cy=${pill.centerY().toInt()} tau=${st.tau.toInt()} v=${fv.joinToString { "%.2f".format(it) }}")
         }
     }
     private class Traj(var t0: Long, val u0: Float, val p0: Float, var cx: Float, var cy: Float) {
@@ -2699,6 +2759,8 @@ object AppMotionHooks {
         var tau0: Float? = null
         var a0 = 2f
         var dvw = 0f; var dvx = 0f; var dvy = 0f
+        /** r55: the clock's speed at the lift (x the curve's) and its relaxation time. */
+        var r0 = 1f; var warpT = 62f; var rb = 1f
         var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
         /** r19: Pixel's close was ended early (the face flies on by itself) and the home icon it lands on, hidden till then. */
         @Volatile var forceFace = false
@@ -2723,6 +2785,34 @@ object AppMotionHooks {
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private const val PATH_END_TAU = 176f
     @Volatile private var r50Path = false
+    /** r55: A/B, r54's narrow 45 ms close warp (debug.omnipixel.motion=r54close). */
+    @Volatile private var r54Close = false
+    /** r55: the close clock's relaxation time: 1 / sqrt(260) s (the research recipe's close spring, critically damped). */
+    private const val CLOSE_SPRING_T = 62f
+    /** r55: finger fling -> width-speed scale (card width speed ~ fling y x card width / screen width; tuning fk<x>) and catch-up time. */
+    private val FLING_K get() = flingK
+    @Volatile private var flingK = 1f
+    private const val FLING_CATCH_MS = 20f
+    @Volatile private var closeFlingV: android.graphics.PointF? = null
+    @Volatile private var closeFlingAt = 0L
+    /** AOSP adjustVelocity-style soft cap on the close clock's start rate: linear to 2.5x, then (r - 2.5)^(1/1.4), at most 4.5x. */
+    private fun adjustRate(r: Float): Float = (if (r <= 2.5f) r else 2.5f + Math.pow((r - 2.5f).toDouble(), 1.0 / 1.4).toFloat()).coerceIn(0f, 4.5f)
+    private fun softCap(v: Float, max: Float, hard: Float): Float {
+        val m = kotlin.math.abs(v)
+        val c = if (m <= max) m else max + Math.pow((m - max).toDouble(), 1.0 / 1.4).toFloat()
+        return (Math.signum(v) * c.coerceAtMost(hard))
+    }
+    /** The close centre's progress at [tau] for a close that started at [tau0] (closeStep0's path rule, r54: L = 1). */
+    private fun closeCentreProg(tau: Float, tau0: Float, SW: Float, tile: Float, @Suppress("UNUSED_PARAMETER") target: android.graphics.RectF): Float {
+        val pm = com.omnipixel.shared.PillMotion
+        val c0 = pm.closeCentre(tau0)
+        val tp1 = ((pm.closeCentre(tau) - c0) / (1f - c0).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        if (oldPath) return tp1
+        val w0 = pm.closeWidth(tau0, SW, tile); val w1 = pm.closeWidth(PATH_END_TAU, SW, tile)
+        if (w0 - w1 <= 1f) return tp1
+        val pw = ((w0 - pm.closeWidth(tau, SW, tile)) / (w0 - w1)).coerceIn(0f, 1f)
+        return maxOf(pw, tp1)
+    }
     private var dragShift = 0f
     private var dragShiftV = 0f
     @Volatile private var depthOut = 0f
@@ -2982,7 +3072,7 @@ object AppMotionHooks {
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }

@@ -592,12 +592,17 @@ object PillMotion {
     private val CA = floatArrayOf(2.1500f, 2.1370f, 2.1235f, 2.1094f, 2.0949f, 2.0798f, 2.0642f, 2.0482f, 2.0319f, 2.0154f, 1.9986f, 1.9819f, 1.9653f, 1.9490f, 1.9332f, 1.9182f, 1.9043f, 1.8916f, 1.8804f, 1.8709f, 1.8631f, 1.8569f, 1.8523f, 1.8490f, 1.8467f, 1.8451f, 1.8438f, 1.8424f, 1.8405f, 1.8377f, 1.8340f, 1.8290f, 1.8227f, 1.8151f, 1.8063f, 1.7961f, 1.7848f, 1.7722f, 1.7584f, 1.7432f, 1.7265f, 1.7082f, 1.6880f, 1.6657f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
     private val CC = floatArrayOf(0.0000f, 0.0000f, 0.0000f, 0.0007f, 0.0027f, 0.0055f, 0.0091f, 0.0135f, 0.0188f, 0.0248f, 0.0316f, 0.0391f, 0.0473f, 0.0562f, 0.0657f, 0.0757f, 0.0862f, 0.0970f, 0.1082f, 0.1197f, 0.1314f, 0.1433f, 0.1554f, 0.1677f, 0.1802f, 0.1929f, 0.2058f, 0.2191f, 0.2328f, 0.2469f, 0.2614f, 0.2764f, 0.2920f, 0.3081f, 0.3247f, 0.3419f, 0.3597f, 0.3780f, 0.3968f, 0.4161f, 0.4359f, 0.4562f, 0.4768f, 0.4977f, 0.5188f, 0.5399f, 0.5609f, 0.5815f, 0.6015f, 0.6208f, 0.6392f, 0.6566f, 0.6728f, 0.6878f, 0.7017f, 0.7145f, 0.7264f, 0.7373f, 0.7476f, 0.7573f, 0.7667f, 0.7759f, 0.7850f, 0.7942f, 0.8036f, 0.8134f, 0.8236f, 0.8342f, 0.8452f, 0.8568f, 0.8687f, 0.8808f, 0.8932f, 0.9056f, 0.9180f, 0.9300f, 0.9416f, 0.9525f, 0.9626f, 0.9717f, 0.9796f, 0.9862f, 0.9915f, 0.9953f, 0.9979f, 0.9994f, 0.9999f, 1.0000f)
     const val CLOSE_END_TAU = 370f
+    /** r55: closeWidth runs on above the table's start for tau < 0 (A/B r54close turns it off). */
+    @Volatile @JvmStatic var extendFull = true
     const val CLOSE_ICON_TAU = 170f
     /** On-screen width (px) at [tau]: screen fractions mapped onto this screen while big, icon tiles when small. */
     fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
         // One straight map from the reference's screen (its tile 0.137 -> ours, full -> full): blending two maps
         // (screen fractions while big, tile multiples when small) bent the speed (slow, fast, slow) mid-close.
-        val w = dense(if (r50Land) CW else CW2, tau)
+        val t = if (r50Land) CW else CW2
+        // r55: above the table's 0.90 start (a card let go nearly full size: a hard flick picked up a frame before the lift), the
+        // first slope carries on linearly (negative tau) instead of the close jumping to 0.90 in its first frame (s14 n_hard -87 px).
+        val w = if (tau < 0f && extendFull) t[0] + (t[1] - t[0]) / 4f * tau else dense(t, tau)
         return tile + (screenW - tile) * (w - 0.137f) / 0.863f
     }
     // r17: the reference flick keeps ~the screen's shape (h/w 2.0-2.1, gz frames 0.399-0.469) right up to the icon turn, then
@@ -612,6 +617,8 @@ object PillMotion {
     fun closeCentre(tau: Float): Float = dense(CC, tau)
     /** Where on the curve a card [w] px wide is. */
     fun closeTau0(w: Float, screenW: Float, tile: Float): Float {
+        if (extendFull) { val w0 = closeWidth(0f, screenW, tile); val w1 = closeWidth(-1f, screenW, tile)
+            if (w > w0 && w1 > w0) return (-(w - w0) / (w1 - w0)).coerceAtLeast(-60f) }
         var t = 0f
         while (t < CLOSE_ICON_TAU - 30f && closeWidth(t, screenW, tile) > w) t += 1f
         return t
