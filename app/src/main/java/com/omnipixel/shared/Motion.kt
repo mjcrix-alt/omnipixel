@@ -430,7 +430,11 @@ object PillMotion {
         if (oldTail || ms <= 120f) return ms
         val x = ((ms - 120f) / 60f).coerceAtMost(1f)
         // speed-up eased in: the integral of a smoothstep (x^3 - x^4/2) over the 60 ms ramp, then the full 0.18
-        return ms + 0.18f * 60f * (x * x * x - x * x * x * x / 2f) + 0.18f * (ms - 180f).coerceAtLeast(0f)
+        // r47 (s11/v46/sbs_o1.jpg vs ICE, aligned on the pill's first frame): ours reached full ~15 ms before ICE and squared its
+        // corners ~35 ms before it (ICE: .97 @+214, corners round until ~+240, square ~+255): 1.10x, corners held 20 ms longer.
+        // A/B: r43open.
+        val k = if (Motion.r43Open) 0.18f else 0.10f
+        return ms + k * 60f * (x * x * x - x * x * x * x / 2f) + k * (ms - 180f).coerceAtLeast(0f)
     }
     /** Linear lookup in a table sampled every 4 ms. */
     fun dense(v: FloatArray, ms: Float): Float {
@@ -439,8 +443,8 @@ object PillMotion {
         return v[i] + (v[i + 1] - v[i]) * (x - i)
     }
     /** After reaching full size the card keeps its round corners and lets them go softly (left phone ~+250..+360 ms). */
-    val CORNER_HOLD_MS get() = if (oldTail) 285f else 235f
-    val CORNER_FADE_MS get() = if (oldTail) 110f else 70f
+    val CORNER_HOLD_MS get() = if (oldTail) 285f else if (Motion.r43Open) 235f else 255f
+    val CORNER_FADE_MS get() = if (oldTail) 110f else if (Motion.r43Open) 70f else 80f
 
     /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
     const val CARD_RADIUS = 0.085f

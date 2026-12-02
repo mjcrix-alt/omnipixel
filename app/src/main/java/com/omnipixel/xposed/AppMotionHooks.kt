@@ -2782,11 +2782,13 @@ object AppMotionHooks {
     // r44: the home blur now clears on Ice Universe's schedule (0 at tau ~365, Motion.BLUR_TAU2); its tile hands over to the
     // slot icon as the blur ends (ICE 0.648-0.658 s = tau ~341-351). The slot is under the home blur: shown later, and the face
     // fades once the home is sharp. (A/B r43close: r25-r43 timings.)
-    private val LAND_SHOW_TAU get() = if (Motion.r43Close) 295f else 325f
-    private val LAND_FADE_TAU get() = if (Motion.r43Close) 340f else 356f
+    // r47: with the face fading 356..426 while the slot was still fading in (325..415) both were part-transparent: the icon
+    // dipped darker for ~50 ms at the hand-over (slotlum 129 -> 118 -> 129, s11/v46/ph2). Slot in a little sooner, face out after it.
+    private val LAND_SHOW_TAU get() = if (Motion.r43Close) 295f else 316f
+    private val LAND_FADE_TAU get() = if (Motion.r43Close) 340f else 372f
     private val LAND_FADE_MS = 70f
     /** How much longer the close thread runs for the fade (tau ms past CLOSE_END_TAU + 30). */
-    private val LAND_TAIL get() = if (Motion.r43Close) 15L else 31L
+    private val LAND_TAIL get() = if (Motion.r43Close) 15L else 47L
     /** A/B (r20): nohold = no home-blur hold across close -> launch; noreopen = reopen grows from the slot; nogap = no catch of an open cut by a swipe. */
     private var noHold = false
     private var noReopen = false
