@@ -333,6 +333,7 @@ object AppMotionHooks {
                     pillFrame = null
                     try {
                         if (!Motion.appMotion) return
+                        probePresentOffset()
                         pillFrame = pillGeometry(p.thisObject, (p.args[0] as? Float) ?: return)
                     } catch (t: Throwable) { log("pill open: $t") }
                 }
@@ -353,6 +354,8 @@ object AppMotionHooks {
                         XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
                         t.setAlpha(leash, 1f)
                         applyRim(t, leash, f)
+                        // Paced like the close (see recordOffset): shown at this frame's present time, not raced.
+                        stamp(t, desiredNsForMainFrame())
                         t.apply()
                     }.onFailure { if (!loggedDirect) { loggedDirect = true; log("pill direct: $it") } }
                 }
