@@ -183,7 +183,16 @@ object AppMotionHooks {
                         val fm = frameMs()
                         synchronized(closeLock) {
                             val st = closeTraj[p.thisObject]
-                            if (closeFlushedAt == fm || (st != null && st.appliedAt >= fm)) pending.clear()
+                            // r14: the close thread draws every close frame (it ticks every vsync, paced to that vsync's
+                            // present). The main thread's applies (late ones, out-of-frame ones without a present time at the
+                            // close's start) raced it into SurfaceFlinger and one of the two was lost: a merged frame right
+                            // after a back gesture's release and now and then mid-close (r14 tb1, b1, b2). Its frames still
+                            // compute the geometry Pixel's own state reads. A/B: debug.omnipixel.motion=mainapply.
+                            // Only a timely first frame (in a frame, started within ~6 ms of its vsync) is still the main
+                            // thread's to apply.
+                            val timely = inFrame() && android.os.SystemClock.uptimeMillis() - fm < 6L
+                            val skip = !mainApply && st != null && !noThread && directOn() && (st.appliedAt >= 0L || !timely)
+                            if (skip || closeFlushedAt == fm || (st != null && st.appliedAt >= fm)) pending.clear()
                             else { closeFlushedAt = fm; st?.appliedAt = fm; runCatching { flushDirect() }.onFailure { log("close direct: $it") } }
                         }
                     }
@@ -975,9 +984,20 @@ object AppMotionHooks {
             if (XposedHelpers.callMethod(o, "isEnded") as Boolean) return@runCatching
             val now = nanos / 1_000_000L
             synchronized(closeLock) {
-                if (st.appliedAt < now) {
-                    stepDesiredNs = if (noDesired) 0L else present
-                    val f = closeStep(o, now)
+                // Nothing of the close shown yet (its start came late or outside a frame): its clock starts one frame
+                // back from here, so the first frame on screen is one step on, not two or three (r14b backs: -160).
+                if (st.appliedAt < 0L && !mainApply) st.t0 = now - frameStepMs().toLong()
+                // r14: one frame ahead. A tick applied for this vsync's own present had ~5 ms before SurfaceFlinger
+                // latched it; a tick ~4 ms late (thread jitter) missed it and merged with the next (a held frame
+                // mid-close, r14c b2). The close is a canned curve after release, so each tick also queues the NEXT
+                // vsync's frame for its present: a whole extra frame of margin. The first tick draws both.
+                val stepMs = frameStepMs().toLong()
+                val targets = if (noLookahead) longArrayOf(now) else if (st.appliedAt < 0L) longArrayOf(now, now + stepMs) else longArrayOf(now + stepMs)
+                for (target in targets) {
+                    if (st.appliedAt >= target) continue
+                    val pNs = present + (target - now) * 1_000_000L
+                    stepDesiredNs = if (noDesired) 0L else pNs
+                    val f = closeStep(o, target)
                     val leash = st.leash
                     if (f != null && leash != null && leash.isValid) {
                         android.os.Trace.beginSection("OmniPixel tick apply")
@@ -991,9 +1011,9 @@ object AppMotionHooks {
                             stamp(t, stepDesiredNs)
                             t.apply()
                         } finally { android.os.Trace.endSection() }
-                        st.appliedAt = now
-                        if (trace()) log("trace tick +${now - st.t0} tau=${st.tau.toInt()} off=${presentOffsetNs / 100_000L / 10f}ms")
-                    }
+                        st.appliedAt = target; st.tickOwned = true
+                        if (trace()) log("trace tick +${target - st.t0} tau=${st.tau.toInt()} off=${presentOffsetNs / 100_000L / 10f}ms")
+                    } else { if (trace()) log("trace tick skipped: frame=${f != null} leash=${leash != null} valid=${leash?.isValid}"); break }
                 }
             }
             again = st.tau < com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f
@@ -1502,7 +1522,7 @@ object AppMotionHooks {
         if (trace()) log("trace pill +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()}")
         return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim)
     }
-    private class Traj(val t0: Long, val u0: Float, val p0: Float, var cx: Float, var cy: Float) {
+    private class Traj(var t0: Long, val u0: Float, val p0: Float, var cx: Float, var cy: Float) {
         var ended = false
         @Volatile var icon: CloseIcon? = null
         var iconTried = false
@@ -1516,6 +1536,8 @@ object AppMotionHooks {
         @Volatile var leash: android.view.SurfaceControl? = null; var alpha = 1f
         /** The last vsync whose frame went to the compositor (main thread or the close thread; under closeLock). */
         var appliedAt = -1L
+        /** The close thread has applied a frame: from then on only it applies (see appCloseShape's after hook). */
+        @Volatile var tickOwned = false
     }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private var dragShift = 0f
@@ -1626,13 +1648,15 @@ object AppMotionHooks {
     /** A/B: nopickup = the drag filter runs from the swipe's first move (r11); oldblur = r10's close blur fade. */
     private var noPickup = false
     private var noBridge = false
+    private var mainApply = false
+    private var noLookahead = false
     private var oldBlurFade = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"
         }
         return traceOn
     }
