@@ -535,8 +535,9 @@ object PillMotion {
 
     /** Frosted rim of the pill: width on screen and blur radius (px). */
     const val RIM_PX = 22f
-    /** Its milky white (reference: a light band ~0.02 of the screen wide), per ring of two. */
-    const val RIM_WHITE = 0.16f
+    /** Its milky white (reference: a light band ~0.02 of the screen wide), per ring of two. r28: 0.16 -> 0.26: on dark content
+     *  (Phone in dark mode, s7a/r28_dk1) the band was only +15-20 luma over the home, the reference's ~+65 (s6d/rim_ref1 row 550). */
+    const val RIM_WHITE = 0.26f
     const val RIM_BLUR_PX = 22f
 
     /** Home behind: blur radius on a 1080 px screen (views), wallpaper blur, saturation boost. */

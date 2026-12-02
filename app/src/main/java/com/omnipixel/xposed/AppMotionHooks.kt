@@ -503,6 +503,19 @@ object AppMotionHooks {
                 }
             }).also { check(it.isNotEmpty()) { "onBuildTargetParams not found" } }
         }
+        safely("launcherRecreate") {
+            // r28: the launcher activity is recreated on configuration changes: follow the new one (see launcherRef).
+            XposedBridge.hookAllMethods(XposedHelpers.findClass("com.android.launcher3.Launcher", cl), "onCreate", after { p ->
+                val old = launcherRefRaw?.get()
+                if (old === p.thisObject) return@after
+                launcherRefRaw = java.lang.ref.WeakReference(p.thisObject)
+                if (old == null) return@after
+                log("launcher recreated: home blur and the prepared face start over")
+                removeHomeBlur()
+                preparedFace?.second?.sc?.let { sc -> runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+                preparedFace = null
+            })
+        }
         safely("inputLinger") {
             // r27: taps 150-185 ms after a flick's lift were lost (s6c k1/k3/k4, s6e p4/p5): our early end finishes Pixel's recents
             // transition ~125-135 ms after the lift, the launcher drops its recents input consumer's listener at once
@@ -1065,7 +1078,10 @@ object AppMotionHooks {
         st.tp = tp; st.cxNow = cx; st.cyNow = cy; st.hNow = hD
         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
         val sx = wD / SW; val sy = hD / SH
-        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * (1f - iconKNow)
+        // r28: the frosted rim from ~0.9 wide (full under 0.55, like the open's) instead of 0.65 / 0.35: the reference's card edge
+        // reads as a light band through most of the flight (s6d/rim_ref1 at ~0.5 wide; ours had none until ~0.6). A/B: oldrim.
+        val rimK = (if (oldRim) 1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+            else (1f - ((wD / SW - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * smooth01(el / 80f)) * (1f - iconKNow)
         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
@@ -1712,10 +1728,21 @@ object AppMotionHooks {
     private var pushCollectedAt = 0L
     private var loggedPush = false
     private var loggedRim = false
-    @Volatile private var launcherRef: java.lang.ref.WeakReference<Any>? = null
+    @Volatile private var launcherRefRaw: java.lang.ref.WeakReference<Any>? = null
+    /**
+     * The launcher activity (r28: never a destroyed one). A configuration change (dark mode, wallpaper colours, font size)
+     * recreates it; the old activity stayed referenced here (it was only replaced when null), so the home blur went onto the
+     * dead activity's window and every drag/close after it showed a SHARP home (s7a dk_s1, lt_s1: dock sharpness 4.5 vs 0.4).
+     */
+    private var launcherRef: java.lang.ref.WeakReference<Any>?
+        get() = launcherRefRaw?.takeIf { (it.get() as? android.app.Activity)?.isDestroyed != true }
+        set(v) { launcherRefRaw = v }
+    private fun liveContainer(o: Any?): Any? = o?.takeIf { (it as? android.app.Activity)?.isDestroyed != true }
+    /** r28: the launcher window surface the home blur layer hangs off (a recreated launcher has a new one). */
+    @Volatile private var homeBlurParent: android.view.SurfaceControl? = null
 
     private fun homeIcons(hidden: Boolean = false): List<android.view.View> {
-        val l = launcherRef?.get() ?: depthCtl?.let { runCatching { XposedHelpers.getObjectField(it, "mContainer") }.getOrNull() } ?: return emptyList()
+        val l = launcherRef?.get() ?: liveContainer(depthCtl?.let { runCatching { XposedHelpers.getObjectField(it, "mContainer") }.getOrNull() }) ?: return emptyList()
         val out = ArrayList<android.view.View>()
         fun addFrom(container: Any?) {
             val g = container as? android.view.ViewGroup ?: return
@@ -1793,8 +1820,14 @@ object AppMotionHooks {
     private var homeBlurK = 0f
     private fun homeBlur(k: Float, desiredNs: Long = 0L, zoom: Float = k) { synchronized(closeLock) {
         runCatching {
-            val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return
+            val l = launcherRef?.get() ?: liveContainer(depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") }) ?: return
             val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
+            // r28: the layer (and the zoom) belong to an old launcher window: start over on the current one.
+            val curParent = launcherSurface()
+            if (homeBlurLayer != null && curParent != null && homeBlurParent != null && curParent !== homeBlurParent) {
+                if (trace()) log("trace home blur: launcher window changed")
+                removeHomeBlur()
+            }
             val r = (k * (if (oldBlurFade) Motion.OPEN_HOME_BLUR_PX else Motion.HOME_BLUR_LAYER_PX) * dl.width.coerceAtLeast(1) / 1080f).toInt()
             homeBlurK = k
             if (r <= 0) { removeHomeBlur(); return }
@@ -1829,7 +1862,7 @@ object AppMotionHooks {
                 if (!parent.isValid) return
                 val b = android.view.SurfaceControl.Builder().setName("OmniPixel home blur").setParent(parent).setHidden(false)
                 XposedHelpers.callMethod(b, "setEffectLayer")
-                sc = b.build(); homeBlurLayer = sc
+                sc = b.build(); homeBlurLayer = sc; homeBlurParent = parent
                 t.setLayer(sc, Int.MAX_VALUE)
                 t.setCrop(sc, android.graphics.Rect(0, 0, dl.width, dl.height))
                 // Only this layer: a newer one (the next gesture) must not be cut off by this timer.
@@ -2079,7 +2112,7 @@ object AppMotionHooks {
 
     /** The launcher window's own surface (the home blur and the landing icon hang off it). */
     private fun launcherSurface(): android.view.SurfaceControl? = runCatching {
-        val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return null
+        val l = launcherRef?.get() ?: liveContainer(depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") }) ?: return null
         val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
         val vri = XposedHelpers.callMethod(dl, "getViewRootImpl") ?: return null
         (XposedHelpers.callMethod(vri, "getSurfaceControl") as android.view.SurfaceControl).takeIf { it.isValid }
@@ -2380,6 +2413,8 @@ object AppMotionHooks {
     @Volatile private var noLinger = false
     /** A/B (r27): oldproxy = r24's inverse-zoom mapping of forwarded taps. */
     @Volatile private var oldProxy = false
+    /** A/B (r28): oldrim = the close's rim only under 0.65 wide (full at 0.35), as before r28. */
+    @Volatile private var oldRim = false
 
     /**
      * r20: home blur held across a close and the launch that follows it (parallel animations: the Telegram reference stays
@@ -2489,7 +2524,7 @@ object AppMotionHooks {
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
-            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
+            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
         }
         return traceOn
