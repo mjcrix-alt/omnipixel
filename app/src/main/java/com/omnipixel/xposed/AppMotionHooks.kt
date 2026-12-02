@@ -637,9 +637,18 @@ object AppMotionHooks {
                         // ... and WM's finish hides the home task and the wallpaper (the launch had sent them to the back): the pill
                         // showed on black for a frame (s7a/g7 1565) until the recents start showed them again.
                         launchHome?.takeIf { it.isValid }?.let { t.setVisibility(it, true); t.setAlpha(it, 1f) }
-                        wallSurface?.takeIf { it.isValid }?.let { t.setVisibility(it, true) }
+                        wallSurface?.takeIf { it.isValid }?.let { t.setVisibility(it, true)
+                            // r48: ... and resets its transform: the blurred wallpaper flashed unzoomed for a frame or two (go150 top-strip
+                            // luma 122 -> 175 -> 123, in ~2 of 3 swipes into an open, r43 and r47 alike). Keep the zoom in the same
+                            // transaction. A/B: debug.omnipixel.motion=nogapwall.
+                            val S = homeWallS
+                            if (!noGapWall && !noWallZoom && !oldIconZoom && S > 1.0005f) {
+                                XposedHelpers.callMethod(t, "setMatrix", it, S, 0f, 0f, S)
+                                t.setPosition(it, homeZoomC[0] * (1f - S), homeZoomC[1] * (1f - S))
+                            }
+                        }
                     }
-                    if (trace()) log("trace gap -> launch finish")
+                    if (trace()) log("trace gap -> launch finish wallS=$homeWallS")
                 })
             }.onFailure { log("gap finish hook: $it") }
             val cb = XposedHelpers.findClass("com.android.quickstep.RecentsAnimationCallbacks", cl)
@@ -2090,6 +2099,7 @@ object AppMotionHooks {
     @Volatile private var wallSurface: android.view.SurfaceControl? = null
     @Volatile private var zoomWall: android.view.SurfaceControl? = null
     private var noWallZoom = false
+    @Volatile private var noGapWall = false
 
     private fun resetIcons() {
         if (pushed.isEmpty()) return
@@ -2806,7 +2816,7 @@ object AppMotionHooks {
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
-            Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s; Motion.r43Close = "r43close" in s; Motion.r43Open = "r43open" in s; noWallZoom = "nowallzoom" in s
+            Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s; Motion.r43Close = "r43close" in s; Motion.r43Open = "r43open" in s; noGapWall = "nogapwall" in s; noWallZoom = "nowallzoom" in s
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
