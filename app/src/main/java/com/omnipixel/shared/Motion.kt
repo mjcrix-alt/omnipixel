@@ -126,12 +126,21 @@ object Motion {
      * homezoom.py on the reference flick: zoom 1.18 @tau ~60, 1.10 @170, 1.06 @200, 1.02 @240-285, 1.00 @~300; blur heavy
      * until ~165, about half at ~190, faint by ~285, clear ~300-315). Shares of the full blur / of HOME_ZOOM.
      */
-    private const val TAU_FADE_MS = 330f
+    private const val TAU_FADE_MS = 350f
+    private val BLUR_TAU_R22 = TableCurve(listOf(0f to 1f, 160f to 1f, 175f to 0.75f, 190f to 0.52f, 210f to 0.34f, 235f to 0.22f,
+        260f to 0.14f, 280f to 0.075f, 300f to 0.025f, 315f to 0f, 350f to 0f), TAU_FADE_MS)
+    /**
+     * r29: the last ~20 px went in ~35 ms (10.5 px @280, 3.5 @300, 0 @315): the 7a's dock went from soft to crisp in two frames
+     * (docksharp 1.7 -> 4.7), a visible snap into focus at the end of every close; the reference's sharpness rises evenly to
+     * the end. Perceived clarity ~exp(-r / 7 px) now rises ~evenly over 250..345.
+     */
     private val BLUR_TAU = TableCurve(listOf(0f to 1f, 160f to 1f, 175f to 0.75f, 190f to 0.52f, 210f to 0.34f, 235f to 0.22f,
-        260f to 0.14f, 280f to 0.075f, 300f to 0.025f, 315f to 0f, 330f to 0f), TAU_FADE_MS)
-    fun closeBlurTau(tau: Float): Float = BLUR_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+        260f to 0.13f, 280f to 0.08f, 300f to 0.045f, 320f to 0.02f, 340f to 0.006f, 350f to 0f), TAU_FADE_MS)
+    /** A/B (debug.omnipixel.motion=oldblurtail): r22-r28's blur tail. */
+    @Volatile @JvmStatic var oldBlurTail = false
+    fun closeBlurTau(tau: Float): Float = (if (oldBlurTail) BLUR_TAU_R22 else BLUR_TAU).getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
     private val ZOOM_TAU = TableCurve(listOf(0f to 0.67f, 60f to 0.64f, 100f to 0.55f, 135f to 0.45f, 170f to 0.33f, 200f to 0.2f,
-        220f to 0.13f, 250f to 0.07f, 280f to 0.03f, 310f to 0f, 330f to 0f), TAU_FADE_MS)
+        220f to 0.13f, 250f to 0.07f, 280f to 0.03f, 310f to 0f, 350f to 0f), TAU_FADE_MS)
     fun closeZoomTau(tau: Float): Float = ZOOM_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
     /**
      * r22: zoom share while a card is dragged, for a card [f] of the screen wide (reference flick 0.268-0.333 s: 1.36 at full
@@ -169,6 +178,10 @@ object Motion {
         else 1f + (DRAG_CARD_SCALE - scale) / (DRAG_CARD_SCALE - 0.45f) * 1.17f
     }
     private const val DRAG_CARD_SCALE = 0.68f
+    /** r29: the drag card follows the finger's shift critically damped with this time constant (ramp lag = 2x). */
+    // (s8c, uinput flicks, width from leaving full size to .26: 30 ms .98 .92 .84 .76 .68 .59 .49 .39 .32 .27 per 17 ms, 45 ms
+    // .98 .94 .87 .79 .70 .60 .51 .42 .35 .30; reference .97 .93 .88 .78 .72 .60 .52 .42 .33 .27: between the two.)
+    const val DRAG_FOLLOW_MS = 40f
 
     /** Icon touch feedback (ColorOS): darken by this much while pressed, in / out durations. */
     const val PRESS_DARKEN = 0.35f

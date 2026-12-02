@@ -656,10 +656,21 @@ object AppMotionHooks {
                 // built, then follow from there (the reference's card leaves full size smoothly).
                 val fresh = dragAt == 0L || dt > 200f
                 if (fresh) dragCardSince = 0L
-                val shift = if (d < 4f || (noPickup && fresh)) target
+                val shift = if (d < 4f || (noPickup && fresh)) target.also { dragShiftV = 0f }
                     // (a hair above 0 that still changes with d: Pixel only rebuilds the card when the shift changes)
-                    else if (!noPickup && (fresh || dragCardSince == 0L)) 0.0005f + d * 1e-6f
-                    else dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
+                    else if (!noPickup && (fresh || dragCardSince == 0L)) (0.0005f + d * 1e-6f).also { dragShiftV = 0f }
+                    else if (expLag) dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
+                    else {
+                        // r29: critically damped follow. The first-order lag above starts at its top speed the moment the card is
+                        // picked up (the card left full size at -0.06 width per frame from its first frame); the reference's card
+                        // eases out of full size over ~60 ms (1.0 .97 .93 .88 .78 per 17 ms) and trails the finger more.
+                        val w = 1f / (if (dragFollowMs > 0f) dragFollowMs else com.omnipixel.shared.Motion.DRAG_FOLLOW_MS)
+                        val e = dragShift - target
+                        val c = dragShiftV + w * e
+                        val k = kotlin.math.exp(-w * dt)
+                        dragShiftV = (dragShiftV - c * w * dt) * k
+                        target + (e + c * dt) * k
+                    }
                 dragShift = shift; dragAt = now
                 if (trace()) log("trace drag d=${d.toInt()} stock=${p.result} -> $shift L=${XposedHelpers.getIntField(p.thisObject, "mTransitionDragLength")}")
                 p.result = shift
@@ -2334,6 +2345,7 @@ object AppMotionHooks {
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private const val PATH_END_TAU = 176f
     private var dragShift = 0f
+    private var dragShiftV = 0f
     private var dragAt = 0L
     /** Frame time the current swipe's card was first built (Pixel has the app's leash); 0: not yet. */
     @Volatile private var dragCardSince = 0L
@@ -2493,6 +2505,10 @@ object AppMotionHooks {
     private var noDesired = false
     /** A/B: nopickup = the drag filter runs from the swipe's first move (r11); oldblur = r10's close blur fade. */
     private var noPickup = false
+    /** A/B (r29): explag = the drag card follows with r12's first-order 50 ms lag (hard start) instead of the soft follow. */
+    private var expLag = false
+    /** Tuning: debug.omnipixel.motion=df<ms> overrides Motion.DRAG_FOLLOW_MS (e.g. df45). */
+    private var dragFollowMs = 0f
     private var noBridge = false
     private var mainApply = false
     private var noLookahead = false
@@ -2524,8 +2540,8 @@ object AppMotionHooks {
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
-            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
-            Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
+            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
+            Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
         }
         return traceOn
     }
