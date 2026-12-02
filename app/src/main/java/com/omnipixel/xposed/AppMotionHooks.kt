@@ -84,6 +84,40 @@ object AppMotionHooks {
                 if (!loggedHome) { loggedHome = true; log("open home: $n scale animator(s) -> ${Motion.OPEN_HOME_SCALE} (isAppOpening=${p.args.getOrNull(1)})") }
             }).also { check(it.isNotEmpty()) { "getLauncherContentAnimator not found" } }
         }
+        safely("backCard") {
+            // r18: the back gesture's swipe card (LauncherBackAnimationController.applyTransform, the launcher's own transaction
+            // on the predictive-back leash). At release the close started with no app leash for 1-3 frames (Pixel's spring
+            // only touches it once the transition hands it over: "tick skipped: leash=false"), so the card held. The close
+            // tick now draws on the back leash from its first frame, and the close carries on from the last swipe card
+            // (size, position, speed) like a swipe-up. A/B: debug.omnipixel.motion=oldback.
+            val bc = XposedHelpers.findClass("com.android.quickstep.LauncherBackAnimationController", cl)
+            XposedBridge.hookAllMethods(bc, "applyTransform", after { p ->
+                if (!Motion.appMotion || closeFrame != null) return@after
+                val r = p.args.getOrNull(0) as? android.graphics.RectF ?: return@after
+                val tgt = runCatching { XposedHelpers.getObjectField(p.thisObject, "mBackTarget") }.getOrNull() ?: return@after
+                val leash = runCatching { XposedHelpers.getObjectField(tgt, "leash") as? android.view.SurfaceControl }.getOrNull() ?: return@after
+                if (r.isEmpty) return@after
+                val now = if (inFrame()) frameMs() else android.os.SystemClock.uptimeMillis()
+                val prev = backLast.copyOf()
+                if (now - prev[0].toLong() < 6L && prev[0] > 0f) { backLast[1] = r.width(); backLast[2] = r.centerX(); backLast[3] = r.centerY() }
+                else {
+                    backLast[0] = now.toFloat(); backLast[1] = r.width(); backLast[2] = r.centerX(); backLast[3] = r.centerY()
+                    val dt = (now - prev[0].toLong()).toFloat()
+                    if (prev[0] > 0f && dt in 4f..40f) { backVel[0] = (r.width() - prev[1]) / dt; backVel[1] = (r.centerX() - prev[2]) / dt; backVel[2] = (r.centerY() - prev[3]) / dt }
+                    else { backVel[0] = 0f; backVel[1] = 0f; backVel[2] = 0f }
+                }
+                backLeash = leash
+                // The release bridge (bridgeFrame) also covers the back gesture: after finger-up no swipe card is built until
+                // the shell hands the back over and the close starts (~2 vsyncs, the card held: s4c tb2 "0 0").
+                if (inFrame() && !oldBack) synchronized(closeLock) {
+                    System.arraycopy(backLast, 0, dragLast, 0, 4); System.arraycopy(backVel, 0, dragVel, 0, 3)
+                    dragLeash = leash; bridgeBack = true; bridgeRun = 0
+                    backRadius = (p.args.getOrNull(1) as? Float) ?: -1f
+                    startDragWatch()
+                }
+                if (trace()) log("trace backcard +${now % 100000} w=${r.width().toInt()} cx=${r.centerX().toInt()} cy=${r.centerY().toInt()} v=${"%.2f".format(backVel[0])}")
+            }).also { check(it.isNotEmpty()) { "applyTransform not found" } }
+        }
         safely("appClose") {
             val cfgClass = XposedHelpers.findClass(SPRING_CONFIG, cl)
             val springAnim = XposedHelpers.findClass(SPRING_ANIM, cl)
@@ -723,6 +757,7 @@ object AppMotionHooks {
             val a = dragHist.first(); val z = dragHist.last(); val dt = (z[0] - a[0]).coerceAtLeast(1f)
             dragVel[0] = (z[1] - a[1]) / dt; dragVel[1] = (z[2] - a[2]) / dt; dragVel[2] = (z[3] - a[3]) / dt
         } else { dragVel[0] = 0f; dragVel[1] = 0f; dragVel[2] = 0f }
+        bridgeBack = false; bridgeRun = 0
         dragLast[0] = now.toFloat(); dragLast[1] = w; dragLast[2] = r.centerX(); dragLast[3] = r.centerY()
         if (trace()) log("trace dragcard +${now % 100000} w=${w.toInt()} cx=${r.centerX().toInt()} cy=${r.centerY().toInt()} v=${"%.2f".format(dragVel[0])}")
     }
@@ -1001,9 +1036,9 @@ object AppMotionHooks {
         if (tickFrame(fd)) tickAnim?.get()?.let { scheduleCloseTick(it) }
     }
     /** One close-thread frame at [fd] (see closeTick); true while the close runs on. */
-    private fun tickFrame(fd: android.view.Choreographer.FrameData): Boolean {
-        val nanos = fd.frameTimeNanos
-        val present = recordOffset(fd)
+    private fun tickFrame(fd: android.view.Choreographer.FrameData): Boolean = tickAt(fd.frameTimeNanos, recordOffset(fd))
+    /** [tickFrame] for the vsync at [nanos] presenting at [present]; [onlyNow]: just that vsync's frame (no look-ahead). */
+    private fun tickAt(nanos: Long, present: Long, onlyNow: Boolean = false): Boolean {
         var again = false
         runCatching {
             val o = tickAnim?.get() ?: return@runCatching
@@ -1023,7 +1058,7 @@ object AppMotionHooks {
                 // thread applied a timely first close frame for the vsync before, the first tick queued only the one after
                 // and this vsync showed that first frame again (a held frame, then a 2-step jump: s4a at1/at3, ~1 in 3
                 // untraced flicks, more often the faster the main thread ran).
-                val targets = if (noLookahead) longArrayOf(now) else longArrayOf(now, now + stepMs)
+                val targets = if (noLookahead || onlyNow) longArrayOf(now) else longArrayOf(now, now + stepMs)
                 val half = (frameStepMs() * 0.5f).toLong()
                 for (target in targets) {
                     // (same vsync within half a frame: the main thread's frame times run ~2 ms off this thread's)
@@ -1031,6 +1066,8 @@ object AppMotionHooks {
                     val pNs = present + (target - now) * 1_000_000L
                     stepDesiredNs = if (noDesired) 0L else pNs
                     val f = closeStep(o, target)
+                    // r18: a back gesture's close has no leash of Pixel's yet for its first frames: the back leash is the same.
+                    if (st.leash == null && !oldBack) backLeash?.takeIf { it.isValid && now - backLast[0].toLong() in 0L..400L }?.let { st.leash = it }
                     val leash = st.leash
                     if (f != null && leash != null && leash.isValid) {
                         android.os.Trace.beginSection("OmniPixel tick apply")
@@ -1154,7 +1191,19 @@ object AppMotionHooks {
     }
     private fun bridgeFrame(ft: Long, present: Long) {
         synchronized(closeLock) {
-            if (!dragWatchOn || closeStartedAt > dragWatchFrom) return
+            if (!dragWatchOn) return
+            if (closeStartedAt > dragWatchFrom) {
+                // r18: the close started (out of frame, right after this vsync) but has drawn nothing for it yet: the close
+                // thread draws this vsync's close frame now, else the last card showed twice (s4d tb4/tb8: back releases
+                // whose close began 1 ms after the vsync, just before this check). The next tick carries on.
+                if (oldBack) return
+                val st = tickAnim?.get()?.let { closeTraj[it] } ?: return
+                if (st.appliedAt < 0L && (st.leash != null || backLeash != null)) {
+                    if (trace()) log("trace bridge close +${ft % 100000}")
+                    tickAt(ft * 1_000_000L, present, onlyNow = true)
+                }
+                return
+            }
             // r15: the test is whether this vsync's card has been APPLIED ~5 ms in, not whether the main thread's frame
             // started: a frame that started on time but spent ~10 ms handling finger-up missed SurfaceFlinger's latch
             // just the same (untraced flicks: 4-7 in 11 held a frame at release). Only for a card that moved on the
@@ -1163,7 +1212,8 @@ object AppMotionHooks {
             // bridged a vsync whose card was already up; anything within half a frame is the same vsync)
             val last = dragLast[0].toLong()
             if (ft - last < (frameStepMs() * 0.5f).toLong() || ft - last > (frameStepMs() * 1.6f).toLong()) return
-            if (kotlin.math.abs(dragVel[0]) < 1.5f) return
+            // (a back swipe's card moves slower: -1.4..-2.5 px/ms at release; at most 4 bridged frames in a row)
+            if (kotlin.math.abs(dragVel[0]) < (if (bridgeBack) 0.5f else 1.5f) || bridgeRun >= 4) return
             val leash = dragLeash ?: return
             if (!leash.isValid) return
             val dm = android.content.res.Resources.getSystem().displayMetrics
@@ -1177,8 +1227,9 @@ object AppMotionHooks {
             val t = android.view.SurfaceControl.Transaction()
             XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }, FloatArray(9))
             XposedHelpers.callMethod(t, "setWindowCrop", leash, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-            XposedHelpers.callMethod(t, "setCornerRadius", leash, (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+            XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
             stamp(t, if (noDesired) 0L else present)
+            bridgeRun++
             t.apply()
             dragLast[0] = ft.toFloat(); dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy
             if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000} v=${dragVel[0]}")
@@ -1191,6 +1242,14 @@ object AppMotionHooks {
         return if (frameStep in 4f..40f) frameStep else 11.1f
     }
 
+    /** The back gesture's last swipe card (time, width, cx, cy), its velocity (px/ms) and leash (r18). */
+    private val backLast = FloatArray(4)
+    private val backVel = FloatArray(3)
+    @Volatile private var backLeash: android.view.SurfaceControl? = null
+    /** The bridge is carrying a back swipe's card (else a swipe-up's); bridged frames in a row; Pixel's last back card radius. */
+    @Volatile private var bridgeBack = false
+    @Volatile private var bridgeRun = 0
+    @Volatile private var backRadius = -1f
     /** Last drag frame (time, width, cx, cy) and the card's velocity (px/ms: width, cx, cy). */
     private val dragLast = FloatArray(4)
     private val dragHist = ArrayDeque<FloatArray>()
@@ -1752,12 +1811,13 @@ object AppMotionHooks {
     private var oldBlurFade = false
     private var oldPath = false
     private var oldShape = false
+    private var oldBack = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"; oldPath = v == "oldpath"; oldShape = v == "oldshape"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"; oldPath = v == "oldpath"; oldShape = v == "oldshape"; oldBack = v == "oldback"
         }
         return traceOn
     }
