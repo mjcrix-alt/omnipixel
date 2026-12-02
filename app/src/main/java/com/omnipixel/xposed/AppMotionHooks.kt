@@ -62,7 +62,7 @@ object AppMotionHooks {
                     a.addListener(object : android.animation.AnimatorListenerAdapter() {
                         override fun onAnimationCancel(animation: android.animation.Animator) {
                             if (trace()) log("trace open cancelled +${android.os.SystemClock.uptimeMillis() % 100000}")
-                            if (Motion.appMotion && openTickL?.get() === l) runCatching { startGap() }.onFailure { log("gap: $it") }
+                            if (Motion.appMotion && (openTickL?.get() === l || pendOpen?.l?.get() === l)) runCatching { startGap() }.onFailure { log("gap: $it") }
                         }
                     })
                     if (!loggedOpen) { loggedOpen = true; log("open: ${Motion.OPEN_MS} ms, icon tile held to ~0.3 width, fast blur") }
@@ -552,6 +552,19 @@ object AppMotionHooks {
                 preparedFace = null
             })
         }
+        safely("endTargetBlur") {
+            // r55d (owner: "sometimes the screen stays blurred when swiping in between apps"): a swipe that ends anywhere but HOME
+            // (quick switch to another app, recents, back to the same app) never starts a close, so the drag's home blur and zoom
+            // stayed until the layer's 3 s safety timer, over the recents cards too (the layer tops the launcher window). They now
+            // fade out over 150 ms at the end target. A/B: debug.omnipixel.motion=keepblur.
+            val gs = XposedHelpers.findClass("com.android.quickstep.GestureState", cl)
+            XposedBridge.hookAllMethods(gs, "setEndTarget", after { p ->
+                val tgt = p.args.firstOrNull()?.toString() ?: return@after
+                gestureEndAt = android.os.SystemClock.uptimeMillis()
+                if (trace()) log("trace end target $tgt blur=${homeBlurLayer != null} k=${"%.2f".format(homeBlurK)}")
+                if (tgt != "HOME" && !keepBlur && Motion.appMotion) mainHandler.post { startBlurFadeOut() }
+            })
+        }
         safely("inputLinger") {
             // r27: taps 150-185 ms after a flick's lift were lost (s6c k1/k3/k4, s6e p4/p5): our early end finishes Pixel's recents
             // transition ~125-135 ms after the lift, the launcher drops its recents input consumer's listener at once
@@ -1000,7 +1013,8 @@ object AppMotionHooks {
         val dk = if (Motion.r19Look) ((1f - w / SW) / 0.25f).coerceIn(0f, 1f) else smooth01((1f - w / SW) / 0.1f)
         // r22: the zoom peaks just off full screen and settles back to ~.65 as the card shrinks (Motion.dragZoom).
         val dz = if (Motion.r19Look || tauFadeOff) dk else Motion.dragZoom(w / SW)
-        openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L, maxOf(dz, pk?.get(4) ?: 0f))
+        // (r55d: not while the blur fades out after a non-home end: Pixel keeps building the card as it flies to recents / the app)
+        if (blurFadeOutAt == 0L || gestureEndAt < dragCardSince) { blurFadeOutAt = 0L; openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L, maxOf(dz, pk?.get(4) ?: 0f)) }
         // The card's motion, so the close can carry on at the same speed when the finger lets go: one
         // sample per frame (Pixel builds the card 2-3 times a frame), velocity over the last ~3 frames.
         // Only frame-aligned builds count (finger-up's out-of-frame builds are dropped, see onBuildTargetParams).
@@ -1155,19 +1169,22 @@ object AppMotionHooks {
                 // speed step. Size and centre stay on this one clock (one arc). The time a hard flick gains is used up before the
                 // tile turn, so the landing (hover, blur clearing) plays at its own pace.
                 val r = if (fresh && cw < -0.1f) (dragVel[0] / cw).coerceAtLeast(0f) else if (!fresh) 0.5f else 1f
-                st.r0 = adjustRate(r)
+                // (r55d: the card's own speed is kept exactly at the lift (continuity); only the speed it is carried at is capped)
+                st.r0 = if (r55cRate) adjustRate(r) else r.coerceIn(0f, 4.5f)
                 // The finger's fling (swipe-up only, not a back): the card trails the finger (drag follow) and a hard flick is often
                 // picked up only a frame or two before the lift (s14 n_hard: one card, dragV 0), so the card's speed undersells it.
                 // The clock then catches up with the finger's rate within ~20 ms from the card's own speed (no step at the lift).
                 val fv = closeFlingV
                 val rf = if (fv != null && cw < -0.1f && android.os.SystemClock.uptimeMillis() - closeFlingAt < 150L && now - backLastT > 300L)
                     FLING_K * maxOf(-fv.y, 0f) * (w0 / SW) / -cw else 0f
-                st.rb = maxOf(st.r0, adjustRate(rf))
-                val gainMax = (0.7f * (PATH_END_TAU - it)).coerceAtLeast(0f)
+                // r55d (owner: "snaps home too quick when i hard swipe"): the carried rate eases to at most ~1.8x the curve (was 4.5x:
+                // a hard flick reached the tile ~78 ms after the lift at ~200 px a frame); a faster card is braked onto it in ~20 ms.
+                st.rb = if (r55cRate) maxOf(st.r0, adjustRate(rf)) else boostCap(maxOf(st.r0, rf))
+                val gainMax = ((if (r55cRate) 0.7f else 0.45f) * (PATH_END_TAU - it)).coerceAtLeast(0f)
                 // (slower lifts relax more slowly too: a card let go of gently drifts before it is pulled home; T 62 -> 124 ms at
                 // a quarter of the curve's speed. Hard flicks: at least 30 ms of throw before the brake, 12 braked ~200 -> 10 px per
                 // frame within 4 frames in a simulation.)
-                st.warpT = if (st.rb > 1f) minOf(CLOSE_SPRING_T, gainMax / (2f * (st.rb - 1f)).coerceAtLeast(1e-3f)).coerceAtLeast(30f)
+                st.warpT = if (st.rb > 1f) minOf(CLOSE_SPRING_T, gainMax / (2f * (st.rb - 1f)).coerceAtLeast(1e-3f)).coerceAtLeast(if (r55cRate) 30f else 50f)
                     else CLOSE_SPRING_T / kotlin.math.sqrt(st.r0.coerceAtLeast(0.25f))
                 // The centre carries the finger's momentum on top of the path (same spring: offset dv t e^(-t/T)): the path's own
                 // speed at the lift is the curve's times r0.
@@ -1635,19 +1652,25 @@ object AppMotionHooks {
         }
     }
     /** Binder thread, in Pixel's merge (before it ends the launch). */
+    private class PendOpen(val l: java.lang.ref.WeakReference<Any>, val leash: android.view.SurfaceControl, val at: Long, val g: FloatArray)
+    @Volatile private var pendOpen: PendOpen? = null
+    @Volatile private var noPreGap = false
     private fun startGap() {
         trace()
         if (noGap || noThread) return
-        val l = openTickL?.get() ?: return
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - openTickT0 > com.omnipixel.shared.PillMotion.OPEN_SPAN_MS.toLong() - 20L) return
-        val last = openLast ?: return
-        val lt = openLastT
+        // r55d: cut before the open's first pill frame: the gap starts from that first frame's geometry, at rest.
+        val pd = pendOpen?.takeIf { !noPreGap && now - it.at < 400L && it.l.get() != null && it.l.get() !== openTickL?.get() && it.leash.isValid }
+        val l = pd?.l?.get() ?: openTickL?.get() ?: return
+        if (pd == null && now - openTickT0 > com.omnipixel.shared.PillMotion.OPEN_SPAN_MS.toLong() - 20L) return
+        val last = pd?.g ?: openLast ?: return
+        val lt = if (pd != null) now else openLastT
         if (now - lt > 60L) return
-        val leash = openLeash ?: return
+        val leash = pd?.leash ?: openLeash ?: return
+        if (pd != null) { pendOpen = null; if (trace()) log("trace gap before the first pill frame") }
         val ts = synchronized(taskSurfaces) { taskSurfaces[leash] } ?: run { if (trace()) log("trace gap: no task surface"); return }
         if (!ts.first.isValid) return
-        val prev = openPrev
+        val prev = if (pd != null) null else openPrev
         val dt = (lt - openPrevT).toFloat()
         val v = if (prev != null && dt in 4f..40f) FloatArray(4) { (last[it] - prev[it]) / dt } else FloatArray(4)
         if (gapOpen?.get() === l) return
@@ -2119,7 +2142,7 @@ object AppMotionHooks {
             val a = if (fadeOn) k.coerceIn(0f, 1f) else 1f
             val share = if (fadeOn) Motion.fadeRadius(k) else k
             val r = if (k <= 0.002f) 0 else (share * (if (oldBlurFade) Motion.OPEN_HOME_BLUR_PX else Motion.HOME_BLUR_LAYER_PX) * dl.width.coerceAtLeast(1) / 1080f).toInt()
-            homeBlurK = k; homeBlurFade = fadeOn
+            homeBlurK = k; homeBlurFade = fadeOn; homeBlurAt = android.os.SystemClock.uptimeMillis()
             if (r <= 0) { removeHomeBlur(); return }
             val useRegion = a < 0.999f
             // r20: the home (the launcher's whole window: icons, clock, the blur layer itself) zoomed in about the screen centre.
@@ -2177,6 +2200,7 @@ object AppMotionHooks {
                 // Only this layer: a newer one (the next gesture) must not be cut off by this timer.
                 val mine = sc
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (homeBlurLayer === mine) removeHomeBlur() }, 3000L)
+                mainHandler.removeCallbacks(blurWatchdog); mainHandler.postDelayed(blurWatchdog, 100L)
             }
             if (useRegion) {
                 if (r != homeBlurR || !homeBlurRegion || kotlin.math.abs(a - homeBlurA) >= 0.002f)
@@ -2192,6 +2216,36 @@ object AppMotionHooks {
         }.onFailure { if (!loggedPush) log("home blur: $it") }
     } }
 
+    @Volatile private var keepBlur = false
+    @Volatile private var gestureEndAt = 0L
+    @Volatile private var homeBlurAt = 0L
+    @Volatile private var blurFadeOutAt = 0L
+    private var blurFadeFrom = 0f; private var blurFadeZ = 0f
+    /** r55d: fade the home blur and zoom out (main thread), unless a close, an open or a hold takes the home over meanwhile. */
+    private fun startBlurFadeOut() {
+        if (homeBlurLayer == null || openBlurOn) return
+        blurFadeOutAt = android.os.SystemClock.uptimeMillis(); blurFadeFrom = homeBlurK; blurFadeZ = homeZoomZ
+        mainHandler.removeCallbacks(blurFadeOut); mainHandler.post(blurFadeOut)
+    }
+    private val blurFadeOut = object : Runnable { override fun run() {
+        val at = blurFadeOutAt; if (at == 0L) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (openBlurOn || lastCloseFrame > at || holdActive(now) || homeBlurLayer == null) { blurFadeOutAt = 0L; return }
+        val k = 1f - smooth01((now - at) / 150f)
+        if (k <= 0.01f) { blurFadeOutAt = 0L; removeHomeBlur(); if (trace()) log("trace blur faded out (end target)"); return }
+        homeBlur(blurFadeFrom * k, 0L, blurFadeZ * k)
+        mainHandler.postDelayed(this, 11L)
+    } }
+    /** r55d: a blur layer nothing has refreshed for 300 ms after its gesture ended (no open, close or hold): removed. */
+    private val blurWatchdog = object : Runnable { override fun run() {
+        if (homeBlurLayer == null) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val gestureOver = gestureEndAt >= dragLastT || now - dragLastT > 1500L
+        if (!keepBlur && gestureOver && now - homeBlurAt > 300L && !openBlurOn && !holdActive(now) && now - lastCloseFrame > 300L && blurFadeOutAt == 0L) {
+            if (trace()) log("trace blur watchdog: stale layer removed"); removeHomeBlur(); return
+        }
+        mainHandler.postDelayed(this, 100L)
+    } }
     private fun removeHomeBlur() { synchronized(closeLock) {
         val sc = homeBlurLayer ?: return
         if (trace()) log("trace home blur off " + Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { "${it.methodName}:${it.lineNumber}" })
@@ -2628,6 +2682,14 @@ object AppMotionHooks {
             // to give way (the reference's are ~0.02 out when its pill first shows): that also makes the
             // launcher's heavier frames (redrawing the home every frame) begin here, not with the pill, whose
             // first frame otherwise stayed up for two frames while the pipeline deepened.
+            // r55d: a swipe home before the open's first pill frame (owner: "breaks when i swipe in and out of apps super fast";
+            // s14/chain c3: Opera tapped 40 ms after a flick, swiped 60 ms later) found no gap state: WM's cancel finish showed the
+            // app full screen for a frame and hid the home and wallpaper (black). The open's first-frame pill is kept here so the gap
+            // can start from it (startGap). A/B: debug.omnipixel.motion=nopregap.
+            (leash as? android.view.SurfaceControl)?.let { sc -> val pm0 = com.omnipixel.shared.PillMotion
+                val W0 = win.width().toFloat(); val H0 = win.height().toFloat(); val c0 = pm0.openC(0f); val w0 = W0 * pm0.openW(0f)
+                pendOpen = PendOpen(java.lang.ref.WeakReference(l), sc, android.os.SystemClock.uptimeMillis(), floatArrayOf(w0, H0 * pm0.openH(0f),
+                    icon.centerX() + (win.exactCenterX() - icon.centerX()) * c0, icon.centerY() + (win.exactCenterY() - icon.centerY()) * c0, w0 / 2f)) }
             val pt = (now - prePushT0.getOrPut(l) { now }).toFloat()
             val k = (pt / 40f).coerceIn(0f, 1f)
             pushIcons(icon, 0.3f * k * k * (3f - 2f * k))
@@ -2793,6 +2855,10 @@ object AppMotionHooks {
     private val FLING_K get() = flingK
     @Volatile private var flingK = 1f
     private const val FLING_CATCH_MS = 20f
+    /** r55d: A/B r55c's rate caps (debug.omnipixel.motion=r55crate); rc<x> = the carried rate's asymptote (default 1.8). */
+    @Volatile private var r55cRate = false
+    @Volatile private var rateCap = 1.8f
+    private fun boostCap(r: Float): Float = if (r <= 1.3f) r else 1.3f + (rateCap - 1.3f) * (1f - kotlin.math.exp(-(r - 1.3f) / (rateCap - 1.3f).coerceAtLeast(0.05f)))
     @Volatile private var closeFlingV: android.graphics.PointF? = null
     @Volatile private var closeFlingAt = 0L
     /** AOSP adjustVelocity-style soft cap on the close clock's start rate: linear to 2.5x, then (r - 2.5)^(1/1.4), at most 4.5x. */
@@ -3072,7 +3138,7 @@ object AppMotionHooks {
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; noPreGap = "nopregap" in s; keepBlur = "keepblur" in s; r55cRate = "r55crate" in s; rateCap = s.firstOrNull { it.startsWith("rc") }?.drop(2)?.toFloatOrNull()?.coerceIn(1.3f, 4.5f) ?: 1.8f; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }
