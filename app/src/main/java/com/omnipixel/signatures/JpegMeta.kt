@@ -145,7 +145,33 @@ internal object JpegMeta {
         writeExt()
         val tail = es.lastOrNull()?.end ?: 2
         out.write(enc, tail, enc.size - tail)
-        return out.toByteArray()
+        return out.toByteArray().also { fixMpfPrimarySize(it) }
+    }
+
+    /**
+     * The encoder's MPF entry for the primary image still holds its own size, which no longer
+     * covers the EXIF / extended XMP put back in front of it (~130 KB short). Decoders that split
+     * the file by that size (ffmpeg's jpeg_mpf demuxer) then cut the primary image's last rows (a
+     * green strip). The gainmap's offset is relative to the MPF header, so it stays right; the
+     * primary image ends where the gainmap starts.
+     */
+    private fun fixMpfPrimarySize(b: ByteArray) {
+        runCatching {
+            val mpf = segments(b).firstOrNull { isMpf(b, it) } ?: return
+            val tiff = mpf.payloadStart + 4
+            val le = b[tiff] == 'I'.code.toByte()
+            val bb = ByteBuffer.wrap(b).order(if (le) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+            val ifd = tiff + bb.getInt(tiff + 4)
+            val n = bb.getShort(ifd).toInt() and 0xFFFF
+            for (k in 0 until n) {
+                val e = ifd + 2 + k * 12
+                if ((bb.getShort(e).toInt() and 0xFFFF) != 0xB002 || bb.getInt(e + 4) / 16 < 2) continue
+                val entries = tiff + bb.getInt(e + 8)
+                val second = tiff + bb.getInt(entries + 16 + 8)
+                if (second <= 0 || second >= b.size - 2 || b[second] != 0xFF.toByte() || b[second + 1] != 0xD8.toByte()) return
+                bb.putInt(entries + 4, second)
+            }
+        }.onFailure { CamLog.w("mpf size", it) }
     }
 
     private fun minimalXmp(guid: String) = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">" +

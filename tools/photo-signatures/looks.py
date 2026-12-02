@@ -64,21 +64,51 @@ def wb(enc, r=1.0, g=1.0, b=1.0):
 # ---------------------------------------------------------------------------------------------
 # Looks. Each takes encoded RGB Nx3 in [0,1] and returns encoded RGB.
 
+def max_chroma(L, h, iters=22):
+    """Largest OKLCh chroma at (L, h) that stays inside Display P3 (bisection)."""
+    lo = np.zeros_like(L); hi = np.full_like(L, 0.5)
+    hr = np.radians(h)
+    for _ in range(iters):
+        mid = (lo + hi) / 2
+        lin = oklab_to_lin(np.stack([L, mid * np.cos(hr), mid * np.sin(hr)], -1))
+        ok = (lin.min(-1) >= 0) & (lin.max(-1) <= 1)
+        lo = np.where(ok, mid, lo); hi = np.where(ok, hi, mid)
+    return lo
+
+
+def soft_gamut(L, C, h, knee=0.8):
+    """Chroma above knee x (gamut edge) rolls off smoothly toward the edge instead of clipping:
+    saturated leaves, flowers and skies keep their texture rather than flattening to a channel at 0/1."""
+    cm = np.maximum(max_chroma(np.clip(L, 0, 1), h % 360), 1e-6)
+    u = C / cm
+    over = np.maximum(u - knee, 0)
+    u2 = np.where(u > knee, knee + (1 - knee) * over / (over + (1 - knee)), u)
+    return cm * u2
+
+
 def look_leica(x):
-    """Leica Vibrant (Xiaomi 15), placeholder until fit_lut.py has real pairs: shadows anchored a
-    little deeper than HDR+, rich high-chroma reds/oranges, lush yellow-greens, deep cobalt blues."""
+    """Leica Vibrant (Xiaomi 15), hand-built: shadows anchored deeper than HDR+, rich reds/oranges,
+    lush yellow-greens, deep cobalt blues. v2 (owner: "more vibrancy and colours"): vibrance that
+    lifts muted colours most, a little more saturation and hue-specific punch, with skin tones and
+    near-white highlights protected and a soft roll-off at the gamut edge (no clipped channels)."""
     L, C, h = enc_to_lch(x)
     L2 = tone(L, contrast=0.24, pivot=0.52, shadows=-0.45, highlights=-0.12)
-    C2 = C * 1.16
     red = hue_weight(h, 40, 38)          # reds/oranges
     yg = hue_weight(h, 125, 35)          # yellow-greens
     blue = hue_weight(h, 255, 35)        # blues
-    C2 = C2 * (1 + 0.26 * red + 0.24 * yg + 0.32 * blue)
-    h2 = h + 4 * yg - 5 * blue * (h > 255) + 3 * blue * (h <= 255) * 0  # pull cyan-blues toward cobalt
-    h2 = h2 - 6 * hue_weight(h, 225, 25)  # cyan sky -> cobalt
+    C2 = C * 1.16 * (1 + 0.26 * red + 0.24 * yg + 0.32 * blue)      # v1
+    # v2 extra colour: saturation 1.16 -> 1.24, vibrance (muted colours gain most), more per hue
+    low = 1 - smoothstep(0.03, 0.17, C)
+    extra = (1.24 / 1.16 - 1) + 0.35 * low + 0.02 * red + 0.08 * yg + 0.06 * blue
+    skin = hue_weight(h, 50, 32) * smoothstep(0.30, 0.45, L)          # skin keeps v1's colour
+    extra = extra * (1 - smoothstep(0.78, 0.98, L)) * (1 - 0.85 * skin)  # and so does near-white
+    C2 = C2 * (1 + extra)
+    # cyan-blues toward cobalt (v1 had a 5 degree step at h = 255: now a smooth ramp, no sky contour)
+    h2 = h + 4 * yg - 5 * blue * smoothstep(243, 267, h) - 6 * hue_weight(h, 225, 25)
     L2 = L2 - 0.035 * blue * smoothstep(0.2, 0.7, L) - 0.015 * red * smoothstep(0.3, 0.8, L)
     # keep near-neutrals neutral
     C2 = np.where(C < 0.012, C * (1 + (C2 / np.maximum(C, 1e-6) - 1) * C / 0.012), C2)
+    C2 = soft_gamut(L2, C2, h2, knee=0.8)
     return gamut_compress(lch_to_enc(L2, C2, h2))
 
 
@@ -91,6 +121,9 @@ def look_dirty(x):
     # Tone -50: flatter mid contrast, but Leica's anchored blacks stay
     L2 = tone(L, contrast=-0.30, pivot=0.5, shadows=-0.05, highlights=-0.1)
     L2 = L2 - 0.02 * (1 - smoothstep(0.0, 0.25, L2))
+    # Deep Leica blacks: pull the toe back down so Tone -50 flattens the mids, not the blacks (the
+    # Pixel's lifted HDR+ shadows otherwise read as a faded phone photo): grey 0.1 -> L 0.243, was 0.268
+    L2 = L2 - 0.04 * (1 - smoothstep(0.05, 0.45, L)) * smoothstep(0.0, 0.08, L)
     # Leica Authentic base: slightly muted greens and cyans, warm skin kept
     C2 = C * (1 - 0.10 * hue_weight(h, 140, 45) - 0.08 * hue_weight(h, 205, 30))
     return gamut_compress(lch_to_enc(np.clip(L2, 0, 1), C2, h))
@@ -101,17 +134,23 @@ def look_koda(x):
     Warmth +100 (strong amber / golden brown), Hue -5, Highlights -36, Shadows +30 (milky).
     Grain Low, Sharpness -35, Vignette +10 are spatial (JSON)."""
     # Negative base: soft shoulder, lifted toe, a touch of orange-mask warmth in the shadows
+    L0, C0, h0 = enc_to_lch(x)
     y = wb(x, 1.13, 1.035, 0.78)          # Warmth +100
     L, C, h = enc_to_lch(y)
     L2 = tone(L, contrast=-0.38, pivot=0.48, shadows=0.30, highlights=-0.36)
     L2 = 0.045 + (0.965 - 0.045) * L2     # milky blacks, no paper white
-    C2 = C * 0.86                          # Colour -9 + negative base
-    h2 = h - 5                             # Hue -5
+    # Kodachrome keeps its deep blue skies: blues of the original (that had colour) are spared the
+    # amber cast and turned back from the cyan the warm WB pushes them to (before: sky chroma x0.45,
+    # hue -44 degrees, i.e. a grey-teal sky; now x0.98, -8)
+    sky = hue_weight(h0, 250, 55) * smoothstep(0.02, 0.08, C0)
+    C2 = C * 0.86 * (1 + 0.7 * sky)       # Colour -9 + negative base
+    h2 = h - 5 + 25 * sky                 # Hue -5
     # golden-brown cast in the low mids, amber highlights
     cast_a, cast_b = 0.012, 0.030
     w = 1 - smoothstep(0.15, 0.85, L2)
-    lab_a = C2 * np.cos(np.radians(h2)) + cast_a * (0.5 + 0.5 * w)
-    lab_b = C2 * np.sin(np.radians(h2)) + cast_b * (0.6 + 0.4 * w)
+    k = 1 - 0.85 * sky
+    lab_a = C2 * np.cos(np.radians(h2)) + cast_a * (0.5 + 0.5 * w) * k
+    lab_b = C2 * np.sin(np.radians(h2)) + cast_b * (0.6 + 0.4 * w) * k
     C3 = np.hypot(lab_a, lab_b); h3 = np.degrees(np.arctan2(lab_b, lab_a)) % 360
     return gamut_compress(lch_to_enc(L2, C3, h3))
 
@@ -160,14 +199,14 @@ LOOKS = [
          grain=dict(amount=0.0, size=1.0, chroma=0.0),
          soften=dict(sigma=0.0, amount=0.0), sharpen=dict(sigma=0.0, amount=0.0),
          vignette=dict(amount=0.10, radius=0.78, softness=0.6)),
-    dict(id='dirty', name='DirtyArse Leica', fn=look_dirty, hdr=True,
+    dict(id='dirty', name='DirtyArse Leica', fn=look_dirty, hdr=False,   # film-like: an SDR print, no Pixel HDR gainmap
          source='Samuel Nam · Xiaomi Leica custom style',
          # Noise 60: heavy 35 mm luminance grain; Sharpness -2: a whisper of softening
          grain=dict(amount=0.060, size=1.35, chroma=0.0),
          soften=dict(sigma=0.9, amount=0.18), sharpen=dict(sigma=0.0, amount=0.0),
          vignette=dict(amount=0.0, radius=0.8, softness=0.6),
          indoor=dict(strength=0.45, evLow=6.5, evHigh=9.0)),
-    dict(id='koda', name='Kodachrome Fuji', fn=look_koda, hdr=True,
+    dict(id='koda', name='Kodachrome Fuji', fn=look_koda, hdr=False,   # film: no Pixel HDR gainmap
          source='Samuel Nam · vivo OriginOS film style',
          # Grain Low, Sharpness -35 (noticeable micro-softening), Vignette +10
          grain=dict(amount=0.022, size=1.1, chroma=0.0),
@@ -182,12 +221,47 @@ LOOKS = [
          sharpen=dict(sigma=1.1, amount=0.85),
          vignette=dict(amount=0.06, radius=0.8, softness=0.6),
          shadowChroma=dict(amount=0.028, size=1.0, pivot=0.35),
+         # small 2007 zoom lens: lateral CA, red/blue fringes toward the corners (~2.7 px at 8 MP)
+         chromaticAberration=dict(px=1.2),
          downscaleLong=3264, jpegQuality=84),
 ]
 
 
 def build_table(fn, n=N):
     return np.clip(fn(lattice(n)), 0, 1)
+
+
+# ---------------------------------------------------------------------------------------------
+# Viewfinder approximation. Pixel Camera's preview is zero-copy, so the live look is a SurfaceFlinger
+# per-layer colour transform: out = M * in + o (3x3 + offset), which SurfaceFlinger applies either
+# to the encoded signal or to linear light depending on the device's composition path. Both are
+# fitted here, on the colour distribution of real Pixel photos (vf_content.npz: a 32^3 histogram of
+# 61 Pixel 7a / 9 Pro / 10 Pro samples, colours only), minimising OKLab error rather than RGB error:
+# an unweighted fit over the RGB cube is dominated by gamut-edge colours and came out desaturating.
+
+VF_CONTENT = os.path.join(HERE, 'vf_content.npz')
+
+
+def _vf_model(p, rgb, space):
+    M = p[:9].reshape(3, 3); o = p[9:]
+    if space == 'enc':
+        return np.clip(rgb @ M.T + o, 0, 1)
+    return np.clip(oetf(np.clip(eotf(rgb) @ M.T + o, 0, 1)), 0, 1)
+
+
+def viewfinder_fit(table, n=N):
+    """{'enc': {'m': row-major 3x3, 'o': [3]}, 'lin': {...}} for SurfaceFlinger's colour transform."""
+    from scipy.optimize import least_squares
+    c = np.load(VF_CONTENT)
+    rgb = c['rgb'].astype(np.float64); sw = np.sqrt(c['w'].astype(np.float64))[:, None]
+    lab = lambda e: lin_to_oklab(eotf(np.clip(e, 0, 1)))
+    tgt = lab(apply_cube(rgb[None], table, n)[0])
+    out = {}
+    for space in ('enc', 'lin'):
+        r = least_squares(lambda p: ((lab(_vf_model(p, rgb, space)) - tgt) * sw).ravel(),
+                          np.r_[np.eye(3).ravel(), 0, 0, 0], method='trf', x_scale=0.1)
+        out[space] = dict(m=[round(float(v), 5) for v in r.x[:9]], o=[round(float(v), 5) for v in r.x[9:]])
+    return out
 
 
 def effects_json(lk):
@@ -197,6 +271,10 @@ def effects_json(lk):
              downscaleLong=lk.get('downscaleLong', 0), jpegQuality=lk.get('jpegQuality', 97))
     if 'indoor' in lk:
         j['indoor'] = lk['indoor']   # dim scenes (EXIF EV100) ease the look toward indoor.strength
+    if 'chromaticAberration' in lk:
+        j['chromaticAberration'] = lk['chromaticAberration']
+    if 'viewfinder' in lk:
+        j['viewfinder'] = lk['viewfinder']
     return j
 
 
@@ -222,13 +300,14 @@ def main():
             t = build_table(lk['fn'])
         if not cube_in:
             write_cube(os.path.join(CUBES, lk['id'] + '.cube'), t, N, lk['name'])
+        lk['viewfinder'] = viewfinder_fit(np.clip(t, 0, 1))
         if not a.no_assets:
             write_bin(os.path.join(ASSETS, lk['id'] + '.lut'), t, N)
-            with open(os.path.join(ASSETS, lk['id'] + '.json'), 'w') as f:
+            with open(os.path.join(ASSETS, lk['id'] + '.json'), 'w', newline='\n') as f:
                 json.dump(effects_json(lk), f, indent=1)
         print('wrote', lk['id'])
     if not a.no_assets:
-        with open(os.path.join(ASSETS, 'index.json'), 'w') as f:
+        with open(os.path.join(ASSETS, 'index.json'), 'w', newline='\n') as f:
             json.dump(dict(version=1, maxZoom=MAX_ZOOM, mainFocal35=MAIN_FOCAL35, looks=[l['id'] for l in LOOKS]), f, indent=1)
 
 

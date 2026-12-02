@@ -76,6 +76,8 @@ object PhotoSignatures {
         StillHook.enabledCache = enabled
         Viewfinder.wanted = enabled
         Viewfinder.diagScale = if (CamConfig.debug(c)) runCatching { Settings.Global.getString(c.contentResolver, "omnipixel_photo_signatures_vfdiag")?.toFloat() }.getOrNull() ?: 0f else 0f
+        Viewfinder.diagTarget = if (CamConfig.debug(c)) runCatching { Settings.Global.getString(c.contentResolver, "omnipixel_photo_signatures_vftarget") }.getOrNull() ?: "" else ""
+        Viewfinder.setSpace(runCatching { Settings.Global.getString(c.contentResolver, Viewfinder.SPACE_KEY) }.getOrNull())
         CamLog.i("enabled=$enabled")
     }
 

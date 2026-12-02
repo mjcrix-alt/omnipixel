@@ -32,6 +32,8 @@ data class SignatureFx(
     val strength: Float = 1f,
     /** Dim scenes (indoors, night): the look eases to [indoorStrength] at EV100 <= [indoorEvLow], full at >= [indoorEvHigh]. */
     val indoorStrength: Float = 1f, val indoorEvLow: Float = 6.5f, val indoorEvHigh: Float = 9f,
+    /** Lateral chromatic aberration: red/blue shift at the image corners, pixels at a 1080-px short side. */
+    val caPx: Float = 0f,
 ) {
     /** 0..1 multiplier for a scene of [ev] (EV100 from EXIF; null = unknown, full look). */
     fun sceneK(ev: Float?): Float {
@@ -48,7 +50,7 @@ data class SignatureFx(
         fun parse(o: JSONObject): SignatureFx {
             fun obj(k: String) = o.optJSONObject(k) ?: JSONObject()
             val g = obj("grain"); val s = obj("soften"); val sh = obj("sharpen"); val v = obj("vignette")
-            val c = obj("shadowChroma"); val ind = obj("indoor")
+            val c = obj("shadowChroma"); val ind = obj("indoor"); val ca = obj("chromaticAberration")
             return SignatureFx(
                 g.optDouble("amount", 0.0).toFloat(), g.optDouble("size", 1.0).toFloat(), g.optDouble("chroma", 0.0).toFloat(),
                 s.optDouble("sigma", 0.0).toFloat(), s.optDouble("amount", 0.0).toFloat(),
@@ -59,13 +61,20 @@ data class SignatureFx(
                 o.optDouble("strength", 1.0).toFloat().coerceIn(0f, 3f),
                 ind.optDouble("strength", 1.0).toFloat().coerceIn(0f, 1f),
                 ind.optDouble("evLow", 6.5).toFloat(), ind.optDouble("evHigh", 9.0).toFloat().let { if (it <= ind.optDouble("evLow", 6.5).toFloat()) ind.optDouble("evLow", 6.5).toFloat() + 0.1f else it },
+                ca.optDouble("px", 0.0).toFloat().coerceIn(0f, 6f),
             )
         }
     }
 }
 
-/** A loaded look: [lut] = n^3 RGB float16 (r fastest), ready for a GL_RGB16F 3D texture. */
-class Look(val id: String, val name: String, val hdr: Boolean, val fx: SignatureFx, val lutSize: Int, val lut: ByteBuffer)
+/**
+ * A loaded look: [lut] = n^3 RGB float16 (r fastest), ready for a GL_RGB16F 3D texture.
+ * [vfEnc] / [vfLin]: the viewfinder's colour transform fitted offline by looks.py (12 floats: row-major
+ * 3x3 then offset) for SurfaceFlinger applying it to encoded values / to linear light; null when the
+ * LUT came from an override .cube (the viewfinder then fits it on the phone).
+ */
+class Look(val id: String, val name: String, val hdr: Boolean, val fx: SignatureFx, val lutSize: Int, val lut: ByteBuffer,
+           val vfEnc: FloatArray? = null, val vfLin: FloatArray? = null)
 
 /**
  * Looks bundled in the module APK (assets/signatures, made by tools/photo-signatures/looks.py), with
@@ -164,7 +173,12 @@ object SignatureStore {
             val json = JSONObject(String(override(ctx, "$id.json") ?: asset("$id.json") ?: return null))
             val cube = override(ctx, "$id.cube")
             val (n, buf) = if (cube != null) parseCube(cube) else parseBin(asset(json.optString("lut", "$id.lut")) ?: return null)
-            Look(id, json.optString("name", builtIn[id] ?: id), json.optBoolean("hdr", true), SignatureFx.parse(json), n, buf)
+            fun vf(space: String): FloatArray? = if (cube != null) null else json.optJSONObject("viewfinder")?.optJSONObject(space)?.let { o ->
+                val m = o.optJSONArray("m"); val off = o.optJSONArray("o")
+                if (m == null || off == null || m.length() != 9 || off.length() != 3) null
+                else FloatArray(12) { i -> (if (i < 9) m.getDouble(i) else off.getDouble(i - 9)).toFloat() }
+            }
+            Look(id, json.optString("name", builtIn[id] ?: id), json.optBoolean("hdr", true), SignatureFx.parse(json), n, buf, vf("enc"), vf("lin"))
         }.onFailure { CamLog.w("load look $id", it) }.getOrNull() ?: return null
         cache[id] = look
         CamLog.i("look $id loaded (${look.lutSize}^3) in ${(System.nanoTime() - t0) / 1_000_000} ms")

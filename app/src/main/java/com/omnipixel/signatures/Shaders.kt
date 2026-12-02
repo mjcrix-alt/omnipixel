@@ -105,10 +105,17 @@ vec3 lookFinish(vec3 c, vec2 px) {
 """ + CORE + """
 uniform sampler2D uSrc;
 uniform vec2 uOrigin;   // full-image pixel of this target's (0,0)
+uniform float uCA;      // lateral chromatic aberration: red scaled out, blue in, by this x distance from centre
 in vec2 vUv;
 layout(location = 0) out vec4 o;
 void main() {
-  vec3 c = lookLut(texture(uSrc, vUv).rgb);
+  vec3 s = texture(uSrc, vUv).rgb;
+  if (uCA > 0.0) {
+    vec2 d = (uOrigin + gl_FragCoord.xy - 0.5 * uFull) * uCA / vec2(textureSize(uSrc, 0));
+    s.r = texture(uSrc, vUv - d).r;   // red drawn from nearer the centre: red image magnified
+    s.b = texture(uSrc, vUv + d).b;
+  }
+  vec3 c = lookLut(s);
 #if FINISH
   c = lookFinish(c, uOrigin + gl_FragCoord.xy);
 #endif

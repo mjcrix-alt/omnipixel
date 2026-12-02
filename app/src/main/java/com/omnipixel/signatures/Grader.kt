@@ -140,6 +140,7 @@ internal object Grader {
         check(out.compress(Bitmap.CompressFormat.JPEG, look?.fx?.jpegQuality ?: 97, enc)) { "compress failed" }
         val thumb = JpegMeta.exifThumbSize(orig)?.let { (tw, th) ->
             val tb = Bitmap.createScaledBitmap(out, tw, th, true)
+            if (tb !== out) tb.gainmap = null   // the EXIF thumbnail stays a plain JPEG (the scaled copy kept the gainmap: a JPEG/R inside EXIF)
             ByteArrayOutputStream().also { s -> tb.compress(Bitmap.CompressFormat.JPEG, 85, s); tb.recycle() }.toByteArray()
         }
         out.recycle()
@@ -160,7 +161,9 @@ internal object Grader {
         val scale = min(W, H) / 1080f
         val sigma = fx.blurSigma * scale
         val blur = fx.needsBlur && sigma > 0.3f
-        val margin = if (blur) ceil(sigma * 3f).toInt() + 2 else 0
+        val caPx = fx.caPx * scale
+        val margin = max(if (blur) ceil(sigma * 3f).toInt() + 2 else 0, if (caPx > 0f) ceil(caPx).toInt() + 2 else 0)
+        val caK = if (caPx > 0f) caPx / (0.5f * kotlin.math.hypot(W.toFloat(), H.toFloat())) else 0f
         val stripH = min(H, max(256, (6_000_000 / W)))   // ~6 MP per strip
         val texH = min(stripH + 2 * margin, H)
         val src = Tex.new2d()
@@ -193,7 +196,7 @@ internal object Grader {
                 val pa = if (blur) progA2!! else progA!!
                 pa.use(); pa.m4("uTex", flipTex); pa.i("uSrc", 0)
                 pa.lookUniforms(look, 1, W.toFloat() to H.toFloat(), scale, seed, still = true, mix = curMix, fxK = curFxK)
-                pa.f2("uOrigin", 0f, top.toFloat())
+                pa.f2("uOrigin", 0f, top.toFloat()); pa.f("uCA", caK)
                 pa.draw()
                 if (blur) {
                     val sub = floatArrayOf(1f, 0f, 0f, 0f, 0f, th.toFloat() / texH, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
