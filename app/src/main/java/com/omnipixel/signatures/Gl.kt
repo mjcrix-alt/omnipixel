@@ -153,7 +153,7 @@ internal fun Prog.lookUniforms(look: Look, lutUnit: Int, full: Pair<Float, Float
                                 mix: Float = look.fx.strength, fxK: Float = 1f) {
     val fx = look.fx
     i("uLut", lutUnit); f("uLutN", look.lutSize.toFloat()); f("uMix", mix)
-    u("uSeed", seed)
+    f("uSeedF", (seed and 1023).toFloat())
     f("uGrain", if (still) fx.grain * fxK else 0f)
     f("uGrainScale", fx.grainSize * scale)
     f("uChroma", if (still) fx.chromaNoise * fxK else 0f)

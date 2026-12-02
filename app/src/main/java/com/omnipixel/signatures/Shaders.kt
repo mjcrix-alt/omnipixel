@@ -23,7 +23,7 @@ precision highp sampler3D;
 uniform sampler3D uLut;
 uniform float uLutN;
 uniform float uMix;         // look strength: 0 = untouched, 1 = as designed, >1 = stronger
-uniform uint uSeed;
+uniform float uSeedF;     // noise stream, 0..1023
 uniform float uGrain;        // encoded units at mid-grey
 uniform float uGrainScale;   // grain cell in pixels of this image
 uniform float uChroma;       // RGB shadow noise
@@ -54,25 +54,27 @@ vec3 lookHdr(vec3 lin) {
   float k = max(1.0, max(lin.r, max(lin.g, lin.b)));
   return eotf(lookLut(oetf(lin / k))) * k;
 }
-uint pcg(uint v) {
-  uint s = v * 747796405u + 2891336453u;
-  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-  return (w >> 22u) ^ w;
+// Float-only hash (Dave Hoskins' "hash without sine"). The earlier uint PCG hash was miscompiled by the
+// 7a's Mali-G710 driver: the grain had a large negative mean (DirtyArse / Kodachrome stills ~0.25
+// darker, navy skies) and, in the soften / sharpen pass, turned the whole photo black.
+float h12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
-float u01(uvec2 p, uint seed) { return float(pcg(p.x ^ pcg(p.y ^ pcg(seed)))) * (1.0 / 4294967296.0); }
-// ~N(0,1) from four uniforms
-float gauss(uvec2 p, uint seed) {
-  return (u01(p, seed) + u01(p, seed + 101u) + u01(p, seed + 211u) + u01(p, seed + 307u) - 2.0) * 1.7320508;
+// ~N(0,1) from four uniforms at lattice cell [cell], stream [s]
+float gauss(vec2 cell, float s) {
+  return (h12(cell + vec2(s, 0.37)) + h12(cell + vec2(0.71, s + 17.0)) + h12(cell + vec2(s + 41.0, 29.3))
+        + h12(cell + vec2(53.9, s + 71.0)) - 2.0) * 1.7320508;
 }
 // value noise on a lattice of [scale] pixels: film grain that scales with resolution
-float grainAt(vec2 px, float scale, uint seed) {
+float grainAt(vec2 px, float scale, float seed) {
   vec2 q = px / max(scale, 0.5);
   vec2 i = floor(q);
   vec2 f = q - i;
   f = f * f * (3.0 - 2.0 * f);
-  uvec2 b = uvec2(ivec2(i) + 65536);
-  float a = gauss(b, seed), b1 = gauss(b + uvec2(1u, 0u), seed);
-  float c = gauss(b + uvec2(0u, 1u), seed), d = gauss(b + uvec2(1u, 1u), seed);
+  float a = gauss(i, seed), b1 = gauss(i + vec2(1.0, 0.0), seed);
+  float c = gauss(i + vec2(0.0, 1.0), seed), d = gauss(i + vec2(1.0, 1.0), seed);
   // bilinear blending shrinks variance; rescale toward unit
   return mix(mix(a, b1, f.x), mix(c, d, f.x), f.y) * 1.35;
 }
@@ -86,11 +88,11 @@ vec3 lookFinish(vec3 c, vec2 px) {
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   if (uGrain > 0.0) {
     float w = 0.3 + 0.7 * 4.0 * l * (1.0 - l);
-    c += grainAt(px, uGrainScale, uSeed) * uGrain * w;
+    c += grainAt(px, uGrainScale, uSeedF) * uGrain * w;
   }
   if (uChroma > 0.0) {
-    uvec2 p = uvec2(ivec2(floor(px / max(uChromaScale, 1.0))) + 65536);
-    vec3 n = vec3(gauss(p, uSeed + 11u), gauss(p, uSeed + 23u), gauss(p, uSeed + 37u));
+    vec2 p = floor(px / max(uChromaScale, 1.0));
+    vec3 n = vec3(gauss(p, uSeedF + 111.0), gauss(p, uSeedF + 223.0), gauss(p, uSeedF + 337.0));
     n -= dot(n, vec3(0.2126, 0.7152, 0.0722));      // chroma only
     c += n * uChroma * (1.0 - smoothstep(0.0, uChromaPivot, l));
   }
