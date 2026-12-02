@@ -507,7 +507,7 @@ object AppMotionHooks {
                 // Close with our icon face: the app fades out under it (Pixel's own alpha is held at 1).
                 if (cf != null) {
                     val sf = XposedHelpers.getObjectField(p.thisObject, "mSurface")
-                    if (cf.icon != null && sf is android.view.SurfaceControl && (faces.containsKey(sf) || (directOn() && cf.icon.sc != null && mine(p) != null))) p.args[0] = 1f - cf.iconK
+                    if (cf.icon != null && sf is android.view.SurfaceControl && (faces.containsKey(sf) || (directOn() && cf.icon.sc != null && mine(p) != null))) p.args[0] = appUnderFace(cf.iconK)
                     redirect(p) { it.alpha = p.args[0] as Float }
                 }
                 else if (!openSkip(p)) redirect(p) { it.alpha = p.args[0] as Float }
@@ -1204,6 +1204,7 @@ object AppMotionHooks {
         if (!oldLand) {
             frame.faceOnBlur = st.earlyEnded
             frame.faceA = 1f - smooth01((tau - LAND_FADE_TAU) / LAND_FADE_MS)
+            frame.faceBlurK = 1f - smooth01((tau - (LAND_SHOW_TAU - 50f)) / 45f)
             if (tau >= LAND_SHOW_TAU && !st.slotShown) { st.slotShown = true; mainHandler.post { st.slot?.get()?.let { v -> v.animate().cancel(); v.animate().alpha(1f).setDuration(90L).setInterpolator(null).start() } } }
         }
         st.frame?.let { pf -> st.prevPill = pf.pill; st.prevAt = st.frameAt }
@@ -1418,7 +1419,7 @@ object AppMotionHooks {
                             XposedHelpers.callMethod(t, "setMatrix", leash, f.matrix, FloatArray(9))
                             XposedHelpers.callMethod(t, "setWindowCrop", leash, f.crop)
                             XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
-                            t.setAlpha(leash, if (f.icon?.sc != null) 1f - f.iconK else st.alpha)
+                            t.setAlpha(leash, if (f.icon?.sc != null) appUnderFace(f.iconK) else st.alpha)
                             runCatching { applyRim(t, leash, f); applyIconFace(t, leash, f) }.onFailure { if (!loggedRim) { loggedRim = true; log("rim: $it") } }
                             stamp(t, stepDesiredNs)
                             t.apply()
@@ -2078,6 +2079,8 @@ object AppMotionHooks {
         var faceA = 1f
         /** r25: after the early end the face is layered on the home blur layer, not on the app's (detached) leash. */
         var faceOnBlur = false
+        /** r38: share of the face's backdrop blur (off before the slot icon shows under it: it blurred the slot's glyph). */
+        var faceBlurK = 1f
     }
 
     /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
@@ -2169,10 +2172,32 @@ object AppMotionHooks {
             d.draw(pic.beginRecording(b, b)); pic.endRecording()
             d.alpha = a; d.colorFilter = cf; d.bounds = old }
         val parent = launcherSurface() ?: return
-        Thread({ runCatching { makeFace(pic, b, parent)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
+        val tileRgb = faceTileRgb(v.context)
+        Thread({ runCatching { makeFace(pic, b, parent, tileRgb)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
     }.onFailure { log("icon face: $it") } }
 
-    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl): CloseIcon? {
+    /**
+     * r38: the glass tile's colour. On the 7a (Mt Fuji wallpaper) the slot icons read ~(84,143,210): ~65% of a light blue
+     * (~124,179,255) over the blurred home. Not the drawable's own lavender (e4dfff, drawn alone = system_accent1_100: the
+     * glass brightens the wallpaper behind it, which a lavender tint can't do with plain alpha blending). So: the wallpaper's
+     * primary hue as a light pastel (saturation 0.5, value 1: 7cb3ff-ish for this wallpaper). fc<RRGGBB> overrides it.
+     */
+    private fun faceTileRgb(ctx: android.content.Context): Int {
+        faceRgbOverride?.let { return it }
+        val prim = runCatching { android.app.WallpaperManager.getInstance(ctx).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() }.getOrNull()
+        val rgb = if (prim == null) 0xFF7CB3FF.toInt() else {
+            val hsv = FloatArray(3); android.graphics.Color.colorToHSV(prim, hsv)
+            hsv[1] = if (hsv[1] < 0.08f) hsv[1] else FACE_TILE_SAT; hsv[2] = 1f
+            android.graphics.Color.HSVToColor(hsv)
+        }
+        if (!loggedPal) { loggedPal = true; log("face tile: wallpaper primary ${prim?.let { Integer.toHexString(it) }} -> ${Integer.toHexString(rgb)}") }
+        return rgb
+    }
+    private var loggedPal = false
+    @Volatile private var faceRgbOverride: Int? = null
+    private const val FACE_TILE_SAT = 0.5f
+
+    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int): CloseIcon? {
         val hw = android.graphics.Bitmap.createBitmap(pic, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val ib = hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
         // The opaque tile inside the drawable (it has a transparent margin) and its corner radius.
@@ -2191,7 +2216,9 @@ object AppMotionHooks {
         val br = android.graphics.Color.red(bg); val bgG = android.graphics.Color.green(bg); val bb = android.graphics.Color.blue(bg)
         // r20: the landing face is the home icon itself (reference: the real, opaque icon tile lands ~1.3x); r19: a pale glass tint.
         // (r22: the tile is opaque in the bitmap; the layer's alpha is capped at FACE_LAYER_ALPHA, see applyIconFace)
-        val tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else 1f) * 255).toInt()
+        // (r38: the glass tile: [faceTileA] of the tile colour over the face layer's own backdrop blur, see oldFace)
+        val tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else if (oldFace) 1f else faceTileA) * 255).toInt()
+        val fill = if (oldFace || Motion.r19Look) bg else tileRgb
         // Only the glyph inside the tile counts: the tile's own edge (its rim highlight / antialiasing) drew a
         // faint rounded square inside the landing stadium. Inside = the tile inset by a few px.
         val e = 0.04f * tileW; val x0 = l + e; val x1 = b - l - e; val y0 = t + e; val y1 = b - t - e; val rr = (r - e).coerceAtLeast(0f)
@@ -2211,18 +2238,18 @@ object AppMotionHooks {
         glyphDist = glyphDist.coerceAtLeast(60f)
         for (i in px.indices) {
             val c0 = px[i]; val a0 = android.graphics.Color.alpha(c0)
-            if (!inside((i % b) + 0.5f, (i / b) + 0.5f)) { px[i] = (tint shl 24) or (bg and 0xFFFFFF); continue }
+            if (!inside((i % b) + 0.5f, (i / b) + 0.5f)) { px[i] = (tint shl 24) or (fill and 0xFFFFFF); continue }
             val dist = kotlin.math.abs(android.graphics.Color.red(c0) - br) + kotlin.math.abs(android.graphics.Color.green(c0) - bgG) + kotlin.math.abs(android.graphics.Color.blue(c0) - bb)
             // Coverage of the glyph by its distance from the tile colour; edge pixels take the glyph's colour
             // (blending the light tile into them left a pale halo around the glyph).
             val g = (dist / glyphDist).coerceIn(0f, 1f)
-            px[i] = if (a0 < 128 || g < 0.04f) (tint shl 24) or (bg and 0xFFFFFF)
+            px[i] = if (a0 < 128 || g < 0.04f) (tint shl 24) or (fill and 0xFFFFFF)
                 else ((tint + (255 - tint) * g).toInt() shl 24) or (glyphRgb and 0xFFFFFF)
         }
         val glyph = android.graphics.Bitmap.createBitmap(px, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val face = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(face)
-        c.drawColor((tint shl 24) or (bg and 0xFFFFFF))
+        c.drawColor((tint shl 24) or (fill and 0xFFFFFF))
         val o = (n - b) / 2f
         c.drawBitmap(glyph, o, o, android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC) })
         glyph.recycle()
@@ -2312,6 +2339,8 @@ object AppMotionHooks {
         // another uid's layers at combined opacity > 0.8 ("Untrusted touch due to occlusion", s6a/k6_in.txt): a tap
         // on the landing face to reopen the app was lost ~1 in 3 times with r20's opaque face.
         tx.setAlpha(sc, f.iconK * f.faceA * FACE_LAYER_ALPHA)
+        // r38: the glass: what is behind the face (the blurred home, the app as it fades) frosted, like the slot icon's own tile.
+        XposedHelpers.callMethod(tx, "setBackgroundBlurRadius", sc, if (oldFace || Motion.r19Look) 0 else (faceBlurPx * f.faceBlurK).toInt())
         // Shown only together with its first position (its buffer lands in a transaction of its own).
         tx.setVisibility(sc, true)
         iconFaceAt = android.os.SystemClock.uptimeMillis()
@@ -2698,6 +2727,21 @@ object AppMotionHooks {
     private var noEarly = false
     /** A/B (r25): oldland = the face stays solid until it is removed (slot re-shown in the same step). */
     @Volatile private var oldLand = false
+    /**
+     * r38: the landing face is this launcher's own glass icon (s10a/slot_cmp.png: the slot icon is the home behind it, blurred,
+     * under a light lavender tint, with the glyph on top; r20-r37's face was an opaque pale tile that turned blue only as it
+     * faded into the slot). Tile alpha [faceTileA] in the bitmap + a backdrop blur on the face layer. And the app stays opaque
+     * under the face until the face is half in (the crossfade went see-through: s10a/land_f2 +17..+34, the pill dissolved
+     * into the blurred home before the tile showed; the reference's crossfade stays solid).
+     * A/B: oldface (r37 face + crossfade); ft<percent> tile alpha, fb<px> backdrop blur.
+     */
+    @Volatile private var oldFace = false
+    private const val FACE_TILE_A = 0.82f
+    private const val FACE_BLUR_PX = 40
+    @Volatile private var faceTileA = FACE_TILE_A
+    @Volatile private var faceBlurPx = FACE_BLUR_PX
+    /** The closing app's alpha under its face at [iconK] (r38: held at 1 until the face is ~1/3 in). */
+    private fun appUnderFace(iconK: Float): Float = if (oldFace) 1f - iconK else 1f - smooth01((iconK - 0.35f) / 0.65f)
     private val LAND_SHOW_TAU = 295f
     private val LAND_FADE_TAU = 340f
     private val LAND_FADE_MS = 70f
@@ -2721,6 +2765,9 @@ object AppMotionHooks {
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
+            oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
+            faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
+            faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
             lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
