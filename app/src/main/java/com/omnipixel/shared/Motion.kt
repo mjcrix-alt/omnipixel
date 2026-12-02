@@ -94,10 +94,35 @@ object Motion {
      * launch started: ColorOS starts blurring at once and is fully blurred ~40 ms in.
      */
     fun openHomeBlur(ms: Long): Float {
-        // Smoothstep over 80 ms: the ease-out started at full speed (the blur popped on).
-        val k = (ms / 80f).coerceIn(0f, 1f)
-        return k * k * (3f - 2f * k)
+        if (r19Look) {
+            // Smoothstep over 80 ms: the ease-out started at full speed (the blur popped on).
+            val k = (ms / 80f).coerceIn(0f, 1f)
+            return k * k * (3f - 2f * k)
+        }
+        return OPEN_BLUR.getInterpolation((ms / OPEN_BLUR_MS).coerceIn(0f, 1f))
     }
+    /**
+     * r20 (Ice Universe's left phone, tools/homezoom.py on the open at 7.65 s): blur sigma (share of its full ~95 px) .12 @+34 ms,
+     * .25 @+66, .43 @+120, .68 @+160, then on to full; r19's ramp was full by +88 ms and its full radius much lighter.
+     */
+    private const val OPEN_BLUR_MS = 270f
+    private val OPEN_BLUR = TableCurve(listOf(0f to 0f, 34f to 0.12f, 66f to 0.25f, 120f to 0.43f, 160f to 0.68f, 210f to 0.88f, 270f to 1f), OPEN_BLUR_MS)
+    /**
+     * r20: the home behind an app is pushed back by zooming it IN about the centre (reference: 1.04 @+30 ms, 1.10 @+100, 1.14
+     * @+150, ~1.3 by the end of the open; ~1.3 while a card is dragged; after a flick's release back out 1.30 -> 1.22 @+63 ->
+     * 1.12 @+99 -> 1.06 @+130 -> 1.00 by ~+185). Pixel shrinks it a little instead (we had held it still). Share of [HOME_ZOOM].
+     */
+    const val HOME_ZOOM = 0.30f
+    private const val OPEN_ZOOM_MS = 300f
+    private val OPEN_ZOOM = TableCurve(listOf(0f to 0f, 30f to 0.13f, 100f to 0.33f, 150f to 0.47f, 200f to 0.75f, 250f to 0.93f, 300f to 1f), OPEN_ZOOM_MS)
+    fun openHomeZoom(ms: Long): Float = OPEN_ZOOM.getInterpolation((ms / OPEN_ZOOM_MS).coerceIn(0f, 1f))
+    private const val CLOSE_ZOOM_MS = 190f
+    private val CLOSE_ZOOM = TableCurve(listOf(0f to 1f, 30f to 1f, 47f to 0.8f, 63f to 0.73f, 81f to 0.53f, 99f to 0.4f, 113f to 0.27f,
+        130f to 0.2f, 148f to 0.07f, 170f to 0.015f, 190f to 0f), CLOSE_ZOOM_MS)
+    /** Share of the home's zoom left [elMs] after a close's release. */
+    fun closeHomeZoom(elMs: Float): Float = CLOSE_ZOOM.getInterpolation((elMs / CLOSE_ZOOM_MS).coerceIn(0f, 1f))
+    /** A/B (debug.omnipixel.motion=r19look): r19's blur strength / curves, no home zoom, the pale glass landing face. */
+    @Volatile @JvmStatic var r19Look = false
     /** Its radius on a 1080 px wide screen (ColorOS open_notes: a ~40-60 px look). */
     const val OPEN_HOME_BLUR_PX = 42f
     /**
@@ -105,7 +130,8 @@ object Motion {
      * reference in absolute blur (blursig: ours sigma 14 / 9.5 / 6 at +167 / +190 / +212 ms after release, reference
      * 22 / 16 / 13) although the share-of-full curve matched; the reference's full blur is heavier (sigma >= 60).
      */
-    const val HOME_BLUR_LAYER_PX = 64f
+    // r20: 140 (sigma ~95 on 1080 px: the reference's home is a featureless colour wash while an app is up; 64 gave sigma ~42).
+    val HOME_BLUR_LAYER_PX get() = if (r19Look) 64f else 140f
 
     /**
      * Swipe-up drag: Pixel's progress (0 = full screen, 1 = the recents card, ~[DRAG_CARD_SCALE] wide, more = overdrag)
@@ -442,8 +468,13 @@ object PillMotion {
         // (icons readable while the pill was still mid-flight), the reference's only after the icon lands.
         // A drag that let go before the home was fully blurred (a short or slow swipe) blurs the rest of the way first.
         val up = if (k0 >= 1f) 1f else { val k = (elMs / 70f).coerceIn(0f, 1f); k0 + (1f - k0) * k * k * (3f - 2f * k) }
-        return minOf(up, BLUR_OUT.getInterpolation((elMs / BLUR_OUT_MS).coerceIn(0f, 1f)))
+        val out = if (Motion.r19Look) BLUR_OUT else BLUR_OUT2
+        return minOf(up, out.getInterpolation((elMs / BLUR_OUT_MS).coerceIn(0f, 1f)))
     }
+    // r20: the same reference sigmas over a full of ~95 (r12's table was normalised to blursig's 60 ceiling): full until ~+70 ms,
+    // then .45 @115 ... .11 @215, clear by ~290.
+    private val BLUR_OUT2 = TableCurve(listOf(0f to 1f, 70f to 1f, 100f to 0.6f, 115f to 0.45f, 132f to 0.36f, 150f to 0.28f,
+        167f to 0.21f, 185f to 0.16f, 201f to 0.13f, 215f to 0.11f, 233f to 0.08f, 250f to 0.055f, 268f to 0.03f, 288f to 0.008f, 300f to 0f), BLUR_OUT_MS)
     private const val BLUR_OUT_MS = 300f
     private val BLUR_OUT = TableCurve(listOf(0f to 1f, 92f to 1f, 115f to 0.74f, 132f to 0.60f, 150f to 0.49f, 167f to 0.37f,
         185f to 0.30f, 201f to 0.24f, 215f to 0.20f, 233f to 0.15f, 250f to 0.10f, 268f to 0.05f, 288f to 0.01f, 300f to 0f), BLUR_OUT_MS)
