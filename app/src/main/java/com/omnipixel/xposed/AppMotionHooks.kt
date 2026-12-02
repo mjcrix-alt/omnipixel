@@ -1175,7 +1175,10 @@ object AppMotionHooks {
         if (!st.pathSet) {
             st.pathSet = true
             val d = kotlin.math.hypot(target.centerX() - st.cx, target.centerY() - st.cy) / SH
-            st.pathL = if (oldPath) 0f else ((d - 0.08f) / 0.17f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+            // r54 (owner: the card shrank in place, then slid to the icon as a tile: a bend in its path and speed). The centre now
+            // rides the width's own progress at every distance: one straight move, arriving as the card turns into the tile.
+            // A/B: r50path (the old distance blend).
+            st.pathL = if (oldPath) 0f else if (!r50Path) 1f else ((d - 0.08f) / 0.17f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             st.pathW0 = pm.closeWidth(tau0, SW, tile); st.pathW1 = pm.closeWidth(PATH_END_TAU, SW, tile)
             if (trace()) log("trace path d=${"%.2f".format(d)} L=${"%.2f".format(st.pathL)}")
         }
@@ -2645,7 +2648,8 @@ object AppMotionHooks {
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
         val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
         val card = pm.CARD_RADIUS * W
-        val k = ((el - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f)
+        // r54: the corners let go over the last stretch of the size progress (0.90 -> 0.995), not on a clock of their own.
+        val k = if (pm.r50Open) ((el - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f) else ((pm.openProgress(el) - 0.90f) / 0.095f).coerceIn(0f, 1f)
         // Soft minimum (stadium -> card corners): a hard min kinked the corner's speed where they cross.
         val rs0 = com.omnipixel.shared.PillMotion.softMin(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)), 0.03f * W)
         // (a reopen starts with the face's own corners: its rounded square, not a stadium)
@@ -2718,6 +2722,7 @@ object AppMotionHooks {
     }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
     private const val PATH_END_TAU = 176f
+    @Volatile private var r50Path = false
     private var dragShift = 0f
     private var dragShiftV = 0f
     @Volatile private var depthOut = 0f
@@ -2977,7 +2982,7 @@ object AppMotionHooks {
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }

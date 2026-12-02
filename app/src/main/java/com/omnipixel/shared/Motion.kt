@@ -437,9 +437,42 @@ object PillMotion {
     /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
     const val OPEN_LEAD_MS = 11f
     /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
-    fun openW(ms: Float) = dense(OW, openWarp(ms))
-    fun openH(ms: Float) = dense(OH, openWarp(ms))
-    fun openC(ms: Float) = dense(OC, openWarp(ms))
+    fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * openSpring(ms, OPEN_TAU_W, 0f)
+    fun openH(ms: Float) = if (r50Open) dense(OH, openWarp(ms)) else OH0 + (1f - OH0) * openSpring(ms, OPEN_TAU_H, OPEN_V0_H)
+    fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms)) else OC0 + (1f - OC0) * openSpring(ms, OPEN_TAU_W, 0f)
+    /**
+     * r54 (Session 13, owner: "it expands in two stages... moves out of the icon and then changes path to fill the display; not
+     * smooth and not dynamic"). Traced (s13/open/o_ph1): the centre (OC) had done ~60% of its way by +67 ms while the width had
+     * done ~26%, then crawled ~6 px/frame while the card grew: the pill left the icon first, then grew in place. And the width's
+     * speed fell to ~26 px/frame at +156 and rose again to ~35 at +222 (OW's second hump plus openWarp's speed-up), then stopped
+     * within 3 frames: a second push and a hard stop.
+     * Now critically damped springs: width and centre on ONE progress (so the path is a straight line from the icon to the
+     * screen centre, no bend), height on its own a little ahead (Ice Universe's pill is tall early), both ending at
+     * OPEN_SPAN_MS with zero speed. Width progress .03 @16, .18 @48, .45 @96, .62 @130, .79 @179, .92 @247 (Ice Universe,
+     * s13/open/ice_open_grid.jpg: .02/.13/.39/.56/.69/.88); height .11/.32/.57/.71/.83/.94 (ICE .11/.31/.53/.65/.73/.87).
+     * A/B: debug.omnipixel.motion=r50open.
+     */
+    @Volatile @JvmStatic var r50Open = false
+    private const val OW0 = 0.197f
+    private const val OH0 = 0.153f
+    private const val OC0 = 0.04f
+    private const val OPEN_TAU_W = 65f
+    private const val OPEN_TAU_H = 75f
+    /** The height's launch speed, as a share of 1/tau (0 = from rest). */
+    private const val OPEN_V0_H = 0.5f
+    private fun springRaw(t: Float, tau: Float, v0: Float): Float = 1f - (1f + (1f - v0) * t / tau) * kotlin.math.exp(-t / tau)
+    private fun springVel(t: Float, tau: Float, v0: Float): Float =
+        kotlin.math.exp(-t / tau) / tau * (1f + (1f - v0) * t / tau - (1f - v0))
+    /** 0..1 over [OPEN_SPAN_MS]: velocity-continuous, single speed peak, exactly 1 with zero speed at the end. */
+    fun openSpring(ms: Float, tau: Float, v0: Float): Float {
+        val T = OPEN_SPAN_MS
+        val u = (ms / T).coerceIn(0f, 1f)
+        val rest = 1f - springRaw(T, tau, v0); val vT = springVel(T, tau, v0) * T
+        // close the small remaining gap (smoothstep) and cancel the end speed (u^2 (u - 1) has slope 1 at u = 1)
+        return (springRaw(u * T, tau, v0) + rest * u * u * (3f - 2f * u) - vT * u * u * (u - 1f)).coerceIn(0f, 1f)
+    }
+    /** The open's size progress (width) at [ms]: the corners let go over its last stretch (r54). */
+    fun openProgress(ms: Float): Float = if (r50Open) ((dense(OW, openWarp(ms)) - 0.197f) / 0.803f).coerceIn(0f, 1f) else openSpring(ms, OPEN_TAU_W, 0f)
     /**
      * r22 side-by-side (s6c/sbs_oa/ob.jpg, aligned on the pill's first frame): the reference is ~.93 wide by ~+200 and full,
      * square, by ~+255; ours crept from ~.85 @+204 to full ~+290 with round corners until ~+395 (it read as hovering near full
@@ -549,10 +582,13 @@ object PillMotion {
      * 0.137 wide) is 1.43x the zoomed slot at the turn, 1.40 @+52, 1.37 @+100, 1.29 @+134, 1.23 @+152, still 1.2 @+165 over a clear
      * home; ours (CW) shrank from +52 and was 1.09x @+134, 1.0 by ~+165, i.e. at slot size while the home was still blurred. Now
      * (our Phone/Play Store slot) 1.35x until tau ~250, 1.29 @300, 1.23 @320, 1.13 @340, 1.03 @360, in the slot at ~370.
+     * r54: no dead stop in the hover (the width's speed fell to zero at tau ~176 and picked up again ~70 ms later, a second
+     * push): it keeps shrinking slowly, 1.35x @200, 1.33 @240, 1.30 @270, 1.25 @300, 1.17 @325, 1.12 @345, settling into the slot
+     * over 345..384 (its speed eases out instead of stopping dead).
      * A/B: debug.omnipixel.motion=r50land.
      */
     @Volatile @JvmStatic var r50Land = false
-    private val CW2 = floatArrayOf(0.9000f, 0.8919f, 0.8824f, 0.8715f, 0.8591f, 0.8454f, 0.8302f, 0.8138f, 0.7960f, 0.7770f, 0.7568f, 0.7355f, 0.7134f, 0.6904f, 0.6667f, 0.6424f, 0.6177f, 0.5928f, 0.5676f, 0.5424f, 0.5174f, 0.4926f, 0.4682f, 0.4444f, 0.4212f, 0.3989f, 0.3774f, 0.3570f, 0.3377f, 0.3196f, 0.3029f, 0.2875f, 0.2735f, 0.2609f, 0.2497f, 0.2399f, 0.2314f, 0.2242f, 0.2183f, 0.2134f, 0.2097f, 0.2068f, 0.2048f, 0.2034f, 0.2026f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2021f, 0.2020f, 0.2018f, 0.2015f, 0.2012f, 0.2008f, 0.2003f, 0.1998f, 0.1992f, 0.1986f, 0.1979f, 0.1971f, 0.1961f, 0.1949f, 0.1935f, 0.1921f, 0.1905f, 0.1888f, 0.1868f, 0.1845f, 0.1821f, 0.1794f, 0.1763f, 0.1728f, 0.1690f, 0.1650f, 0.1610f, 0.1567f, 0.1521f, 0.1478f, 0.1444f, 0.1417f, 0.1395f, 0.1379f, 0.1370f, 0.1370f, 0.1370f, 0.1370f)
+    private val CW2 = floatArrayOf(0.9000f, 0.8919f, 0.8824f, 0.8715f, 0.8591f, 0.8454f, 0.8302f, 0.8138f, 0.7960f, 0.7770f, 0.7568f, 0.7355f, 0.7134f, 0.6904f, 0.6667f, 0.6424f, 0.6177f, 0.5928f, 0.5676f, 0.5424f, 0.5174f, 0.4926f, 0.4682f, 0.4444f, 0.4212f, 0.3989f, 0.3774f, 0.3570f, 0.3377f, 0.3196f, 0.3029f, 0.2875f, 0.2735f, 0.2609f, 0.2497f, 0.2399f, 0.2314f, 0.2242f, 0.2183f, 0.2134f, 0.2097f, 0.2068f, 0.2061f, 0.2055f, 0.2051f, 0.2048f, 0.2045f, 0.2043f, 0.2041f, 0.2038f, 0.2035f, 0.2031f, 0.2028f, 0.2024f, 0.2020f, 0.2017f, 0.2013f, 0.2009f, 0.2004f, 0.2000f, 0.1995f, 0.1990f, 0.1984f, 0.1978f, 0.1971f, 0.1964f, 0.1957f, 0.1949f, 0.1941f, 0.1931f, 0.1921f, 0.1911f, 0.1899f, 0.1887f, 0.1874f, 0.1860f, 0.1845f, 0.1829f, 0.1811f, 0.1792f, 0.1772f, 0.1750f, 0.1728f, 0.1702f, 0.1674f, 0.1646f, 0.1617f, 0.1588f, 0.1559f, 0.1529f, 0.1500f, 0.1471f, 0.1444f, 0.1420f, 0.1401f, 0.1384f, 0.1370f)
     private val CA = floatArrayOf(2.1500f, 2.1370f, 2.1235f, 2.1094f, 2.0949f, 2.0798f, 2.0642f, 2.0482f, 2.0319f, 2.0154f, 1.9986f, 1.9819f, 1.9653f, 1.9490f, 1.9332f, 1.9182f, 1.9043f, 1.8916f, 1.8804f, 1.8709f, 1.8631f, 1.8569f, 1.8523f, 1.8490f, 1.8467f, 1.8451f, 1.8438f, 1.8424f, 1.8405f, 1.8377f, 1.8340f, 1.8290f, 1.8227f, 1.8151f, 1.8063f, 1.7961f, 1.7848f, 1.7722f, 1.7584f, 1.7432f, 1.7265f, 1.7082f, 1.6880f, 1.6657f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
     private val CC = floatArrayOf(0.0000f, 0.0000f, 0.0000f, 0.0007f, 0.0027f, 0.0055f, 0.0091f, 0.0135f, 0.0188f, 0.0248f, 0.0316f, 0.0391f, 0.0473f, 0.0562f, 0.0657f, 0.0757f, 0.0862f, 0.0970f, 0.1082f, 0.1197f, 0.1314f, 0.1433f, 0.1554f, 0.1677f, 0.1802f, 0.1929f, 0.2058f, 0.2191f, 0.2328f, 0.2469f, 0.2614f, 0.2764f, 0.2920f, 0.3081f, 0.3247f, 0.3419f, 0.3597f, 0.3780f, 0.3968f, 0.4161f, 0.4359f, 0.4562f, 0.4768f, 0.4977f, 0.5188f, 0.5399f, 0.5609f, 0.5815f, 0.6015f, 0.6208f, 0.6392f, 0.6566f, 0.6728f, 0.6878f, 0.7017f, 0.7145f, 0.7264f, 0.7373f, 0.7476f, 0.7573f, 0.7667f, 0.7759f, 0.7850f, 0.7942f, 0.8036f, 0.8134f, 0.8236f, 0.8342f, 0.8452f, 0.8568f, 0.8687f, 0.8808f, 0.8932f, 0.9056f, 0.9180f, 0.9300f, 0.9416f, 0.9525f, 0.9626f, 0.9717f, 0.9796f, 0.9862f, 0.9915f, 0.9953f, 0.9979f, 0.9994f, 0.9999f, 1.0000f)
     const val CLOSE_END_TAU = 370f
