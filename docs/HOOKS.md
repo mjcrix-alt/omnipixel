@@ -80,3 +80,11 @@ the child layer inherits; SurfaceFlinger applies it to encoded values.
 
 Saving: insert pending `_PXL_<uuid>.jpg` → write → rewrite final → `applyBatch` rename + `is_pending=0` on
 Pixel Camera's `MediaFS-IO` thread. The grade runs on our own GL thread; the shutter path is never blocked.
+
+# Pixel Launcher hooks added for the pill app motion (Session 9, `xposed/AppMotionHooks.kt`)
+The app-motion hooks live in `AppMotionHooks.kt` (comments there name the reason for each). Added in Session 9:
+
+| Key | Target | What it does | If it breaks |
+|---|---|---|---|
+| `backCard` (before) | `com.android.quickstep.LauncherBackAnimationController#applyTransform(RectF, float)` | Drops a late back-card transform once our release bridge has drawn that vsync or the close owns the leash | A held frame at some back-gesture releases |
+| `proxyZoom` | `com.android.quickstep.inputconsumers.RecentsViewContainerInputConsumer#onMotionEvent` (reads `mLocationOnScreen`) | Gives forwarded taps back the exact offset the consumer took off (taps during a close's landing land where touched) | Falls back to the zoom-based mapping (r27) |

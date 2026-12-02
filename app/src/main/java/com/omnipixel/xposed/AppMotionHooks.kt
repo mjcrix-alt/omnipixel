@@ -820,7 +820,30 @@ object AppMotionHooks {
             // ~100 px low and missed (s6d/p1, p2: Opera tapped during a flick's landing never opened; surfzoom / r19look fine).
             // Map the event through the root's inverse zoom first.
             val bdl = XposedHelpers.findClass("com.android.launcher3.views.BaseDragLayer", cl)
+            // r36: the offset is the drag layer's on-screen location that RecentsViewContainerInputConsumer stored ONCE, when it
+            // was made (mLocationOnScreen, subtracted from every event). r27 rebuilt it from the zoom at each event's arrival;
+            // the home un-zooms during the landing, so a tap's UP was mapped with a different offset from its DOWN (s9h/re150:
+            // DOWN 668,879, UP 704,959: past touch slop, no click) or not at all once the zoom reached 1. Now each event gets
+            // back exactly the location its consumer took off. A/B: debug.omnipixel.motion=proxys (r27's mapping).
+            runCatching {
+                val rc = XposedHelpers.findClass("com.android.quickstep.inputconsumers.RecentsViewContainerInputConsumer", cl)
+                XposedBridge.hookAllMethods(rc, "onMotionEvent", object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        proxyLoc = runCatching { (XposedHelpers.getObjectField(p.thisObject, "mLocationOnScreen") as IntArray).copyOf() }.getOrNull()
+                    }
+                    override fun afterHookedMethod(p: MethodHookParam) { proxyLoc = null }
+                })
+            }.onFailure { log("proxy consumer: $it") }
             XposedHelpers.findAndHookMethod(bdl, "proxyTouchEvent", android.view.MotionEvent::class.java, Boolean::class.javaPrimitiveType, before { p ->
+                val loc = proxyLoc
+                if (loc != null && !proxyS && !oldProxy && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    if (loc[0] == 0 && loc[1] == 0) return@before
+                    val e = android.view.MotionEvent.obtain(p.args[0] as android.view.MotionEvent)
+                    e.offsetLocation(loc[0].toFloat(), loc[1].toFloat())
+                    if (trace() && e.actionMasked != android.view.MotionEvent.ACTION_MOVE) log("trace proxy map ${e.actionMasked} ${(p.args[0] as android.view.MotionEvent).x.toInt()},${(p.args[0] as android.view.MotionEvent).y.toInt()} -> ${e.x.toInt()},${e.y.toInt()} loc=${loc[0]},${loc[1]}")
+                    p.args[0] = e
+                    return@before
+                }
                 val root = (p.thisObject as android.view.View).rootView ?: return@before
                 val S = root.scaleX
                 if (kotlin.math.abs(S - 1f) < 0.0005f || root === p.thisObject) return@before
@@ -2656,6 +2679,8 @@ object AppMotionHooks {
     @Volatile private var bdMain = false
     @Volatile private var noBridgeAhead = false
     @Volatile private var keepBack = false
+    @Volatile private var proxyS = false
+    @Volatile private var proxyLoc: IntArray? = null
     @Volatile private var oldPrio = false
     @Volatile private var bridgeEarlyMs = 2L
     private var mainApply = false
@@ -2690,7 +2715,7 @@ object AppMotionHooks {
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; oldPrio = "oldprio" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }
