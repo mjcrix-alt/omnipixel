@@ -1140,7 +1140,11 @@ object AppMotionHooks {
         // r19: Pixel's close cut short by a touch (its transition finished, the app's window gone): the face shows at once.
         val iconKNow = if (st.forceFace) 1f else pm.closeIconK(tau)
         // (a hold keeps it down too: the shell's finish comes after the tap; the next launch brings it back, see homeBlur)
-        if (!openBlurOn) wallCapTarget = 1f - smooth01((tau - 140f) / 55f)
+        // r45: taps that cut the close short (< ~130 ms after the lift) bring the shell's finish with the touch itself, which
+        // resets the wallpaper token: one frame of unzoomed wallpaper (r43 note, re100/op120). The wallpaper's share now leaves
+        // over tau 60..140 (~10-90 ms after a flick's release, under the full blur), so only taps in the first ~60 ms can
+        // still catch it zoomed. A/B: r43close (140..195).
+        if (!openBlurOn) wallCapTarget = if (st.forceFace && !Motion.r43Close) 0f else if (Motion.r43Close) 1f - smooth01((tau - 140f) / 55f) else 1f - smooth01((tau - 60f) / 80f)
         // From the card's own shape into the curve's over the first ~25 ms.
         // (over ~90 ms: in 25 ms the height dropped 3x faster than the width for two frames)
         val ka = (el / 90f).coerceIn(0f, 1f)
@@ -1382,6 +1386,9 @@ object AppMotionHooks {
                 st.earlyEnded = true; st.forceFace = true; flyingClose = true; earlyEndAt = android.os.SystemClock.uptimeMillis()
                 hideSlot(st, XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF)
                 if (trace()) log("trace close cut short tau=${st.tau.toInt()}: face flies on")
+                // r45: the touch brought the shell's finish, which put the wallpaper back to 1x: follow it at once (the fade
+                // would put the zoom back for a frame or two: re100/re70 top-strip luma 125 -> 178 -> 144 -> 170). A/B: r43close.
+                if (!Motion.r43Close && !openBlurOn) { wallCapTarget = 0f; wallCap = 0f }
             }
             val now = nanos / 1_000_000L
             synchronized(closeLock) {
@@ -1981,7 +1988,7 @@ object AppMotionHooks {
                 wallCap = if (wallCapTarget > wallCap) minOf(wallCapTarget, wallCap + dt / 140f) else wallCapTarget; wallCapAt = nowU }
             val Sw = 1f + (S - 1f) * (if (oldWallCap) 1f else wallCap)
             val zoomChanged = kotlin.math.abs(S - homeZoomS) >= 0.0005f || kotlin.math.abs(Sw - homeWallS) >= 0.0005f
-            if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r zoom=${"%.2f".format(z)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
+            if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r zoom=${"%.2f".format(z)} Sw=${"%.3f".format(Sw)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
             if (r == homeBlurR && !zoomChanged) return
             var sc = homeBlurLayer
             val t = android.view.SurfaceControl.Transaction()
@@ -2772,11 +2779,14 @@ object AppMotionHooks {
     @Volatile private var faceBlurPx = FACE_BLUR_PX
     /** The closing app's alpha under its face at [iconK] (r38: held at 1 until the face is ~1/3 in). */
     private fun appUnderFace(iconK: Float): Float = if (oldFace) 1f - iconK else 1f - smooth01((iconK - 0.35f) / 0.65f)
-    private val LAND_SHOW_TAU = 295f
-    private val LAND_FADE_TAU = 340f
+    // r44: the home blur now clears on Ice Universe's schedule (0 at tau ~365, Motion.BLUR_TAU2); its tile hands over to the
+    // slot icon as the blur ends (ICE 0.648-0.658 s = tau ~341-351). The slot is under the home blur: shown later, and the face
+    // fades once the home is sharp. (A/B r43close: r25-r43 timings.)
+    private val LAND_SHOW_TAU get() = if (Motion.r43Close) 295f else 325f
+    private val LAND_FADE_TAU get() = if (Motion.r43Close) 340f else 356f
     private val LAND_FADE_MS = 70f
     /** How much longer the close thread runs for the fade (tau ms past CLOSE_END_TAU + 30). */
-    private val LAND_TAIL = 15L
+    private val LAND_TAIL get() = if (Motion.r43Close) 15L else 31L
     /** A/B (r20): nohold = no home-blur hold across close -> launch; noreopen = reopen grows from the slot; nogap = no catch of an open cut by a swipe. */
     private var noHold = false
     private var noReopen = false
@@ -2794,7 +2804,7 @@ object AppMotionHooks {
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; noShellGap = "noshellgap" in s; noLinger = "nolinger" in s; oldProxy = "oldproxy" in s; oldRim = "oldrim" in s; tauFadeOff = "elfade" in s; expLag = "explag" in s; oldIconZoom = "r29int" in s; dragFollowMs = s.firstOrNull { it.startsWith("df") }?.drop(2)?.toFloatOrNull() ?: 0f; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
-            Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s;noWallZoom = "nowallzoom" in s
+            Motion.r19Look = "r19look" in s; Motion.oldBlurTail = "oldblurtail" in s; Motion.r43Close = "r43close" in s; Motion.r43Open = "r43open" in s; noWallZoom = "nowallzoom" in s
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }

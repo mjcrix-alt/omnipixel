@@ -100,8 +100,19 @@ object Motion {
             return k * k * (3f - 2f * k)
         }
         if (oldOpenBlur) return OPEN_BLUR.getInterpolation((ms / OPEN_BLUR_MS).coerceIn(0f, 1f))
-        return OPEN_BLUR2.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
+        if (r43Open) return OPEN_BLUR2.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
+        return OPEN_BLUR3.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
     }
+    /**
+     * r45 (Session 11, blursig with low-rms ROIs, s11/v0/po1 vs ICE 7.63-7.76 s): ICE's home is at sigma ~13 one frame before
+     * its pill AND at the pill's first frame, then 16 @+16, 22 @+32, 30 @+48 ms; ours (OPEN_BLUR2) was 12 / 22.5 / 29 over the
+     * two frames before our pill and the pill's first frame (our pill came 2 frames after the blur's start): the home was already
+     * washed out when the pill appeared. A quick first step to ~13 then a gentle rise, so it doesn't matter whether the pill
+     * comes 1 or 2 frames after the launch's first progress-0 frame. A/B: debug.omnipixel.motion=r43open.
+     */
+    @Volatile @JvmStatic var r43Open = false
+    private val OPEN_BLUR3 = TableCurve(listOf(0f to 0f, 8f to 0.19f, 26f to 0.23f, 42f to 0.29f, 58f to 0.36f, 74f to 0.45f, 100f to 0.56f,
+        135f to 0.78f, 180f to 1f), OPEN_BLUR2_MS)
     /**
      * r39 (s10e/sbs_o_early.jpg, homezoom.py relative to each pill's first frame): the reference's home is at sigma 24 ~16 ms
      * after its pill shows, 42 @+88, 66 @+121; ours (r37, OPEN_BLUR) only at +53 / +120: ~33 ms behind (its table times run
@@ -152,10 +163,26 @@ object Motion {
         260f to 0.13f, 280f to 0.08f, 300f to 0.045f, 320f to 0.02f, 340f to 0.006f, 350f to 0f), TAU_FADE_MS)
     /** A/B (debug.omnipixel.motion=oldblurtail): r22-r28's blur tail. */
     @Volatile @JvmStatic var oldBlurTail = false
-    fun closeBlurTau(tau: Float): Float = (if (oldBlurTail) BLUR_TAU_R22 else BLUR_TAU).getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+    fun closeBlurTau(tau: Float): Float = if (!r43Close && !oldBlurTail) BLUR_TAU2.getInterpolation((tau / TAU2_MS).coerceIn(0f, 1f))
+        else (if (oldBlurTail) BLUR_TAU_R22 else BLUR_TAU).getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
     private val ZOOM_TAU = TableCurve(listOf(0f to 0.67f, 60f to 0.64f, 100f to 0.55f, 135f to 0.45f, 170f to 0.33f, 200f to 0.2f,
         220f to 0.13f, 250f to 0.07f, 280f to 0.03f, 310f to 0f, 350f to 0f), TAU_FADE_MS)
-    fun closeZoomTau(tau: Float): Float = ZOOM_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+    fun closeZoomTau(tau: Float): Float = if (!r43Close) ZOOM_TAU2.getInterpolation((tau / TAU2_MS).coerceIn(0f, 1f))
+        else ZOOM_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+    /**
+     * r44 (Session 11): measured against Ice Universe with a flick whose card widths match the reference's (gest.py iflick),
+     * aligned on the tile turn (ICE 0.483 s = our tau 176, traced s11/v0/tp1): blursig sigma 60+ until tau ~193, 49 @211,
+     * 40 @228, 33 @246, 27 @262, 20 @276, 16 @294, 12 @310, 9.6 @328, 5 @341, ~1 @351 (sigma ~ 70 x share here). Ours (r43)
+     * left full blur at tau ~160 and was at .34 by 210 (ICE ~.7): the home read clear ~40 ms early with a long faint tail.
+     * Zoom (homezoom.py, ICE err ~10): 1.16 @144, 1.12 @162, 1.08 @176, 1.06 @193, 1.02 @211, 1.00 @~246; ours lagged ~40 ms
+     * (still 1.06 at ~254); targets set ~18 ms earlier for the view zoom's frame of latency. A/B: debug.omnipixel.motion=r43close.
+     */
+    @Volatile @JvmStatic var r43Close = false
+    private const val TAU2_MS = 370f
+    private val BLUR_TAU2 = TableCurve(listOf(0f to 1f, 178f to 1f, 193f to 0.87f, 211f to 0.70f, 228f to 0.57f, 246f to 0.47f,
+        262f to 0.38f, 276f to 0.29f, 294f to 0.22f, 310f to 0.165f, 328f to 0.12f, 341f to 0.07f, 352f to 0.03f, 362f to 0.008f, 370f to 0f), TAU2_MS)
+    private val ZOOM_TAU2 = TableCurve(listOf(0f to 0.67f, 60f to 0.64f, 100f to 0.6f, 126f to 0.53f, 144f to 0.42f, 158f to 0.31f,
+        175f to 0.2f, 193f to 0.1f, 210f to 0.045f, 228f to 0.015f, 245f to 0f, 370f to 0f), TAU2_MS)
     /**
      * r22: zoom share while a card is dragged, for a card [f] of the screen wide (reference flick 0.268-0.333 s: 1.36 at full
      * screen, 1.30 @.93, 1.22 @.88, 1.20 @.85, 1.18 @.80): full just off full screen, settling to ~.65 of it under ~.85.
@@ -506,7 +533,10 @@ object PillMotion {
     // r17: the reference flick keeps ~the screen's shape (h/w 2.0-2.1, gz frames 0.399-0.469) right up to the icon turn, then
     // squashes into the icon within ~30 ms; CA (from the slow close) went 2.15 -> 1.85 by ~85 ms. Same tail from 176 on.
     private val CA2 = floatArrayOf(2.1500f, 2.1423f, 2.1348f, 2.1276f, 2.1207f, 2.1142f, 2.1082f, 2.1026f, 2.0975f, 2.0926f, 2.0879f, 2.0834f, 2.0791f, 2.0750f, 2.0712f, 2.0676f, 2.0644f, 2.0614f, 2.0587f, 2.0563f, 2.0542f, 2.0523f, 2.0504f, 2.0487f, 2.0469f, 2.0451f, 2.0432f, 2.0411f, 2.0389f, 2.0369f, 2.0351f, 2.0331f, 2.0308f, 2.0280f, 2.0245f, 2.0200f, 2.0109f, 1.9944f, 1.9720f, 1.9449f, 1.9098f, 1.8463f, 1.7680f, 1.6934f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
-    fun closeAspect(tau: Float): Float = dense(CA2, tau)
+    // r44 (s11/ref_pill.jpg, full-res ICE frames 0.417-0.469): h/w 2.14 / 2.12 / 2.26 / 2.04 at tau ~110 / 126 / 144 / 162
+    // (ours 2.04 / 2.03 / 2.01 / 1.91): the reference's pill stays a touch taller until just before the turn.
+    fun closeAspect(tau: Float): Float = dense(CA2, tau) + (if (Motion.r43Close) 0f
+        else 0.1f * ((tau - 30f) / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) } * (1f - ((tau - 148f) / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }))
     /** r16 and before (A/B: debug.omnipixel.motion=oldshape). */
     fun closeAspectOld(tau: Float): Float = dense(CA, tau)
     fun closeCentre(tau: Float): Float = dense(CC, tau)
