@@ -362,9 +362,22 @@ object PillMotion {
     /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
     const val OPEN_LEAD_MS = 11f
     /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
-    fun openW(ms: Float) = dense(OW, ms)
-    fun openH(ms: Float) = dense(OH, ms)
-    fun openC(ms: Float) = dense(OC, ms)
+    fun openW(ms: Float) = dense(OW, openWarp(ms))
+    fun openH(ms: Float) = dense(OH, openWarp(ms))
+    fun openC(ms: Float) = dense(OC, openWarp(ms))
+    /**
+     * r22 side-by-side (s6c/sbs_oa/ob.jpg, aligned on the pill's first frame): the reference is ~.93 wide by ~+200 and full,
+     * square, by ~+255; ours crept from ~.85 @+204 to full ~+290 with round corners until ~+395 (it read as hovering near full
+     * size). r23: the tables' clock speeds up to 1.18x, eased in over 120..180 ms (a step in speed showed as a second push).
+     * s6d/sbs_ob.jpg (1.25x, stepped): .77 @+153 like the reference, full ~20-30 ms before it. A/B: debug.omnipixel.motion=oldtail.
+     */
+    @Volatile @JvmStatic var oldTail = false
+    private fun openWarp(ms: Float): Float {
+        if (oldTail || ms <= 120f) return ms
+        val x = ((ms - 120f) / 60f).coerceAtMost(1f)
+        // speed-up eased in: the integral of a smoothstep (x^3 - x^4/2) over the 60 ms ramp, then the full 0.18
+        return ms + 0.18f * 60f * (x * x * x - x * x * x * x / 2f) + 0.18f * (ms - 180f).coerceAtLeast(0f)
+    }
     /** Linear lookup in a table sampled every 4 ms. */
     fun dense(v: FloatArray, ms: Float): Float {
         val x = (ms / 4f).coerceIn(0f, (v.size - 1).toFloat())
@@ -372,8 +385,8 @@ object PillMotion {
         return v[i] + (v[i + 1] - v[i]) * (x - i)
     }
     /** After reaching full size the card keeps its round corners and lets them go softly (left phone ~+250..+360 ms). */
-    const val CORNER_HOLD_MS = 285f
-    const val CORNER_FADE_MS = 110f
+    val CORNER_HOLD_MS get() = if (oldTail) 285f else 235f
+    val CORNER_FADE_MS get() = if (oldTail) 110f else 70f
 
     /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
     const val CARD_RADIUS = 0.085f
