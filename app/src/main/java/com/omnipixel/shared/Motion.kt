@@ -100,6 +100,12 @@ object Motion {
     }
     /** Its radius on a 1080 px wide screen (ColorOS open_notes: a ~40-60 px look). */
     const val OPEN_HOME_BLUR_PX = 42f
+    /**
+     * The home blur layer's full radius (open, drag, close; 1080 px screen). r15: 42 cleared ~20-40 ms ahead of the
+     * reference in absolute blur (blursig: ours sigma 14 / 9.5 / 6 at +167 / +190 / +212 ms after release, reference
+     * 22 / 16 / 13) although the share-of-full curve matched; the reference's full blur is heavier (sigma >= 60).
+     */
+    const val HOME_BLUR_LAYER_PX = 64f
 
     /**
      * Swipe-up drag: Pixel's progress (0 = full screen, 1 = the recents card, ~[DRAG_CARD_SCALE] wide, more = overdrag)

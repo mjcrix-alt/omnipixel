@@ -356,6 +356,14 @@ object AppMotionHooks {
                     val f = pillFrame
                     pillFrame = null
                     if (f == null) return
+                    // r15: the close thread draws the open's frames (openTick) once it has drawn one; the main thread
+                    // only applies its own while that hasn't happened yet and it is on time.
+                    val l = p.thisObject
+                    val t0 = pillT0[l]
+                    if (t0 != null && !mainApply && !noThread) {
+                        startOpenTick(l, t0)
+                        if (openTickApplied >= 0L || !(inFrame() && android.os.SystemClock.uptimeMillis() - frameMs() < 6L)) return
+                    }
                     runCatching {
                         val leash = f.leash as? android.view.SurfaceControl ?: return
                         if (!leash.isValid) return
@@ -780,7 +788,7 @@ object AppMotionHooks {
             // A release bridge frame (bridgeFrame) may already have shown this vsync's card: then start from it (el 0).
             val dl = dragLast[0].toLong()
             closeStartedAt = android.os.SystemClock.uptimeMillis()
-            Traj(if (now - dl in 0L..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY())
+            Traj(if (now - dl in -(frameStepMs() * 0.5f).toLong()..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY())
         }
         if (st.stepAt >= now) return st.frame
         st.stepAt = now
@@ -993,8 +1001,10 @@ object AppMotionHooks {
                 // vsync's frame for its present: a whole extra frame of margin. The first tick draws both.
                 val stepMs = frameStepMs().toLong()
                 val targets = if (noLookahead) longArrayOf(now) else if (st.appliedAt < 0L) longArrayOf(now, now + stepMs) else longArrayOf(now + stepMs)
+                val half = (frameStepMs() * 0.5f).toLong()
                 for (target in targets) {
-                    if (st.appliedAt >= target) continue
+                    // (same vsync within half a frame: the main thread's frame times run ~2 ms off this thread's)
+                    if (st.appliedAt >= target - half) continue
                     val pNs = present + (target - now) * 1_000_000L
                     stepDesiredNs = if (noDesired) 0L else pNs
                     val f = closeStep(o, target)
@@ -1021,11 +1031,67 @@ object AppMotionHooks {
         return again
     }
     /**
+     * Open on the close thread (r15): the first open after a launcher restart held pill frames (+44, +66: the main thread
+     * was busy with first-use work, r15/o1). The pill is a function of time only, so the close thread draws it every
+     * vsync, one frame ahead (like the close), from the open's first frame on; the main thread keeps the rest of the
+     * launch (Pixel's state, the home). A/B: debug.omnipixel.motion=mainapply (main thread applies, as before).
+     */
+    @Volatile private var openTickL: java.lang.ref.WeakReference<Any>? = null
+    @Volatile private var openTickT0 = 0L
+    @Volatile private var openTickFrom = 0L
+    /** The last frame time the open tick applied (-1: none yet for this open). */
+    @Volatile private var openTickApplied = -1L
+    private val openTickScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun startOpenTick(l: Any, t0: Long) {
+        if (openTickL?.get() === l) return
+        openTickL = java.lang.ref.WeakReference(l); openTickT0 = t0; openTickApplied = -1L
+        openTickFrom = android.os.SystemClock.uptimeMillis()
+        scheduleOpenTick()
+    }
+    private fun scheduleOpenTick() {
+        if (!openTickScheduled.compareAndSet(false, true)) return
+        closeHandler.post { runCatching { android.view.Choreographer.getInstance().postVsyncCallback(openTick) }.onFailure { openTickScheduled.set(false); log("open tick: $it") } }
+    }
+    private val openTick: android.view.Choreographer.VsyncCallback = android.view.Choreographer.VsyncCallback { fd ->
+        openTickScheduled.set(false)
+        var again = false
+        runCatching {
+            val l = openTickL?.get() ?: return@runCatching
+            val present = recordOffset(fd)
+            val now = fd.frameTimeNanos / 1_000_000L
+            val t0 = openTickT0
+            // Past the curve's end (and a frame): Pixel's own end state takes over.
+            if (now - t0 > com.omnipixel.shared.PillMotion.OPEN_SPAN_MS.toLong() + 12L) return@runCatching
+            // A swipe or a close took the app over mid-open: hands off.
+            if (dragCardSince > t0 || closeStartedAt > openTickFrom) return@runCatching
+            again = true
+            val stepMs = frameStepMs().toLong()
+            val targets = if (openTickApplied < 0L) longArrayOf(now, now + stepMs) else longArrayOf(now + stepMs)
+            val half = stepMs / 2
+            for (target in targets) {
+                if (openTickApplied >= target - half) continue
+                val f = pillGeometry(l, 1f, target, t0) ?: break
+                val leash = f.leash as? android.view.SurfaceControl ?: break
+                if (!leash.isValid) { again = false; break }
+                val t = android.view.SurfaceControl.Transaction()
+                XposedHelpers.callMethod(t, "setMatrix", leash, f.matrix, FloatArray(9))
+                XposedHelpers.callMethod(t, "setWindowCrop", leash, f.crop)
+                XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
+                t.setAlpha(leash, 1f)
+                runCatching { applyRim(t, leash, f) }
+                stamp(t, if (noDesired) 0L else present + (target - now) * 1_000_000L)
+                t.apply()
+                openTickApplied = target
+            }
+        }.onFailure { log("open tick: $it") }
+        if (again) scheduleOpenTick()
+    }
+    /**
      * Release bridge (r13): finger-up arrives at a vsync and Pixel's UP handling (building the home animation, ~9-11 ms on
      * the main thread) made that frame late, so it showed the last drag card again (a held frame, then a merged 2-step
-     * jump; r12b f1/f4: 2 in 5 flicks). While a drag card is up, the close thread watches every vsync: if the main thread
-     * has not even started that frame ~5 ms in, it draws the card itself, carried on at the drag's speed (one frame at
-     * most). A frame the main thread ran without moving the card (finger resting) is left alone. The close then starts
+     * jump; r12b f1/f4: 2 in 5 flicks). While a drag card is up, the close thread watches every vsync: if no card for
+     * that vsync has been applied ~5 ms in, it draws the card itself, carried on at the drag's speed (one frame at
+     * most; only for a card that moved fast on the previous vsync: a resting finger builds no cards). The close then starts
      * from that card (closeStep t0). A/B: debug.omnipixel.motion=nobridge.
      */
     @Volatile private var dragLeash: android.view.SurfaceControl? = null
@@ -1066,9 +1132,15 @@ object AppMotionHooks {
     private fun bridgeFrame(ft: Long, present: Long) {
         synchronized(closeLock) {
             if (!dragWatchOn || closeStartedAt > dragWatchFrom) return
-            if (mainFrameAt >= ft) return
+            // r15: the test is whether this vsync's card has been APPLIED ~5 ms in, not whether the main thread's frame
+            // started: a frame that started on time but spent ~10 ms handling finger-up missed SurfaceFlinger's latch
+            // just the same (untraced flicks: 4-7 in 11 held a frame at release). Only for a card that moved on the
+            // previous vsync and fast (a resting finger builds no cards: nothing to carry on).
+            // (frame times of the same vsync differ by ~2 ms between the main thread's Choreographer and this one: r15c t1
+            // bridged a vsync whose card was already up; anything within half a frame is the same vsync)
             val last = dragLast[0].toLong()
-            if (ft <= last || ft - last > 25L) return
+            if (ft - last < (frameStepMs() * 0.5f).toLong() || ft - last > (frameStepMs() * 1.6f).toLong()) return
+            if (kotlin.math.abs(dragVel[0]) < 1.5f) return
             val leash = dragLeash ?: return
             if (!leash.isValid) return
             val dm = android.content.res.Resources.getSystem().displayMetrics
@@ -1086,7 +1158,7 @@ object AppMotionHooks {
             stamp(t, if (noDesired) 0L else present)
             t.apply()
             dragLast[0] = ft.toFloat(); dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy
-            if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000}")
+            if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000} v=${dragVel[0]}")
         }
     }
     /** One display frame (ms), from the drag's own frame times (90 Hz on the 7a: ~11.1). */
@@ -1193,7 +1265,7 @@ object AppMotionHooks {
         runCatching {
             val l = launcherRef?.get() ?: depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") } ?: return
             val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
-            val r = (k * Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f).toInt()
+            val r = (k * (if (oldBlurFade) Motion.OPEN_HOME_BLUR_PX else Motion.HOME_BLUR_LAYER_PX) * dl.width.coerceAtLeast(1) / 1080f).toInt()
             homeBlurK = k
             if (r <= 0) { removeHomeBlur(); return }
             if (r == homeBlurR) return
@@ -1458,15 +1530,16 @@ object AppMotionHooks {
     private val prePushT0 = java.util.WeakHashMap<Any, Long>()
 
     /** The app window's geometry for this launch frame (null: leave the stock frame alone). */
-    private fun pillGeometry(l: Any, prog: Float): PillFrame? {
+    private fun pillGeometry(l: Any, prog: Float, tickNow: Long = -1L, tickT0: Long = -1L): PillFrame? {
+        val onTick = tickNow >= 0L
         val surfaces = XposedHelpers.getObjectField(l, "val\$appSurfaces") as? Array<*> ?: return null
         val leash = surfaces.firstOrNull()?.let { XposedHelpers.getObjectField(it, "leash") } ?: return null
         val win = XposedHelpers.getObjectField(l, "val\$windowTargetBounds") as android.graphics.Rect
         val icon = android.graphics.RectF(XposedHelpers.getObjectField(l, "val\$launcherIconBounds") as android.graphics.RectF)
         (XposedHelpers.getObjectField(l, "val\$dragLayerBounds") as? IntArray)?.let { icon.offset(it[0].toFloat(), it[1].toFloat()) }
         if (win.width() <= 0 || win.height() <= 0 || icon.width() <= 0f) return null
-        val now = frameMs()
-        if (prog <= 0f && l !in pillT0) {
+        val now = if (onTick) tickNow else frameMs()
+        if (!onTick && prog <= 0f && l !in pillT0) {
             // Before the launch moves: the window stays hidden behind the icon. The neighbours already start
             // to give way (the reference's are ~0.02 out when its pill first shows): that also makes the
             // launcher's heavier frames (redrawing the home every frame) begin here, not with the pill, whose
@@ -1477,7 +1550,7 @@ object AppMotionHooks {
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f, prepareRim = true)
         }
-        val t0 = pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); now }
+        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
@@ -1509,7 +1582,8 @@ object AppMotionHooks {
         // Squish the icons around the pill; they settle back as the card covers the home.
         val fadeIn = 0.3f + 0.7f * (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        pushIcons(android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), fadeIn * cover)
+        val pr = android.graphics.RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+        if (onTick) onMain { pushIcons(pr, fadeIn * cover) } else pushIcons(pr, fadeIn * cover)
         // Screen radius: a full stadium while narrow, the card radius once wide, the window's own at the end.
         val endR = runCatching { XposedHelpers.getFloatField(XposedHelpers.getObjectField(l, "mWindowRadius"), "endValue") }.getOrDefault(0f)
         val card = pm.CARD_RADIUS * W
@@ -1519,7 +1593,7 @@ object AppMotionHooks {
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
         val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        if (trace()) log("trace pill +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()}")
+        if (trace()) log("trace pill${if (onTick) "t" else ""} +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()}")
         return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim)
     }
     private class Traj(var t0: Long, val u0: Float, val p0: Float, var cx: Float, var cy: Float) {
