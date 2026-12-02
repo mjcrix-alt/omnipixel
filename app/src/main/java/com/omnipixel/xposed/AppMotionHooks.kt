@@ -1023,6 +1023,17 @@ object AppMotionHooks {
             android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (rScreen / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK,
             ic, iconKNow, android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), rScreen)
         closeHD = hD
+        // r25: the landing. The face sat still in the slot for ~100 ms, was removed, and the slot icon (hidden since the early
+        // end, re-shown in the same step) took ~3 frames to be drawn again: bright tile -> empty slot -> the glass icon
+        // (s6d/f1 1733-1867). Reference: the tile simply is the icon. Now the slot icon is shown again once the home is
+        // still (zoom and blur done by tau ~315) and the face is ~1.05x over it, and the face fades into it over 340..410. The slot fades in too (over 90 ms from tau 295, ~2 frames of draw latency): it is brighter than the
+        // home behind it, and switched on at once it brightened the face for a frame.
+        // A/B: debug.omnipixel.motion=oldland.
+        if (!oldLand) {
+            frame.faceOnBlur = st.earlyEnded
+            frame.faceA = 1f - smooth01((tau - LAND_FADE_TAU) / LAND_FADE_MS)
+            if (tau >= LAND_SHOW_TAU && !st.slotShown) { st.slotShown = true; mainHandler.post { st.slot?.get()?.let { v -> v.animate().cancel(); v.animate().alpha(1f).setDuration(90L).setInterpolator(null).start() } } }
+        }
         st.frame?.let { pf -> st.prevPill = pf.pill; st.prevAt = st.frameAt }
         st.frame = frame; st.frameAt = now
         if (st.target == null) st.target = android.graphics.RectF(target)
@@ -1068,7 +1079,7 @@ object AppMotionHooks {
         }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
             st.ended = true; flyingClose = false
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, 60L)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, if (oldLand) 60L else 60L + LAND_TAIL)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
             }, 24L)
@@ -1184,7 +1195,7 @@ object AppMotionHooks {
             // r20: the same app reopened from the flying face: the open's pill has taken the face over.
             if (st.reopen) return@runCatching
             val now0 = nanos / 1_000_000L
-            if (st.ended && st.tau >= com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f) {
+            if (st.ended && st.tau >= com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f + (if (oldLand) 0f else LAND_TAIL.toFloat())) {
                 // r20: landed, but a tap on an icon holds the home blur until the launch takes over (holdK).
                 if (holdActive(now0)) { homeBlur(holdK(now0), present); again = true }
                 return@runCatching
@@ -1245,7 +1256,7 @@ object AppMotionHooks {
                     } else { if (trace()) log("trace tick skipped: frame=${f != null} leash=${leash != null} valid=${leash?.isValid}"); break }
                 }
             }
-            again = st.tau < com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f || holdActive(now)
+            again = st.tau < com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f + (if (oldLand) 0f else LAND_TAIL.toFloat()) || holdActive(now)
         }.onFailure { log("close tick: $it") }
         return again
     }
@@ -1773,7 +1784,13 @@ object AppMotionHooks {
         val sc = homeBlurLayer ?: return
         if (trace()) log("trace home blur off " + Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { "${it.methodName}:${it.lineNumber}" })
         homeBlurLayer = null; homeBlurR = -1
-        runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); resetZoom(t); t.apply(); sc.release() }
+        runCatching {
+            val t = android.view.SurfaceControl.Transaction()
+            // r25: a face layered relative to this layer is not drawn once it is gone (a one-frame blink as the blur ended):
+            // it moves to the top of the launcher window in the same transaction.
+            if (!oldLand) for (f in faces.values) if (f.isValid) t.setLayer(f, Int.MAX_VALUE)
+            if (sc.isValid) t.reparent(sc, null); resetZoom(t); t.apply(); sc.release()
+        }
     } }
     /** The launcher window's zoom (homeBlur): scale S about (homeZoomC), its share z of HOME_ZOOM, and the surface it is on. */
     @Volatile private var homeZoomS = 1f
@@ -1821,7 +1838,12 @@ object AppMotionHooks {
     private class PillFrame(val leash: Any, val matrix: android.graphics.Matrix, val crop: android.graphics.Rect, val radius: Float,
         val sx: Float = 1f, val sy: Float = 1f, val rim: Float = 0f,
         val icon: CloseIcon? = null, val iconK: Float = 0f, val pill: android.graphics.RectF? = null, val rScreen: Float = 0f,
-        val prepareRim: Boolean = false)
+        val prepareRim: Boolean = false) {
+        /** r25: the landing face's own fade (1 = as iconK says): it cross-fades into the slot icon as it settles. */
+        var faceA = 1f
+        /** r25: after the early end the face is layered on the home blur layer, not on the app's (detached) leash. */
+        var faceOnBlur = false
+    }
 
     /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
     private val rims = java.util.WeakHashMap<android.view.SurfaceControl, Array<android.view.SurfaceControl>>()
@@ -2023,7 +2045,10 @@ object AppMotionHooks {
         val scale = pill.width() / (ic.tileFrac * ic.iconPx) / S
         val pcx = zc[0] + (pill.centerX() - zc[0]) / S; val pcy = zc[1] + (pill.centerY() - zc[1]) / S
         val blurL = homeBlurLayer
-        if (leash.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, leash, 10)
+        // r25: once Pixel's close has ended (early end) WM detaches the app's leash before it is released: a face layered
+        // relative to it was not drawn at all for a frame or two (the icon blinked out mid-landing, s6c/s6d/s7a f*).
+        if (f.faceOnBlur && !oldLand) { if (blurL != null && blurL.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, blurL, 10) else tx.setLayer(sc, Int.MAX_VALUE) }
+        else if (leash.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, leash, 10)
         else if (blurL != null && blurL.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, blurL, 10)
         else tx.setLayer(sc, Int.MAX_VALUE)
         XposedHelpers.callMethod(tx, "setMatrix", sc, scale, 0f, 0f, scale)
@@ -2035,7 +2060,7 @@ object AppMotionHooks {
         // a tap goes to the system's recents_animation_input_consumer, and InputDispatcher DROPS a touch occluded by
         // another uid's layers at combined opacity > 0.8 ("Untrusted touch due to occlusion", s6a/k6_in.txt): a tap
         // on the landing face to reopen the app was lost ~1 in 3 times with r20's opaque face.
-        tx.setAlpha(sc, f.iconK * FACE_LAYER_ALPHA)
+        tx.setAlpha(sc, f.iconK * f.faceA * FACE_LAYER_ALPHA)
         // Shown only together with its first position (its buffer lands in a transaction of its own).
         tx.setVisibility(sc, true)
         iconFaceAt = android.os.SystemClock.uptimeMillis()
@@ -2192,7 +2217,9 @@ object AppMotionHooks {
         var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
         /** r19: Pixel's close was ended early (the face flies on by itself) and the home icon it lands on, hidden till then. */
         @Volatile var forceFace = false
-        @Volatile var earlyEnded = false; var slot: java.lang.ref.WeakReference<android.view.View>? = null
+        @Volatile var earlyEnded = false; @Volatile var slot: java.lang.ref.WeakReference<android.view.View>? = null
+        /** r25: the slot icon has been shown again for the face to fade into. */
+        var slotShown = false
         /** r20: the same app was reopened while its face still flew: the open took the face over (the close stops). */
         @Volatile var reopen = false
         /** The icon it lands on (screen), and the face's previous frame (time, rect) for its velocity. */
@@ -2368,6 +2395,13 @@ object AppMotionHooks {
     private var oldShape = false
     private var oldBack = false
     private var noEarly = false
+    /** A/B (r25): oldland = the face stays solid until it is removed (slot re-shown in the same step). */
+    @Volatile private var oldLand = false
+    private val LAND_SHOW_TAU = 295f
+    private val LAND_FADE_TAU = 340f
+    private val LAND_FADE_MS = 70f
+    /** How much longer the close thread runs for the fade (tau ms past CLOSE_END_TAU + 30). */
+    private val LAND_TAIL = 15L
     /** A/B (r20): nohold = no home-blur hold across close -> launch; noreopen = reopen grows from the slot; nogap = no catch of an open cut by a swipe. */
     private var noHold = false
     private var noReopen = false
@@ -2381,7 +2415,7 @@ object AppMotionHooks {
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
-            traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s
+            traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s; oldLand = "oldland" in s
             noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s; com.omnipixel.shared.PillMotion.oldTail = "oldtail" in s
             Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
         }
