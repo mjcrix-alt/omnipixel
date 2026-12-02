@@ -853,13 +853,32 @@ object AppMotionHooks {
         // From the card's own shape into the curve's over the first ~25 ms.
         // (over ~90 ms: in 25 ms the height dropped 3x faster than the width for two frames)
         val ka = (el / 90f).coerceIn(0f, 1f)
-        val asp = st.a0 + (pm.closeAspect(tau) - st.a0) * ka * ka * (3f - 2f * ka)
+        val asp = st.a0 + ((if (oldShape) pm.closeAspectOld(tau) else pm.closeAspect(tau)) - st.a0) * ka * ka * (3f - 2f * ka)
         val hD = wD * asp
         val c0 = pm.closeCentre(tau0)
-        val tp = ((pm.closeCentre(tau) - c0) / (1f - c0).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        val tp1 = ((pm.closeCentre(tau) - c0) / (1f - c0).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        // r17: a long way to the slot (dock icon after a back gesture: ~1000 px) left half of it for after the pill had
+        // turned into the icon, which then floated ~500 px down on its own over ~200 ms (s4b/dock1). For long paths the
+        // centre follows the width instead (moves as the card shrinks: arrives as the width reaches the icon's, tau ~176),
+        // blended in by the distance (none under 0.08 of the screen height, full from 0.25: Phone-icon flicks travel ~0.08).
+        // A/B: debug.omnipixel.motion=oldpath.
+        if (!st.pathSet) {
+            st.pathSet = true
+            val d = kotlin.math.hypot(target.centerX() - st.cx, target.centerY() - st.cy) / SH
+            st.pathL = if (oldPath) 0f else ((d - 0.08f) / 0.17f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+            st.pathW0 = pm.closeWidth(tau0, SW, tile); st.pathW1 = pm.closeWidth(PATH_END_TAU, SW, tile)
+            if (trace()) log("trace path d=${"%.2f".format(d)} L=${"%.2f".format(st.pathL)}")
+        }
+        val tp = if (st.pathL > 0f && st.pathW0 - st.pathW1 > 1f) {
+            val pw = ((st.pathW0 - wD) / (st.pathW0 - st.pathW1)).coerceIn(0f, 1f)
+            tp1 + (maxOf(pw, tp1) - tp1) * st.pathL
+        } else tp1
         val coast = el * kotlin.math.exp(-el / 40f)
         val cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
-        val cy = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
+        val cy0 = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
+        // r17: the tall pill heading for a dock icon ran off the bottom of the screen (s4c/dock2): its bottom edge stays
+        // on screen (soft limit, released as it shrinks into the icon, whose own bottom is well inside).
+        val cy = if (oldPath) cy0 else pm.softMin(cy0, maxOf(SH - hD / 2f - 0.01f * SH, target.centerY() + 0.03f * SH), 0.03f * SH)
         closeIconW = target.width() / SW
         st.tp = tp; st.cxNow = cx; st.cyNow = cy; st.hNow = hD
         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
@@ -1607,6 +1626,7 @@ object AppMotionHooks {
         var tau0: Float? = null
         var a0 = 2f
         var dvw = 0f; var dvx = 0f; var dvy = 0f
+        var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
         var tau = 0f
         var blurK0 = 1f; var blurK = 1f
         var stepAt = -1L; var frame: PillFrame? = null
@@ -1618,6 +1638,7 @@ object AppMotionHooks {
         @Volatile var tickOwned = false
     }
     private val closeTraj = java.util.WeakHashMap<Any, Traj>()
+    private const val PATH_END_TAU = 176f
     private var dragShift = 0f
     private var dragAt = 0L
     /** Frame time the current swipe's card was first built (Pixel has the app's leash); 0: not yet. */
@@ -1729,12 +1750,14 @@ object AppMotionHooks {
     private var mainApply = false
     private var noLookahead = false
     private var oldBlurFade = false
+    private var oldPath = false
+    private var oldShape = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"; oldPath = v == "oldpath"; oldShape = v == "oldshape"
         }
         return traceOn
     }

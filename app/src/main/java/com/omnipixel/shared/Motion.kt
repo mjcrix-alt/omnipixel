@@ -413,7 +413,12 @@ object PillMotion {
         val w = dense(CW, tau)
         return tile + (screenW - tile) * (w - 0.137f) / 0.863f
     }
-    fun closeAspect(tau: Float): Float = dense(CA, tau)
+    // r17: the reference flick keeps ~the screen's shape (h/w 2.0-2.1, gz frames 0.399-0.469) right up to the icon turn, then
+    // squashes into the icon within ~30 ms; CA (from the slow close) went 2.15 -> 1.85 by ~85 ms. Same tail from 176 on.
+    private val CA2 = floatArrayOf(2.1500f, 2.1423f, 2.1348f, 2.1276f, 2.1207f, 2.1142f, 2.1082f, 2.1026f, 2.0975f, 2.0926f, 2.0879f, 2.0834f, 2.0791f, 2.0750f, 2.0712f, 2.0676f, 2.0644f, 2.0614f, 2.0587f, 2.0563f, 2.0542f, 2.0523f, 2.0504f, 2.0487f, 2.0469f, 2.0451f, 2.0432f, 2.0411f, 2.0389f, 2.0369f, 2.0351f, 2.0331f, 2.0308f, 2.0280f, 2.0245f, 2.0200f, 2.0109f, 1.9944f, 1.9720f, 1.9449f, 1.9098f, 1.8463f, 1.7680f, 1.6934f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
+    fun closeAspect(tau: Float): Float = dense(CA2, tau)
+    /** r16 and before (A/B: debug.omnipixel.motion=oldshape). */
+    fun closeAspectOld(tau: Float): Float = dense(CA, tau)
     fun closeCentre(tau: Float): Float = dense(CC, tau)
     /** Where on the curve a card [w] px wide is. */
     fun closeTau0(w: Float, screenW: Float, tile: Float): Float {
