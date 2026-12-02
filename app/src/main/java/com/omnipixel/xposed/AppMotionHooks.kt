@@ -885,6 +885,8 @@ object AppMotionHooks {
         st.tau = tau
         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
         val wD = pm.closeWidth(tau, SW, tile)
+        // r19: Pixel's close cut short by a touch (its transition finished, the app's window gone): the face shows at once.
+        val iconKNow = if (st.forceFace) 1f else pm.closeIconK(tau)
         // From the card's own shape into the curve's over the first ~25 ms.
         // (over ~90 ms: in 25 ms the height dropped 3x faster than the width for two frames)
         val ka = (el / 90f).coerceIn(0f, 1f)
@@ -918,31 +920,42 @@ object AppMotionHooks {
         st.tp = tp; st.cxNow = cx; st.cyNow = cy; st.hNow = hD
         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
         val sx = wD / SW; val sy = hD / SH
-        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * (1f - pm.closeIconK(tau))
+        val rimK = (1f - ((wD / SW - 0.35f) / 0.3f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * (1f - iconKNow)
         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
         val frame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - wD / 2, cy - hD / 2) },
             android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (rScreen / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK,
-            ic, pm.closeIconK(tau), android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), rScreen)
+            ic, iconKNow, android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2), rScreen)
         closeHD = hD
         st.frame = frame
-        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${pm.closeIconK(tau)} face=${faces.size}")
+        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${iconKNow} face=${faces.size}")
         closeHeldK = if (oldDepth) pm.closeBlurK(tau)
             else if (st.blurK0 < 0f) (if (oldBlurFade) pm.closeBlurFadeOld(el, 1f) else pm.closeBlurFade(el, 1f)) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             else if (oldBlurFade) pm.closeBlurFadeOld(el, st.blurK0)
             else pm.closeBlurFade(el, st.blurK0)
         st.blurK = closeHeldK
-        openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs)
+        // r19: one shared home blur: a launch that started while this close's face still flies keeps its own blur.
+        if (st.earlyEnded && openBlurOn) homeBlur(maxOf(closeHeldK, openBlurK), stepDesiredNs) else { openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs) }
         // Squish the icons around the pill as it comes in; they settle as it lands.
         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         // (sqrt(1 - tp) had an infinite slope at the end: the neighbours snapped home)
         val pushRect = android.graphics.RectF(cx - wD / 2, cy - hD / 2, cx + wD / 2, cy + hD / 2)
         val pushK = big * (1f - tp).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         onMain { pushIcons(pushRect, pushK); if (tp >= 1f) resetIcons() }
+        // r19 (parallel animations): once the app has turned into its icon face, Pixel's close (and with it the recents
+        // transition, which swallowed every touch until it ended ~360 ms after release) is ended right away; the face flies
+        // the rest of the way on its own (close thread), with the home icon it lands on hidden until it arrives. A tap on
+        // the home now works while the icon is still landing: the next app opens alongside. A/B: debug.omnipixel.motion=noearly.
+        if (!st.earlyEnded && !noEarly && !st.ended && iconKNow >= 1f && tau < pm.CLOSE_END_TAU - 20f && ic?.sc != null && faces.containsValue(ic.sc)) {
+            st.earlyEnded = true; flyingClose = true
+            if (trace()) log("trace early end tau=${tau.toInt()} el=${el.toInt()}")
+            hideSlot(st, target)
+            mainHandler.post { runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }.onFailure { log("early end: $it") } }
+        }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
-            st.ended = true
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) } }, 60L)
+            st.ended = true; flyingClose = false
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ rims.keys.toList().forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, 60L)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
             }, 24L)
@@ -957,6 +970,18 @@ object AppMotionHooks {
      * after release, then a 2-frame jump), and the pill must not stall with it. For each vsync, whichever of this
      * tick and Pixel's onUpdate comes first applies the frame (closeLock, Traj.appliedAt); never an older one.
      */
+    /** r19: hides the home icon the close lands on (the face flies in on its own) until the close ends (or 900 ms). */
+    private fun hideSlot(st: Traj, target: android.graphics.RectF) {
+        val tgt = android.graphics.RectF(target)
+        mainHandler.post {
+            runCatching {
+                homeIcons().minByOrNull { v -> val loc = IntArray(2); v.getLocationOnScreen(loc)
+                    val dx = loc[0] - v.translationX + v.width / 2f - tgt.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - tgt.centerY(); dx * dx + dy * dy }
+                    ?.let { v -> v.alpha = 0f; st.slot = java.lang.ref.WeakReference(v) }
+            }.onFailure { log("hide slot: $it") }
+            mainHandler.postDelayed({ st.slot?.get()?.alpha = 1f }, 900L)
+        }
+    }
     private val closeLock = Any()
     @Volatile private var tickAnim: java.lang.ref.WeakReference<Any>? = null
     private val tickScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -1043,7 +1068,14 @@ object AppMotionHooks {
         runCatching {
             val o = tickAnim?.get() ?: return@runCatching
             val st = closeTraj[o] ?: return@runCatching
-            if (XposedHelpers.callMethod(o, "isEnded") as Boolean) return@runCatching
+            if (XposedHelpers.callMethod(o, "isEnded") as Boolean && !st.earlyEnded) {
+                // r19: Pixel ended it before our early end: a touch during the close (ResetGestureInputConsumer finishes the
+                // recents transition at once; s4g/k60: the pill vanished and the blur popped). Fly on with the face.
+                if (noEarly || st.ended || st.icon?.sc == null) return@runCatching
+                st.earlyEnded = true; st.forceFace = true; flyingClose = true
+                hideSlot(st, XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF)
+                if (trace()) log("trace close cut short tau=${st.tau.toInt()}: face flies on")
+            }
             val now = nanos / 1_000_000L
             synchronized(closeLock) {
                 // Nothing of the close shown yet (its start came late or outside a frame): its clock starts one frame
@@ -1069,7 +1101,13 @@ object AppMotionHooks {
                     // r18: a back gesture's close has no leash of Pixel's yet for its first frames: the back leash is the same.
                     if (st.leash == null && !oldBack) backLeash?.takeIf { it.isValid && now - backLast[0].toLong() in 0L..400L }?.let { st.leash = it }
                     val leash = st.leash
-                    if (f != null && leash != null && leash.isValid) {
+                    if (f != null && leash != null && !leash.isValid && st.earlyEnded) {
+                        // r19: after the early end the app's leash is gone; only the face (and the home) move on.
+                        val t = android.view.SurfaceControl.Transaction()
+                        runCatching { applyIconFace(t, leash, f) }
+                        stamp(t, stepDesiredNs); t.apply()
+                        st.appliedAt = target
+                    } else if (f != null && leash != null && leash.isValid) {
                         android.os.Trace.beginSection("OmniPixel tick apply")
                         try {
                             val t = android.view.SurfaceControl.Transaction()
@@ -1583,7 +1621,10 @@ object AppMotionHooks {
         val n = ic.bitmap.width.toFloat()
         // The tile is as wide as the pill; the glass tint and glyph keep their shape (uniform scale).
         val scale = pill.width() / (ic.tileFrac * ic.iconPx)
-        XposedHelpers.callMethod(tx, "setRelativeLayer", sc, leash, 10)
+        val blurL = homeBlurLayer
+        if (leash.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, leash, 10)
+        else if (blurL != null && blurL.isValid) XposedHelpers.callMethod(tx, "setRelativeLayer", sc, blurL, 10)
+        else tx.setLayer(sc, Int.MAX_VALUE)
         XposedHelpers.callMethod(tx, "setMatrix", sc, scale, 0f, 0f, scale)
         tx.setPosition(sc, pill.centerX() - n / 2f * scale, pill.centerY() - n / 2f * scale)
         val cw = pill.width() / scale; val ch = pill.height() / scale
@@ -1686,6 +1727,9 @@ object AppMotionHooks {
         var a0 = 2f
         var dvw = 0f; var dvx = 0f; var dvy = 0f
         var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
+        /** r19: Pixel's close was ended early (the face flies on by itself) and the home icon it lands on, hidden till then. */
+        @Volatile var forceFace = false
+        @Volatile var earlyEnded = false; var slot: java.lang.ref.WeakReference<android.view.View>? = null
         var tau = 0f
         var blurK0 = 1f; var blurK = 1f
         var stepAt = -1L; var frame: PillFrame? = null
@@ -1767,6 +1811,9 @@ object AppMotionHooks {
     private val prepareFaceLater = Runnable { runCatching { prepareFace() } }
 
     @Volatile private var openBlurOn = false
+    @Volatile private var openBlurK = 0f
+    /** r19: an early-ended close's face is still flying (see closeStep0). */
+    @Volatile private var flyingClose = false
 
     private fun setOpenBlur(dl: android.view.ViewGroup, @Suppress("UNUSED_PARAMETER") fv: android.view.View, r: Float) {
         // One compositor blur layer over the launcher's content (home and wallpaper), under the app's
@@ -1775,8 +1822,8 @@ object AppMotionHooks {
         // 2-3 frames as it appeared.
         val k = (r / (Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f)).coerceIn(0f, 1f)
         if (kotlin.math.abs(r - openBlurR) < 0.5f && openBlurOn) return
-        openBlurR = r; openBlurOn = true
-        homeBlur(k)
+        openBlurR = r; openBlurOn = true; openBlurK = k
+        homeBlur(if (flyingClose) maxOf(k, closeHeldK) else k)
         // The wallpaper zooms in with the home (left phone: the whole home, wallpaper too).
         runCatching {
             XposedHelpers.callMethod(android.app.WallpaperManager.getInstance(dl.context), "setWallpaperZoomOut", dl.windowToken, k)
@@ -1812,12 +1859,13 @@ object AppMotionHooks {
     private var oldPath = false
     private var oldShape = false
     private var oldBack = false
+    private var noEarly = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"; oldPath = v == "oldpath"; oldShape = v == "oldshape"; oldBack = v == "oldback"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"; mainApply = v == "mainapply"; noLookahead = v == "nolookahead"; oldPath = v == "oldpath"; oldShape = v == "oldshape"; oldBack = v == "oldback"; noEarly = v == "noearly"
         }
         return traceOn
     }
