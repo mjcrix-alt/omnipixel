@@ -696,6 +696,19 @@ object AppMotionHooks {
                 if (!loggedShape) { loggedShape = true; log("tile shape: rounded square, corner ratio $ratio") }
             }).also { check(it.isNotEmpty()) { "createRevealAnimator not found" } }
         }
+        safely("touchTrace") {
+            // Trace only: where a tap during/after a close goes (the drag layer gets it? which controller takes it?).
+            XposedHelpers.findAndHookMethod(android.app.Activity::class.java, "dispatchTouchEvent", android.view.MotionEvent::class.java, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val e = p.args[0] as android.view.MotionEvent
+                    if (e.actionMasked != android.view.MotionEvent.ACTION_DOWN && e.actionMasked != android.view.MotionEvent.ACTION_UP) return
+                    if (!trace()) return
+                    val dl = runCatching { XposedHelpers.callMethod(p.thisObject, "getDragLayer") }.getOrNull()
+                    val ac = dl?.let { runCatching { XposedHelpers.getObjectField(it, "mActiveController")?.javaClass?.simpleName }.getOrNull() }
+                    log("trace activity touch ${e.actionMasked} ${e.x.toInt()},${e.y.toInt()} handled=${p.result} controller=$ac")
+                }
+            })
+        }
         safely("iconPress") {
             // ColorOS touch feedback: the icon darkens (~35 %) as soon as the finger is down and
             // brightens back on release (~100 ms) as the launch starts. Pixel shows nothing on a tap.
@@ -799,7 +812,9 @@ object AppMotionHooks {
         if (inFrame) probePresentOffset()
         // r20: the reference home is fully pushed back (blurred, zoomed) as soon as the card has left full screen (~0.9 wide).
         val dk = if (Motion.r19Look) ((1f - w / SW) / 0.25f).coerceIn(0f, 1f) else smooth01((1f - w / SW) / 0.1f)
-        openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L)
+        // r22: the zoom peaks just off full screen and settles back to ~.65 as the card shrinks (Motion.dragZoom).
+        val dz = if (Motion.r19Look || tauFadeOff) dk else Motion.dragZoom(w / SW)
+        openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L, maxOf(dz, pk?.get(4) ?: 0f))
         // The card's motion, so the close can carry on at the same speed when the finger lets go: one
         // sample per frame (Pixel builds the card 2-3 times a frame), velocity over the last ~3 frames.
         // Only frame-aligned builds count (finger-up's out-of-frame builds are dropped, see onBuildTargetParams).
@@ -999,12 +1014,24 @@ object AppMotionHooks {
             else if (st.blurK0 < 0f) (if (oldBlurFade) pm.closeBlurFadeOld(el, 1f) else pm.closeBlurFade(el, 1f)) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             else if (oldBlurFade) pm.closeBlurFadeOld(el, st.blurK0)
             else pm.closeBlurFade(el, st.blurK0)
+        // r22: blur keyed to tau (the icon turn), not to ms after release (r20's fade cleared ~50 ms before the icon turned).
+        if (!oldDepth && !oldBlurFade && !Motion.r19Look && !tauFadeOff) {
+            val bt = Motion.closeBlurTau(tau)
+            closeHeldK = if (st.blurK0 < 0f) bt * smooth01(el / 60f)
+                else if (st.blurK0 >= 1f) bt
+                else minOf(bt, st.blurK0 + (1f - st.blurK0) * smooth01(el / 70f))
+        }
         // r20: a tap on an icon during the close holds the home blur for the launch that follows.
         closeHeldK = maxOf(closeHeldK, holdK(now))
         st.blurK = closeHeldK
         // r19: one shared home blur: a launch that started while this close's face still flies keeps its own blur.
         // r20: the home zooms back out from where the drag left it (reference: 1.3 -> 1.0 by ~+185 ms); a back gesture zooms in first.
-        val zk = maxOf(if (st.zoomK0 < 0f) Motion.closeHomeZoom(el) * smooth01(el / 60f) else st.zoomK0 * Motion.closeHomeZoom(el), holdK(now))
+        val zk = if (Motion.r19Look || tauFadeOff) maxOf(if (st.zoomK0 < 0f) Motion.closeHomeZoom(el) * smooth01(el / 60f) else st.zoomK0 * Motion.closeHomeZoom(el), holdK(now))
+            else {
+                // r22: from the release's zoom onto the tau curve over ~70 ms (a back gesture zooms in first).
+                val zt = Motion.closeZoomTau(tau)
+                maxOf(if (st.zoomK0 < 0f) zt * smooth01(el / 60f) else zt + (st.zoomK0 - zt) * (1f - smooth01(el / 70f)), holdK(now))
+            }
         if (st.earlyEnded && openBlurOn) homeBlur(maxOf(closeHeldK, openBlurK), stepDesiredNs, maxOf(zk, openZoomK)) else { openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs, zk) }
         // Squish the icons around the pill as it comes in; they settle as it lands.
         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
@@ -1684,6 +1711,7 @@ object AppMotionHooks {
             val z = if (Motion.r19Look) 0f else zoom.coerceIn(0f, 1f)
             val S = 1f + Motion.HOME_ZOOM * z
             val zoomChanged = kotlin.math.abs(S - homeZoomS) >= 0.0005f
+            if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r zoom=${"%.2f".format(z)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
             if (r == homeBlurR && !zoomChanged) return
             var sc = homeBlurLayer
             val t = android.view.SurfaceControl.Transaction()
@@ -1691,10 +1719,12 @@ object AppMotionHooks {
                 val parent = launcherSurface()
                 if (parent != null) {
                     val cx = dl.width / 2f; val cy = dl.height / 2f
-                    XposedHelpers.callMethod(t, "setMatrix", parent, S, 0f, 0f, S)
-                    t.setPosition(parent, cx * (1f - S), cy * (1f - S))
+                    if (surfZoom) {
+                        XposedHelpers.callMethod(t, "setMatrix", parent, S, 0f, 0f, S)
+                        t.setPosition(parent, cx * (1f - S), cy * (1f - S))
+                        zoomSurface = parent
+                    } else setViewZoom(dl.rootView, S)
                     homeZoomS = S; homeZoomZ = z; homeZoomC[0] = cx; homeZoomC[1] = cy
-                    zoomSurface = parent
                     wallSurface?.takeIf { it.isValid && !noWallZoom }?.let { w ->
                         XposedHelpers.callMethod(t, "setMatrix", w, S, 0f, 0f, S)
                         t.setPosition(w, cx * (1f - S), cy * (1f - S))
@@ -1735,10 +1765,31 @@ object AppMotionHooks {
     @Volatile private var zoomSurface: android.view.SurfaceControl? = null
     @Volatile private var openZoomK = 0f
     private fun resetZoom(t: android.view.SurfaceControl.Transaction) {
-        val zs = zoomSurface ?: return
-        if (zs.isValid) { XposedHelpers.callMethod(t, "setMatrix", zs, 1f, 0f, 0f, 1f); t.setPosition(zs, 0f, 0f) }
+        zoomView?.get()?.let { setViewZoom(it, 1f) }
+        val zs = zoomSurface
+        if (zs == null && zoomWall == null) { homeZoomS = 1f; homeZoomZ = 0f; return }
+        if (zs != null && zs.isValid) { XposedHelpers.callMethod(t, "setMatrix", zs, 1f, 0f, 0f, 1f); t.setPosition(zs, 0f, 0f) }
         zoomWall?.let { w -> if (w.isValid) { XposedHelpers.callMethod(t, "setMatrix", w, 1f, 0f, 0f, 1f); t.setPosition(w, 0f, 0f) } }
         zoomSurface = null; zoomWall = null; homeZoomS = 1f; homeZoomZ = 0f
+    }
+    /**
+     * r22: the launcher's home is zoomed as a view transform of its root view (pivot: its centre), not by scaling its window
+     * surface: SurfaceFlinger maps input through the window surface's transform, so a tap during the landing reached the
+     * launcher displaced (668,880 -> 700,952 down, 727,1011 up, s6b/k18-k21: moved between down and up, the click on the face's
+     * icon could miss or turn into a drag). The wallpaper (no input of ours) keeps its surface zoom. A/B: surfzoom.
+     */
+    @Volatile private var zoomView: java.lang.ref.WeakReference<android.view.View>? = null
+    @Volatile private var viewZoomTarget = 1f
+    @Volatile private var surfZoom = false
+    private val applyViewZoom = Runnable {
+        val v = zoomView?.get() ?: return@Runnable
+        val S = viewZoomTarget
+        if (v.scaleX != S || v.scaleY != S) { v.pivotX = v.width / 2f; v.pivotY = v.height / 2f; v.scaleX = S; v.scaleY = S }
+    }
+    private fun setViewZoom(v: android.view.View, S: Float) {
+        zoomView = java.lang.ref.WeakReference(v); viewZoomTarget = S
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) applyViewZoom.run()
+        else { v.removeCallbacks(applyViewZoom); v.post(applyViewZoom) }
     }
     /** The wallpaper token's surface (a handle of ours, from the last launch's wallpaper target) and the one we zoomed. */
     @Volatile private var wallSurface: android.view.SurfaceControl? = null
@@ -1849,7 +1900,8 @@ object AppMotionHooks {
         val px = IntArray(b * b); ib.getPixels(px, 0, b, 0, 0, b, b)
         val br = android.graphics.Color.red(bg); val bgG = android.graphics.Color.green(bg); val bb = android.graphics.Color.blue(bg)
         // r20: the landing face is the home icon itself (reference: the real, opaque icon tile lands ~1.3x); r19: a pale glass tint.
-        val tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else 0.88f) * 255).toInt()
+        // (r22: the tile is opaque in the bitmap; the layer's alpha is capped at FACE_LAYER_ALPHA, see applyIconFace)
+        val tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else 1f) * 255).toInt()
         // Only the glyph inside the tile counts: the tile's own edge (its rim highlight / antialiasing) drew a
         // faint rounded square inside the landing stadium. Inside = the tile inset by a few px.
         val e = 0.04f * tileW; val x0 = l + e; val x1 = b - l - e; val y0 = t + e; val y1 = b - t - e; val rr = (r - e).coerceAtLeast(0f)
@@ -1949,7 +2001,8 @@ object AppMotionHooks {
         val n = ic.bitmap.width.toFloat()
         // The tile is as wide as the pill; the glass tint and glyph keep their shape (uniform scale).
         // (its parent is the launcher window, which may be zoomed (homeBlur): placed in the parent's own coordinates)
-        val S = homeZoomS; val zc = homeZoomC
+        // (r22: with the view zoom the face's parent surface is not scaled: screen coordinates as they are)
+        val S = if (zoomSurface != null) homeZoomS else 1f; val zc = homeZoomC
         val scale = pill.width() / (ic.tileFrac * ic.iconPx) / S
         val pcx = zc[0] + (pill.centerX() - zc[0]) / S; val pcy = zc[1] + (pill.centerY() - zc[1]) / S
         val blurL = homeBlurLayer
@@ -1961,11 +2014,17 @@ object AppMotionHooks {
         val cw = pill.width() / S / scale; val ch = pill.height() / S / scale
         tx.setCrop(sc, android.graphics.Rect(((n - cw) / 2f).toInt(), ((n - ch) / 2f).toInt(), ((n + cw) / 2f).toInt(), ((n + ch) / 2f).toInt()))
         XposedHelpers.callMethod(tx, "setCornerRadius", sc, f.rScreen / S / scale)
-        tx.setAlpha(sc, f.iconK)
+        // r22: never above 0.8. The face is a buffer layer of the launcher's uid; until WM finishes the recents transition
+        // a tap goes to the system's recents_animation_input_consumer, and InputDispatcher DROPS a touch occluded by
+        // another uid's layers at combined opacity > 0.8 ("Untrusted touch due to occlusion", s6a/k6_in.txt): a tap
+        // on the landing face to reopen the app was lost ~1 in 3 times with r20's opaque face.
+        tx.setAlpha(sc, f.iconK * FACE_LAYER_ALPHA)
         // Shown only together with its first position (its buffer lands in a transaction of its own).
         tx.setVisibility(sc, true)
         iconFaceAt = android.os.SystemClock.uptimeMillis()
     }
+
+    private val FACE_LAYER_ALPHA = 0.79f
 
     private fun removeIconFace(leash: android.view.SurfaceControl) { synchronized(closeLock) {
         val sc = faces.remove(leash) ?: return
@@ -2252,7 +2311,10 @@ object AppMotionHooks {
         openBlurR = r; openBlurOn = true; openBlurK = k; openZoomK = zoom
         val hk = holdK(android.os.SystemClock.uptimeMillis())
         // (a launch from a landing close keeps the home where the close had it: blur and zoom never step back)
-        homeBlur(maxOf(if (flyingClose) maxOf(k, closeHeldK) else k, hk), 0L, maxOf(zoom, hk, if (flyingClose) homeZoomZ else 0f))
+        // r22: only a close that is really still flying (a frame in the last ~120 ms): a close that never reached its end left
+        // flyingClose set, and every later open started with the home fully blurred and zoomed (s6c/o1-o3: the blur popped on).
+        val flying = flyingClose && android.os.SystemClock.uptimeMillis() - lastCloseFrame < 120L
+        homeBlur(maxOf(if (flying) maxOf(k, closeHeldK) else k, hk), 0L, maxOf(zoom, hk, if (flying) homeZoomZ else 0f))
         // The wallpaper zooms in with the home (left phone: the whole home, wallpaper too).
         runCatching {
             XposedHelpers.callMethod(android.app.WallpaperManager.getInstance(dl.context), "setWallpaperZoomOut", dl.windowToken, k)
@@ -2293,6 +2355,8 @@ object AppMotionHooks {
     private var noHold = false
     private var noReopen = false
     private var noGap = false
+    /** A/B (debug.omnipixel.motion=elfade): r20/r21's close blur/zoom by ms after release, drag zoom = blur. */
+    @Volatile private var tauFadeOff = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
@@ -2301,7 +2365,7 @@ object AppMotionHooks {
             // (several A/B switches at once: comma separated, e.g. "1,nogap")
             val s = v.split(',').map { it.trim() }.toSet()
             traceOn = "1" in s; noPush = "nopush" in s; noRimBlur = "norimblur" in s; oldDepth = "olddepth" in s; noDirect = "nodirect" in s; noThread = "nothread" in s; noDesired = "nodesired" in s; noPickup = "nopickup" in s; oldBlurFade = "oldblur" in s; noBridge = "nobridge" in s; mainApply = "mainapply" in s; noLookahead = "nolookahead" in s; oldPath = "oldpath" in s; oldShape = "oldshape" in s; oldBack = "oldback" in s; noEarly = "noearly" in s
-            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s
+            noHold = "nohold" in s; noReopen = "noreopen" in s; noGap = "nogap" in s; tauFadeOff = "elfade" in s; surfZoom = "surfzoom" in s
             Motion.r19Look = "r19look" in s; noWallZoom = "nowallzoom" in s
         }
         return traceOn

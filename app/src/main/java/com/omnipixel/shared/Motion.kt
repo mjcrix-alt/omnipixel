@@ -119,6 +119,30 @@ object Motion {
     private const val CLOSE_ZOOM_MS = 190f
     private val CLOSE_ZOOM = TableCurve(listOf(0f to 1f, 30f to 1f, 47f to 0.8f, 63f to 0.73f, 81f to 0.53f, 99f to 0.4f, 113f to 0.27f,
         130f to 0.2f, 148f to 0.07f, 170f to 0.015f, 190f to 0f), CLOSE_ZOOM_MS)
+    /**
+     * r22: the close's home blur and zoom keyed to the close curve's tau (the icon turns at ~170, lands ~350), not to ms after
+     * release: r20/r21 cleared both ~40-60 ms before the icon turned (blur readable, zoom gone at tau ~200), the reference keeps
+     * the home blurred and zoomed until its tile appears and clears it over the tile's landing (redicon.py 0.469 -> 0.648 s,
+     * homezoom.py on the reference flick: zoom 1.18 @tau ~60, 1.10 @170, 1.06 @200, 1.02 @240-285, 1.00 @~300; blur heavy
+     * until ~165, about half at ~190, faint by ~285, clear ~300-315). Shares of the full blur / of HOME_ZOOM.
+     */
+    private const val TAU_FADE_MS = 330f
+    private val BLUR_TAU = TableCurve(listOf(0f to 1f, 160f to 1f, 175f to 0.75f, 190f to 0.52f, 210f to 0.34f, 235f to 0.22f,
+        260f to 0.14f, 280f to 0.075f, 300f to 0.025f, 315f to 0f, 330f to 0f), TAU_FADE_MS)
+    fun closeBlurTau(tau: Float): Float = BLUR_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+    private val ZOOM_TAU = TableCurve(listOf(0f to 0.67f, 60f to 0.64f, 100f to 0.55f, 135f to 0.45f, 170f to 0.33f, 200f to 0.2f,
+        220f to 0.13f, 250f to 0.07f, 280f to 0.03f, 310f to 0f, 330f to 0f), TAU_FADE_MS)
+    fun closeZoomTau(tau: Float): Float = ZOOM_TAU.getInterpolation((tau / TAU_FADE_MS).coerceIn(0f, 1f))
+    /**
+     * r22: zoom share while a card is dragged, for a card [f] of the screen wide (reference flick 0.268-0.333 s: 1.36 at full
+     * screen, 1.30 @.93, 1.22 @.88, 1.20 @.85, 1.18 @.80): full just off full screen, settling to ~.65 of it under ~.85.
+     */
+    fun dragZoom(f: Float): Float {
+        val inK = ((1f - f) / 0.06f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val settle = ((f - 0.82f) / 0.12f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        return inK * (0.65f + 0.35f * settle)
+    }
+
     /** Share of the home's zoom left [elMs] after a close's release. */
     fun closeHomeZoom(elMs: Float): Float = CLOSE_ZOOM.getInterpolation((elMs / CLOSE_ZOOM_MS).coerceIn(0f, 1f))
     /** A/B (debug.omnipixel.motion=r19look): r19's blur strength / curves, no home zoom, the pale glass landing face. */
