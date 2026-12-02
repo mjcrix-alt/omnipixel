@@ -682,7 +682,8 @@ object AppMotionHooks {
                 // interruption) was re-armed by every later open: the home jumped to full blur and zoom in one frame at the tap
                 // and sat there ~45 ms before the pill showed (s9v/o2, since r30). A/B: debug.omnipixel.motion=stalehold.
                 val t0 = openBlurT0[l] ?: frameMs().also { openBlurT0[l] = it; val nowU = android.os.SystemClock.uptimeMillis()
-                    if (holdTapAt != 0L) { if (staleHold || holdActive(nowU)) holdOpenAt = nowU else holdTapAt = 0L } }
+                    if (holdTapAt != 0L) { if (staleHold || holdActive(nowU)) holdOpenAt = nowU else holdTapAt = 0L }
+                    }
                 // Kept for the whole launch: Pixel's launch blur (a BLACK scrim fading in) is off, ColorOS
                 // keeps a bright blurred home behind the growing app.
                 if (prog >= 1f) {
@@ -1104,7 +1105,12 @@ object AppMotionHooks {
             if (pf != null && kotlin.math.abs(pf.first.centerX() - target.centerX()) < target.width() / 2f &&
                 kotlin.math.abs(pf.first.centerY() - target.centerY()) < target.height() / 2f && pf.second.sc?.isValid == true) {
                 st.icon = pf.second; preparedFace = null
-            } else closeIcon(target) { st.icon = it }
+            } else {
+                if (trace()) log("trace face not prepared: pf=${pf?.first} valid=${pf?.second?.sc?.isValid} target=$target last=$lastOpenIcon")
+                val n0 = System.nanoTime()
+                closeIcon(target) { st.icon = it }
+                if (trace()) log("trace closeIcon on ${Thread.currentThread().name}: ${(System.nanoTime() - n0) / 1000} us")
+            }
         }
         val ic = st.icon
         val tile = target.width() * (ic?.tileFrac ?: 0.905f)
@@ -1232,7 +1238,8 @@ object AppMotionHooks {
             else pm.closeBlurFade(el, st.blurK0)
         // r22: blur keyed to tau (the icon turn), not to ms after release (r20's fade cleared ~50 ms before the icon turned).
         if (!oldDepth && !oldBlurFade && !Motion.r19Look && !tauFadeOff) {
-            val bt = Motion.closeBlurTau(tau)
+            // r51: past the tile turn the close's k is the blur's opacity (cross-fade, Motion.closeBlurA); A/B r50blur.
+            val bt = if (Motion.r50Blur || Motion.r43Close || Motion.oldBlurTail) Motion.closeBlurTau(tau) else Motion.closeBlurA(tau)
             closeHeldK = if (st.blurK0 < 0f) bt * smooth01(el / 60f)
                 else if (st.blurK0 >= 1f) bt
                 else minOf(bt, st.blurK0 + (1f - st.blurK0) * smooth01(el / 70f))
@@ -1248,7 +1255,8 @@ object AppMotionHooks {
                 val zt = Motion.closeZoomTau(tau)
                 maxOf(if (st.zoomK0 < 0f) zt * smooth01(el / 60f) else zt + (st.zoomK0 - zt) * (1f - smooth01(el / 70f)), holdK(now, true))
             }
-        if (st.earlyEnded && openBlurOn) homeBlur(maxOf(closeHeldK, openBlurK), stepDesiredNs, maxOf(zk, openZoomK)) else { openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs, zk) }
+        val cFade = tau >= 150f && !oldDepth && !oldBlurFade && !Motion.r19Look && !tauFadeOff && !Motion.r43Close && !Motion.oldBlurTail
+        if (st.earlyEnded && openBlurOn) homeBlur(maxOf(closeHeldK, openBlurK), stepDesiredNs, maxOf(zk, openZoomK), cFade && closeHeldK >= openBlurK) else { openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs, zk, cFade) }
         // Squish the icons around the pill as it comes in; they settle as it lands.
         val big = 1f - ((wD / SW - 0.45f) / 0.25f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         // (sqrt(1 - tp) had an infinite slope at the end: the neighbours snapped home)
@@ -1385,7 +1393,7 @@ object AppMotionHooks {
             val now0 = nanos / 1_000_000L
             if (st.ended && st.tau >= com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f + (if (oldLand) 0f else LAND_TAIL.toFloat())) {
                 // r20: landed, but a tap on an icon holds the home blur until the launch takes over (holdK).
-                if (holdActive(now0)) { homeBlur(holdK(now0), present, holdK(now0, true)); again = true }
+                if (holdActive(now0)) { homeBlur(holdK(now0), present, holdK(now0, true), homeBlurFade); again = true }
                 return@runCatching
             }
             if (XposedHelpers.callMethod(o, "isEnded") as Boolean && !st.earlyEnded) {
@@ -1397,7 +1405,9 @@ object AppMotionHooks {
                 if (trace()) log("trace close cut short tau=${st.tau.toInt()}: face flies on")
                 // r45: the touch brought the shell's finish, which put the wallpaper back to 1x: follow it at once (the fade
                 // would put the zoom back for a frame or two: re100/re70 top-strip luma 125 -> 178 -> 144 -> 170). A/B: r43close.
-                if (!Motion.r43Close && !openBlurOn) { wallCapTarget = 0f; wallCap = 0f }
+                // r53: SystemUI (PillShell) now keeps the wallpaper's zoom in that finish (the launcher sends it while a close can be
+                // cut), so the wallpaper zooms out over ~140 ms from where it is instead. A/B: noshellwall (r45-r52: at once).
+                if (!Motion.r43Close && !openBlurOn) { if (noShellWall) { wallCapTarget = 0f; wallCap = 0f } else { wallCutFrom = wallCap; wallCutAt = android.os.SystemClock.uptimeMillis(); wallCapTarget = 0f } }
             }
             val now = nanos / 1_000_000L
             synchronized(closeLock) {
@@ -2030,7 +2040,22 @@ object AppMotionHooks {
     private var homeBlurR = -1
     /** The share of the full home blur last set (homeBlur's k). */
     private var homeBlurK = 0f
-    private fun homeBlur(k: Float, desiredNs: Long = 0L, zoom: Float = k) { synchronized(closeLock) {
+    /** r51: the blur layer draws a blur region at opacity [homeBlurA] (< 1: the close's cross-fade to the sharp home, Motion.closeBlurA). */
+    private var homeBlurA = 1f
+    private var homeBlurRegion = false
+    /** The last homeBlur call was a close's cross-fade ([fade]): a hold / launch taking over keeps reading k the same way. */
+    @Volatile private var homeBlurFade = false
+    private var blurRegionObj: Any? = null
+    private fun blurRegionList(r: Int, a: Float, w: Int, h: Int): java.util.ArrayList<Any> {
+        // (one region object, its setters per frame: the transaction copies it when setBlurRegions is called)
+        val o = blurRegionObj ?: XposedHelpers.newInstance(Class.forName("android.view.RoundedRectBlurRegion")).also {
+            XposedHelpers.callMethod(it, "setCornerRadii", 0f); blurRegionObj = it }
+        XposedHelpers.callMethod(o, "setBounds", android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat()))
+        XposedHelpers.callMethod(o, "setBlurRadius", r.toFloat())
+        XposedHelpers.callMethod(o, "setAlpha", a)
+        return java.util.ArrayList<Any>().apply { add(o) }
+    }
+    private fun homeBlur(k: Float, desiredNs: Long = 0L, zoom: Float = k, fade: Boolean = false) { synchronized(closeLock) {
         runCatching {
             val l = launcherRef?.get() ?: liveContainer(depthCtl?.let { XposedHelpers.getObjectField(it, "mContainer") }) ?: return
             val dl = XposedHelpers.callMethod(l, "getDragLayer") as android.view.View
@@ -2040,17 +2065,26 @@ object AppMotionHooks {
                 if (trace()) log("trace home blur: launcher window changed")
                 removeHomeBlur()
             }
-            val r = (k * (if (oldBlurFade) Motion.OPEN_HOME_BLUR_PX else Motion.HOME_BLUR_LAYER_PX) * dl.width.coerceAtLeast(1) / 1080f).toInt()
-            homeBlurK = k
+            // r51: in a close's cross-fade k is the blur's opacity, drawn over a radius of Motion.fadeRadius(k) (A/B: r50blur).
+            val fadeOn = fade && !Motion.r50Blur && !Motion.r19Look && !oldBlurFade
+            val a = if (fadeOn) k.coerceIn(0f, 1f) else 1f
+            val share = if (fadeOn) Motion.fadeRadius(k) else k
+            val r = if (k <= 0.002f) 0 else (share * (if (oldBlurFade) Motion.OPEN_HOME_BLUR_PX else Motion.HOME_BLUR_LAYER_PX) * dl.width.coerceAtLeast(1) / 1080f).toInt()
+            homeBlurK = k; homeBlurFade = fadeOn
             if (r <= 0) { removeHomeBlur(); return }
+            val useRegion = a < 0.999f
             // r20: the home (the launcher's whole window: icons, clock, the blur layer itself) zoomed in about the screen centre.
             val z = if (Motion.r19Look) 0f else zoom.coerceIn(0f, 1f)
             val S = 1f + Motion.HOME_ZOOM * z
             // r43: the wallpaper's own zoom (see wallCap): down at once, back up over ~140 ms (never a jump)
             run { val nowU = android.os.SystemClock.uptimeMillis()
-                if (oldWallRamp) { val dt = (nowU - wallCapAt).coerceIn(0L, 50L).toFloat()
+                if (wallCutAt != 0L && wallCapTarget < wallCap + 0.0005f && !oldWallRamp) {
+                    // r53: a cut's eased zoom-out (see the cut in closeStep)
+                    wallCap = minOf(wallCap, wallCutFrom * (1f - smooth01((nowU - wallCutAt) / 140f)))
+                    if (nowU - wallCutAt >= 140L) { wallCap = wallCapTarget; wallCutAt = 0L }
+                } else if (oldWallRamp) { val dt = (nowU - wallCapAt).coerceIn(0L, 50L).toFloat()
                     wallCap = if (wallCapTarget > wallCap) minOf(wallCapTarget, wallCap + dt / 140f) else wallCapTarget }
-                else if (wallCapTarget > wallCap + 0.0005f) {
+                else if (wallCapTarget > wallCap + 0.0005f) { wallCutAt = 0L
                     // r50: an eased ramp from where it is, timed from the ramp's own start. The linear one advanced by the time since
                     // the last homeBlur call (up to 50 ms: a 0.36 step when the relaunch after a cut came after a pause) and
                     // started at full speed: the relaunch zoomed the blurred wallpaper in within 1-4 frames (s11 rd70). A/B: oldwallramp.
@@ -2060,8 +2094,8 @@ object AppMotionHooks {
                 wallCapAt = nowU }
             val Sw = 1f + (S - 1f) * (if (oldWallCap) 1f else wallCap)
             val zoomChanged = kotlin.math.abs(S - homeZoomS) >= 0.0005f || kotlin.math.abs(Sw - homeWallS) >= 0.0005f
-            if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r zoom=${"%.2f".format(z)} Sw=${"%.3f".format(Sw)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
-            if (r == homeBlurR && !zoomChanged) return
+            if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r a=${"%.2f".format(a)} zoom=${"%.2f".format(z)} Sw=${"%.3f".format(Sw)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
+            if (r == homeBlurR && !zoomChanged && useRegion == homeBlurRegion && kotlin.math.abs(a - homeBlurA) < 0.002f) return
             var sc = homeBlurLayer
             val t = android.view.SurfaceControl.Transaction()
             if (zoomChanged) {
@@ -2078,6 +2112,7 @@ object AppMotionHooks {
                         XposedHelpers.callMethod(t, "setMatrix", w, Sw, 0f, 0f, Sw)
                         t.setPosition(w, cx * (1f - Sw), cy * (1f - Sw))
                         zoomWall = w; homeWallS = Sw
+                        sendWallZoom(dl, Sw, cx, cy)
                     }
                 }
             }
@@ -2094,17 +2129,24 @@ object AppMotionHooks {
                 val mine = sc
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (homeBlurLayer === mine) removeHomeBlur() }, 3000L)
             }
-            if (r != homeBlurR) XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, r)
+            if (useRegion) {
+                if (r != homeBlurR || !homeBlurRegion || kotlin.math.abs(a - homeBlurA) >= 0.002f)
+                    XposedHelpers.callMethod(t, "setBlurRegions", sc, blurRegionList(r, a, dl.width, dl.height))
+                if (!homeBlurRegion) XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, 0)
+            } else {
+                if (homeBlurRegion) XposedHelpers.callMethod(t, "setBlurRegions", sc, java.util.ArrayList<Any>())
+                if (r != homeBlurR || homeBlurRegion) XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, r)
+            }
             stamp(t, desiredNs)
             t.apply()
-            homeBlurR = r
+            homeBlurR = r; homeBlurA = a; homeBlurRegion = useRegion
         }.onFailure { if (!loggedPush) log("home blur: $it") }
     } }
 
     private fun removeHomeBlur() { synchronized(closeLock) {
         val sc = homeBlurLayer ?: return
         if (trace()) log("trace home blur off " + Throwable().stackTrace.drop(1).take(4).joinToString(" < ") { "${it.methodName}:${it.lineNumber}" })
-        homeBlurLayer = null; homeBlurR = -1
+        homeBlurLayer = null; homeBlurR = -1; homeBlurA = 1f; homeBlurRegion = false
         runCatching {
             val t = android.view.SurfaceControl.Transaction()
             // r25: a face layered relative to this layer is not drawn once it is gone (a one-frame blink as the blur ended):
@@ -2142,6 +2184,31 @@ object AppMotionHooks {
     @Volatile private var wallRampTo = 1f
     @Volatile private var wallRampAt = 0L
     @Volatile private var oldWallRamp = false
+    @Volatile private var wallCutAt = 0L
+    @Volatile private var wallCutFrom = 0f
+    @Volatile private var noShellWall = false
+    private var wallSentS = 1f
+    private var wallSentAt = 0L
+    /**
+     * r53: while a close can still be cut by a tap (released, not yet ended early), SystemUI gets the wallpaper's zoom: a cut
+     * finishes the recents transition with the touch itself, and WM's finish transaction put the wallpaper token back to 1x in
+     * one frame (top strip luma 127 -> 182, s12/wr); PillShell writes this zoom into that finish transaction instead.
+     */
+    private fun sendWallZoom(dl: android.view.View, s: Float, cx: Float, cy: Float) {
+        if (noShellWall || flyingClose) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastCloseFrame > 60L) return
+        if (kotlin.math.abs(s - wallSentS) < 0.003f && (now - wallSentAt < 40L || s <= 1.001f)) return
+        wallSentS = s; wallSentAt = now
+        // (r53f: sent from its own thread: sendBroadcast is a binder call into system_server, and done inline on the close thread
+        // before its transaction's apply it cost frames under load: s13/ab53 aflick4/13 held at tau ~140, 0/16 with noshellwall.)
+        val ctx = dl.context
+        ipcHandler.post { runCatching {
+            ctx.sendBroadcast(android.content.Intent(PillShell.ACTION_WALL).setPackage(com.omnipixel.shared.Ipc.SYSTEMUI_PKG)
+                .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND).putExtra("s", s).putExtra("cx", cx).putExtra("cy", cy).putExtra("at", now))
+        }.onFailure { log("wall to shell: $it") } }
+    }
+    private val ipcHandler by lazy { android.os.Handler(android.os.HandlerThread("OmniPixel ipc").also { it.start() }.looper) }
     private const val WALL_RAMP_MS = 200f
     @Volatile private var oldWallCap = false
     /**
@@ -2256,10 +2323,22 @@ object AppMotionHooks {
     }
 
     /** Prepares the landing icon off the main thread (its first frames must not wait on it); [done] gets it. */
+    /**
+     * r53e: the slow part of closeIcon's main-thread work (finding the home icon among all views, the wallpaper colours: a binder
+     * call) done while the app is up. Neither the face's layer (the launcher's window has no surface while it is stopped:
+     * prepareFace's closeIcon returned at launcherSurface()) nor the icon's Picture (a glass icon drawn while the home is
+     * hidden reads as a solid blue tile: its glyph came out as a filled square, s13/r53d) can be made then. A/B: lateface.
+     */
+    private class FaceRecipe(val r: android.graphics.RectF, val v: java.lang.ref.WeakReference<android.widget.TextView>, val rgb: Int)
+    @Volatile private var faceRecipe: FaceRecipe? = null
     private fun closeIcon(target: android.graphics.RectF, done: (CloseIcon) -> Unit) { runCatching {
-        val all = homeIcons(hidden = true)
-        if (all.isEmpty()) { log("icon face: no home icons (launcher=${launcherRef?.get()?.javaClass?.simpleName})"); return }
-        val v = all.minByOrNull { v ->
+        val fr = faceRecipe?.takeIf { !lateFace && kotlin.math.abs(it.r.centerX() - target.centerX()) < target.width() / 2f &&
+            kotlin.math.abs(it.r.centerY() - target.centerY()) < target.height() / 2f }
+        val vr = fr?.v?.get()?.takeIf { it.isAttachedToWindow }
+        if (vr != null && trace()) log("trace face from recipe")
+        val all = if (vr != null) emptyList() else homeIcons(hidden = true)
+        if (vr == null && all.isEmpty()) { log("icon face: no home icons (launcher=${launcherRef?.get()?.javaClass?.simpleName})"); return }
+        val v = vr ?: all.minByOrNull { v ->
             val loc = IntArray(2); v.getLocationOnScreen(loc)
             val dx = loc[0] - v.translationX + v.width / 2f - target.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - target.centerY()
             dx * dx + dy * dy
@@ -2274,8 +2353,8 @@ object AppMotionHooks {
             d.setBounds(0, 0, b, b); d.alpha = 255; d.colorFilter = null
             d.draw(pic.beginRecording(b, b)); pic.endRecording()
             d.alpha = a; d.colorFilter = cf; d.bounds = old }
-        val parent = launcherSurface() ?: return
-        val tileRgb = faceTileRgb(v.context)
+        val tileRgb = fr?.rgb ?: faceTileRgb(v.context)
+        val parent = launcherSurface() ?: run { faceRecipe = FaceRecipe(android.graphics.RectF(target), java.lang.ref.WeakReference(v), tileRgb); if (trace()) log("trace face recipe kept"); return }
         Thread({ runCatching { makeFace(pic, b, parent, tileRgb)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
     }.onFailure { log("icon face: $it") } }
 
@@ -2380,7 +2459,11 @@ object AppMotionHooks {
     /** The last opened app's icon face, made while the app sits open so the close needn't build it. */
     @Volatile private var preparedFace: Pair<android.graphics.RectF, CloseIcon>? = null
     @Volatile private var lastOpenIcon: android.graphics.RectF? = null
+    @Volatile private var lateFace = false
 
+    // r52: the close's landing face is built ~650 ms after the open's first pill frame (pillGeometry). The launch listener's
+    // prog >= 1 call that used to schedule it never came on the 7a: every close in the s12/s13 traces said face=pending, so
+    // closeIcon ran on the main thread in the close's first step (2.5-4.5 ms right at the release). A/B: lateface.
     private fun prepareFace() {
         val r = lastOpenIcon ?: return
         val old = preparedFace
@@ -2388,7 +2471,8 @@ object AppMotionHooks {
             old.second.sc?.isValid == true) return
         preparedFace = null
         old?.second?.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
-        closeIcon(android.graphics.RectF(r)) { preparedFace = android.graphics.RectF(r) to it }
+        if (trace()) log("trace prepareFace r=$r")
+        closeIcon(android.graphics.RectF(r)) { preparedFace = android.graphics.RectF(r) to it; if (trace()) log("trace face prepared sc=${it.sc != null}") }
     }
     @Volatile private var iconFaceAt = 0L
 
@@ -2501,7 +2585,7 @@ object AppMotionHooks {
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f, prepareRim = true)
         }
-        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
+        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); if (!lateFace) { mainHandler.removeCallbacks(prepareFaceLater); val ok = mainHandler.postDelayed(prepareFaceLater, 650L); if (trace()) log("trace prepareFace posted ok=$ok") }; runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
@@ -2703,7 +2787,7 @@ object AppMotionHooks {
     private val openBlurT0 = java.util.WeakHashMap<Any, Long>()
     private var openBlurR = 0f
     private val clearOpenBlurLater = Runnable { clearOpenBlur() }
-    private val prepareFaceLater = Runnable { runCatching { prepareFace() } }
+    private val prepareFaceLater = Runnable { if (trace()) log("trace prepareFace run last=$lastOpenIcon pf=${preparedFace?.first}"); runCatching { prepareFace() }.onFailure { log("prepare face: $it") } }
 
     @Volatile private var openBlurOn = false
     @Volatile private var openBlurK = 0f
@@ -2781,7 +2865,8 @@ object AppMotionHooks {
         // r22: only a close that is really still flying (a frame in the last ~120 ms): a close that never reached its end left
         // flyingClose set, and every later open started with the home fully blurred and zoomed (s6c/o1-o3: the blur popped on).
         val flying = flyingClose && android.os.SystemClock.uptimeMillis() - lastCloseFrame < 120L
-        homeBlur(maxOf(if (flying) maxOf(k, closeHeldK) else k, hk), 0L, maxOf(zoom, hz, if (flying) homeZoomZ else 0f))
+        homeBlur(maxOf(if (flying) maxOf(k, closeHeldK) else k, hk), 0L, maxOf(zoom, hz, if (flying) homeZoomZ else 0f),
+            flying && homeBlurFade && maxOf(closeHeldK, hk) >= k)
         // The wallpaper zooms in with the home (left phone: the whole home, wallpaper too).
         runCatching {
             // r30: never below the depth's own wallpaper zoom-out right now (a launch tapped during a close's landing: the close's
@@ -2864,11 +2949,13 @@ object AppMotionHooks {
     // fades once the home is sharp. (A/B r43close: r25-r43 timings.)
     // r47: with the face fading 356..426 while the slot was still fading in (325..415) both were part-transparent: the icon
     // dipped darker for ~50 ms at the hand-over (slotlum 129 -> 118 -> 129, s11/v46/ph2). Slot in a little sooner, face out after it.
-    private val LAND_SHOW_TAU get() = if (Motion.r43Close) 295f else 316f
-    private val LAND_FADE_TAU get() = if (Motion.r43Close) 340f else 372f
+    // r51: the tile now hovers ~1.3x until tau ~320 and reaches the slot at ~370 (PillMotion CW2): slot in at 335 (the face is
+    // ~1.17x then and still covers it), face out from 390 (the same ~55 ms gap as r47). A/B: r50land.
+    private val LAND_SHOW_TAU get() = if (Motion.r43Close) 295f else if (com.omnipixel.shared.PillMotion.r50Land) 316f else 335f
+    private val LAND_FADE_TAU get() = if (Motion.r43Close) 340f else if (com.omnipixel.shared.PillMotion.r50Land) 372f else 390f
     private val LAND_FADE_MS = 70f
     /** How much longer the close thread runs for the fade (tau ms past CLOSE_END_TAU + 30). */
-    private val LAND_TAIL get() = if (Motion.r43Close) 15L else 47L
+    private val LAND_TAIL get() = if (Motion.r43Close) 15L else if (com.omnipixel.shared.PillMotion.r50Land) 47L else 65L
     /** A/B (r20): nohold = no home-blur hold across close -> launch; noreopen = reopen grows from the slot; nogap = no catch of an open cut by a swipe. */
     private var noHold = false
     private var noReopen = false
@@ -2890,7 +2977,7 @@ object AppMotionHooks {
             Motion.oldOpenBlur = "oldopenblur" in s; oldWallCap = "oldwallcap" in s; oldHoldZoom = "oldholdzoom" in s; oldFace = "oldface" in s; faceTileA = s.firstOrNull { it.startsWith("ft") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f) ?: FACE_TILE_A
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
-            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
         }
         return traceOn
     }

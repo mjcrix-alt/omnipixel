@@ -181,6 +181,27 @@ object Motion {
     private const val TAU2_MS = 370f
     private val BLUR_TAU2 = TableCurve(listOf(0f to 1f, 178f to 1f, 193f to 0.87f, 211f to 0.70f, 228f to 0.57f, 246f to 0.47f,
         262f to 0.38f, 276f to 0.29f, 294f to 0.22f, 310f to 0.165f, 328f to 0.12f, 341f to 0.07f, 352f to 0.03f, 362f to 0.008f, 370f to 0f), TAU2_MS)
+    /**
+     * r51 (Session 13): measured as PERCEIVED clarity (tools/detail.py: fine-detail / edge energy of the icon grid and clock at
+     * phone viewing scale, as a share of the clear home), aligned on the tile turn. ICE rises evenly from the turn: .02 @+17,
+     * .07 @+35, .15 @+52, .24 @+70, .38 @+86, .48 @+100, .66 @+118, .82 @+134, 1 @+152 (icon shapes a little ahead:
+     * .07/.15/.27/.38/.53/.64/.78/.89/1). Ours (r50, a Gaussian radius fade) stayed at ~0 until +144 and snapped .24 -> .47 -> .94
+     * in the last two frames (+177..+199): any radius over ~10 px hides the icons' detail, and SurfaceFlinger cross-fades the
+     * last 10 px. blursig (a Gaussian fit) had called the two curves equal. ICE reads like a cross-fade: detail at every scale
+     * comes back together. Now the blur layer draws a blur REGION whose alpha is [closeBlurA] (1 - ICE's clarity) over a
+     * radius that eases from full to ~0.2 of it ([fadeRadius]). A/B: debug.omnipixel.motion=r50blur.
+     */
+    @Volatile @JvmStatic var r50Blur = false
+    // (r51c: 24 ms earlier than the tile-relative ICE times: r51 read ~20 ms behind ICE (s13/r51/tf1), r51b (16 ms) ~8-10 ms behind, our tile shows
+    // from tau ~165 and the cross-fade's first steps are hidden under the big radius.)
+    private val BLUR_A3 = TableCurve(listOf(0f to 1f, 155f to 1f, 169f to 0.98f, 187f to 0.93f, 204f to 0.85f, 222f to 0.76f,
+        238f to 0.62f, 252f to 0.52f, 270f to 0.34f, 286f to 0.18f, 296f to 0.08f, 304f to 0.02f, 310f to 0f, 370f to 0f), TAU2_MS)
+    /** Blur opacity (1 = the full wash, 0 = the sharp home) of the close's home at [tau]. */
+    fun closeBlurA(tau: Float): Float = BLUR_A3.getInterpolation((tau / TAU2_MS).coerceIn(0f, 1f))
+    private val FADE_R = TableCurve(listOf(0f to 0.2f, 0.18f to 0.22f, 0.34f to 0.24f, 0.52f to 0.26f, 0.62f to 0.31f, 0.76f to 0.37f,
+        0.85f to 0.43f, 0.93f to 0.57f, 0.98f to 0.71f, 1f to 1f), 1f)
+    /** The radius (share of the full) drawn under a blur opacity [a] (ICE: icon shapes come back a little ahead of the detail). */
+    fun fadeRadius(a: Float): Float = FADE_R.getInterpolation(a.coerceIn(0f, 1f))
     private val ZOOM_TAU2 = TableCurve(listOf(0f to 0.67f, 60f to 0.64f, 100f to 0.6f, 126f to 0.53f, 144f to 0.42f, 158f to 0.31f,
         175f to 0.2f, 193f to 0.1f, 210f to 0.045f, 228f to 0.015f, 245f to 0f, 370f to 0f), TAU2_MS)
     /**
@@ -523,6 +544,15 @@ object PillMotion {
     // Smoothing-spline fits of those points (end at the slot with zero velocity at 350): every frame's
     // step now changes smoothly, with a soft settle instead of a hard stop. Width in screen fractions.
     private val CW = floatArrayOf(0.9000f, 0.8919f, 0.8824f, 0.8715f, 0.8591f, 0.8454f, 0.8302f, 0.8138f, 0.7960f, 0.7770f, 0.7568f, 0.7355f, 0.7134f, 0.6904f, 0.6667f, 0.6424f, 0.6177f, 0.5928f, 0.5676f, 0.5424f, 0.5174f, 0.4926f, 0.4682f, 0.4444f, 0.4212f, 0.3989f, 0.3774f, 0.3570f, 0.3377f, 0.3196f, 0.3029f, 0.2875f, 0.2735f, 0.2609f, 0.2497f, 0.2399f, 0.2314f, 0.2242f, 0.2183f, 0.2134f, 0.2097f, 0.2068f, 0.2048f, 0.2034f, 0.2026f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2019f, 0.2006f, 0.1991f, 0.1973f, 0.1953f, 0.1931f, 0.1907f, 0.1881f, 0.1854f, 0.1826f, 0.1796f, 0.1766f, 0.1736f, 0.1706f, 0.1675f, 0.1645f, 0.1616f, 0.1587f, 0.1560f, 0.1534f, 0.1509f, 0.1487f, 0.1466f, 0.1447f, 0.1431f, 0.1416f, 0.1404f, 0.1394f, 0.1385f, 0.1379f, 0.1375f, 0.1372f, 0.1371f, 0.1370f, 0.1370f)
+    /**
+     * r51 (Session 13): the tile hovers big while the home clears, then drops into its slot. ICE's tile (redicon.py, its slot
+     * 0.137 wide) is 1.43x the zoomed slot at the turn, 1.40 @+52, 1.37 @+100, 1.29 @+134, 1.23 @+152, still 1.2 @+165 over a clear
+     * home; ours (CW) shrank from +52 and was 1.09x @+134, 1.0 by ~+165, i.e. at slot size while the home was still blurred. Now
+     * (our Phone/Play Store slot) 1.35x until tau ~250, 1.29 @300, 1.23 @320, 1.13 @340, 1.03 @360, in the slot at ~370.
+     * A/B: debug.omnipixel.motion=r50land.
+     */
+    @Volatile @JvmStatic var r50Land = false
+    private val CW2 = floatArrayOf(0.9000f, 0.8919f, 0.8824f, 0.8715f, 0.8591f, 0.8454f, 0.8302f, 0.8138f, 0.7960f, 0.7770f, 0.7568f, 0.7355f, 0.7134f, 0.6904f, 0.6667f, 0.6424f, 0.6177f, 0.5928f, 0.5676f, 0.5424f, 0.5174f, 0.4926f, 0.4682f, 0.4444f, 0.4212f, 0.3989f, 0.3774f, 0.3570f, 0.3377f, 0.3196f, 0.3029f, 0.2875f, 0.2735f, 0.2609f, 0.2497f, 0.2399f, 0.2314f, 0.2242f, 0.2183f, 0.2134f, 0.2097f, 0.2068f, 0.2048f, 0.2034f, 0.2026f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2023f, 0.2021f, 0.2020f, 0.2018f, 0.2015f, 0.2012f, 0.2008f, 0.2003f, 0.1998f, 0.1992f, 0.1986f, 0.1979f, 0.1971f, 0.1961f, 0.1949f, 0.1935f, 0.1921f, 0.1905f, 0.1888f, 0.1868f, 0.1845f, 0.1821f, 0.1794f, 0.1763f, 0.1728f, 0.1690f, 0.1650f, 0.1610f, 0.1567f, 0.1521f, 0.1478f, 0.1444f, 0.1417f, 0.1395f, 0.1379f, 0.1370f, 0.1370f, 0.1370f, 0.1370f)
     private val CA = floatArrayOf(2.1500f, 2.1370f, 2.1235f, 2.1094f, 2.0949f, 2.0798f, 2.0642f, 2.0482f, 2.0319f, 2.0154f, 1.9986f, 1.9819f, 1.9653f, 1.9490f, 1.9332f, 1.9182f, 1.9043f, 1.8916f, 1.8804f, 1.8709f, 1.8631f, 1.8569f, 1.8523f, 1.8490f, 1.8467f, 1.8451f, 1.8438f, 1.8424f, 1.8405f, 1.8377f, 1.8340f, 1.8290f, 1.8227f, 1.8151f, 1.8063f, 1.7961f, 1.7848f, 1.7722f, 1.7584f, 1.7432f, 1.7265f, 1.7082f, 1.6880f, 1.6657f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
     private val CC = floatArrayOf(0.0000f, 0.0000f, 0.0000f, 0.0007f, 0.0027f, 0.0055f, 0.0091f, 0.0135f, 0.0188f, 0.0248f, 0.0316f, 0.0391f, 0.0473f, 0.0562f, 0.0657f, 0.0757f, 0.0862f, 0.0970f, 0.1082f, 0.1197f, 0.1314f, 0.1433f, 0.1554f, 0.1677f, 0.1802f, 0.1929f, 0.2058f, 0.2191f, 0.2328f, 0.2469f, 0.2614f, 0.2764f, 0.2920f, 0.3081f, 0.3247f, 0.3419f, 0.3597f, 0.3780f, 0.3968f, 0.4161f, 0.4359f, 0.4562f, 0.4768f, 0.4977f, 0.5188f, 0.5399f, 0.5609f, 0.5815f, 0.6015f, 0.6208f, 0.6392f, 0.6566f, 0.6728f, 0.6878f, 0.7017f, 0.7145f, 0.7264f, 0.7373f, 0.7476f, 0.7573f, 0.7667f, 0.7759f, 0.7850f, 0.7942f, 0.8036f, 0.8134f, 0.8236f, 0.8342f, 0.8452f, 0.8568f, 0.8687f, 0.8808f, 0.8932f, 0.9056f, 0.9180f, 0.9300f, 0.9416f, 0.9525f, 0.9626f, 0.9717f, 0.9796f, 0.9862f, 0.9915f, 0.9953f, 0.9979f, 0.9994f, 0.9999f, 1.0000f)
     const val CLOSE_END_TAU = 370f
@@ -531,7 +561,7 @@ object PillMotion {
     fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
         // One straight map from the reference's screen (its tile 0.137 -> ours, full -> full): blending two maps
         // (screen fractions while big, tile multiples when small) bent the speed (slow, fast, slow) mid-close.
-        val w = dense(CW, tau)
+        val w = dense(if (r50Land) CW else CW2, tau)
         return tile + (screenW - tile) * (w - 0.137f) / 0.863f
     }
     // r17: the reference flick keeps ~the screen's shape (h/w 2.0-2.1, gz frames 0.399-0.469) right up to the icon turn, then

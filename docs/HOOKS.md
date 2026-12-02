@@ -88,3 +88,9 @@ The app-motion hooks live in `AppMotionHooks.kt` (comments there name the reason
 |---|---|---|---|
 | `backCard` (before) | `com.android.quickstep.LauncherBackAnimationController#applyTransform(RectF, float)` | Drops a late back-card transform once our release bridge has drawn that vsync or the close owns the leash | A held frame at some back-gesture releases |
 | `proxyZoom` | `com.android.quickstep.inputconsumers.RecentsViewContainerInputConsumer#onMotionEvent` (reads `mLocationOnScreen`) | Gives forwarded taps back the exact offset the consumer took off (taps during a close's landing land where touched) | Falls back to the zoom-based mapping (r27) |
+
+Added in Session 13 (SystemUI side in `xposed/PillShell.kt`):
+
+| Key | Target | What it does | If it breaks |
+|---|---|---|---|
+| `pillShellWall` (before) | `com.android.wm.shell.recents.RecentsTransitionHandler$RecentsController#finishInner` (finishT and the wallpaper change from `RecentsTransitionHandler#startAnimation`) | A tap that cuts a close short finishes the recents transition; the launcher's current wallpaper zoom (broadcast `com.omnipixel.PILL_WALL`) is written into the transition's finish transaction so the wallpaper doesn't jump to 1x for a frame | One-frame wallpaper un-zoom at such taps (the r46-r52 behaviour) |

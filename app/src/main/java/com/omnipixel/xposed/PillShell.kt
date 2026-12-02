@@ -22,6 +22,17 @@ import de.robv.android.xposed.XposedHelpers
  */
 object PillShell {
     const val ACTION_GAP = "com.omnipixel.PILL_GAP"
+    /**
+     * r53: the launcher's wallpaper zoom while a close can be cut by a tap. The tap finishes the recents transition at once and
+     * WM's finish transaction (this transition's finishT) put the wallpaper token back to 1x in one frame; finishInner now
+     * writes the launcher's zoom for the wallpaper into that finishT, and the launcher eases it out from there.
+     * A/B: debug.omnipixel.motion=noshellwall (launcher side: nothing sent).
+     */
+    const val ACTION_WALL = "com.omnipixel.PILL_WALL"
+    private class Wall(val s: Float, val cx: Float, val cy: Float, val at: Long)
+    @Volatile private var wall: Wall? = null
+    @Volatile private var recentsFinishT: SurfaceControl.Transaction? = null
+    @Volatile private var recentsWall: SurfaceControl? = null
     /** The launcher's coasting constant for the cut open's pill (AppMotionHooks GAP_TAU). */
     private const val GAP_TAU = 30f
 
@@ -45,6 +56,7 @@ object PillShell {
             })
             XposedBridge.hookAllMethods(rth, "startAnimation", object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
+                    runCatching { noteRecentsStart(p.args) }.onFailure { log("wall start: $it") }
                     val pd = pending ?: return
                     if (android.os.SystemClock.uptimeMillis() - pd.at > 400L) { pending = null; return }
                     synchronized(this@PillShell) { armedTask = null; armedHome.clear() }
@@ -53,6 +65,12 @@ object PillShell {
                 }
                 override fun afterHookedMethod(p: MethodHookParam) { if (inStart) { inStart = false; armed = null; synchronized(this@PillShell) { armedTask = null; armedHome.clear() } } }
             })
+            runCatching {
+                XposedBridge.hookAllMethods(XposedHelpers.findClass("com.android.wm.shell.recents.RecentsTransitionHandler\$RecentsController", cl), "finishInner", object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) { runCatching { keepWall() }.onFailure { log("wall: $it") } }
+                })
+                report("pillShellWall", "ok")
+            }.onFailure { report("pillShellWall", "failed: $it") }
             val tu = XposedHelpers.findClass("com.android.wm.shell.shared.TransitionUtil", cl)
             XposedBridge.hookAllMethods(tu, "newTarget", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
@@ -105,6 +123,29 @@ object PillShell {
         log("gap: task ${pd.task} w=${w.toInt()} cy=${cy.toInt()} homes=${homes.size} ${now - pd.at} ms after the cut")
     }
 
+    private fun noteRecentsStart(args: Array<Any?>) {
+        val info = args.getOrNull(1) ?: return
+        recentsFinishT = args.getOrNull(3) as? SurfaceControl.Transaction
+        recentsWall = null
+        val changes = XposedHelpers.callMethod(info, "getChanges") as? List<*> ?: return
+        for (c in changes) {
+            val flags = XposedHelpers.callMethod(c, "getFlags") as Int
+            if (flags and 2 != 0) { recentsWall = XposedHelpers.callMethod(c, "getLeash") as? SurfaceControl; break } // FLAG_IS_WALLPAPER
+        }
+    }
+
+    private fun keepWall() {
+        val w = wall ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        val ft = recentsFinishT; val wl = recentsWall
+        if (now - w.at > 150L || w.s <= 1.001f) return
+        if (ft == null || wl == null || !wl.isValid) { log("wall: no ${if (ft == null) "finishT" else "wallpaper leash"} (s=${w.s})"); return }
+        wall = null
+        XposedHelpers.callMethod(ft, "setMatrix", wl, w.s, 0f, 0f, w.s)
+        ft.setPosition(wl, w.cx * (1f - w.s), w.cy * (1f - w.s))
+        log("wall: kept zoom ${"%.3f".format(w.s)} in the recents finish (${now - w.at} ms old)")
+    }
+
     private fun ensureReceiver() {
         if (registered.get()) return
         val ctx = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityThread"), "currentApplication") as? Context }.getOrNull() ?: return
@@ -120,6 +161,11 @@ object PillShell {
                     log("gap state for task ${i.getIntExtra("task", -1)}, ${android.os.SystemClock.uptimeMillis() - at} ms after the cut")
                 }
             }, IntentFilter(ACTION_GAP), null, android.os.Handler(th.looper), Context.RECEIVER_EXPORTED)
+            ctx.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    wall = Wall(i.getFloatExtra("s", 1f), i.getFloatExtra("cx", 0f), i.getFloatExtra("cy", 0f), i.getLongExtra("at", 0L))
+                }
+            }, IntentFilter(ACTION_WALL), null, android.os.Handler(th.looper), Context.RECEIVER_EXPORTED)
         }.onFailure { registered.set(false); log("receiver: $it") }
     }
 }
