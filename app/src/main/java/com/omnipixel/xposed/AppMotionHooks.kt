@@ -676,7 +676,7 @@ object AppMotionHooks {
         val m = XposedHelpers.getObjectField(o, "mMatrix") as android.graphics.Matrix
         val crop = XposedHelpers.getObjectField(o, "mTmpCropRect") as android.graphics.Rect
         if (crop.isEmpty) return
-        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); if (trace()) log("trace drag card up") }
+        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); startDragWatch(); if (trace()) log("trace drag card up") }
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         val r = android.graphics.RectF(crop); m.mapRect(r)
@@ -744,6 +744,7 @@ object AppMotionHooks {
         stamp(t, desiredNsForMainFrame())
         for ((sc, d) in pending) {
             if (!sc.isValid) continue
+            if (closeFrame == null && d.matrix != null) dragLeash = sc
             d.matrix?.let { XposedHelpers.callMethod(t, "setMatrix", sc, it, FloatArray(9)) }
             d.crop?.let { XposedHelpers.callMethod(t, "setWindowCrop", sc, it) }
             d.radius?.let { XposedHelpers.callMethod(t, "setCornerRadius", sc, it) }
@@ -767,7 +768,10 @@ object AppMotionHooks {
             val sr = XposedHelpers.getObjectField(o, "mStartRect") as android.graphics.RectF
             // The clock starts one frame back: the first close frame is one step on from the drag's last frame
             // (starting at 0 showed the drag's last size again: a frozen frame at every release).
-            Traj(now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY())
+            // A release bridge frame (bridgeFrame) may already have shown this vsync's card: then start from it (el 0).
+            val dl = dragLast[0].toLong()
+            closeStartedAt = android.os.SystemClock.uptimeMillis()
+            Traj(if (now - dl in 0L..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY())
         }
         if (st.stepAt >= now) return st.frame
         st.stepAt = now
@@ -958,6 +962,10 @@ object AppMotionHooks {
     }
     private val closeTick = android.view.Choreographer.VsyncCallback { fd ->
         tickScheduled.set(false)
+        if (tickFrame(fd)) tickAnim?.get()?.let { scheduleCloseTick(it) }
+    }
+    /** One close-thread frame at [fd] (see closeTick); true while the close runs on. */
+    private fun tickFrame(fd: android.view.Choreographer.FrameData): Boolean {
         val nanos = fd.frameTimeNanos
         val present = recordOffset(fd)
         var again = false
@@ -989,8 +997,77 @@ object AppMotionHooks {
                 }
             }
             again = st.tau < com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f
-            if (again) tickAnim?.get()?.let { scheduleCloseTick(it) }
         }.onFailure { log("close tick: $it") }
+        return again
+    }
+    /**
+     * Release bridge (r13): finger-up arrives at a vsync and Pixel's UP handling (building the home animation, ~9-11 ms on
+     * the main thread) made that frame late, so it showed the last drag card again (a held frame, then a merged 2-step
+     * jump; r12b f1/f4: 2 in 5 flicks). While a drag card is up, the close thread watches every vsync: if the main thread
+     * has not even started that frame ~5 ms in, it draws the card itself, carried on at the drag's speed (one frame at
+     * most). A frame the main thread ran without moving the card (finger resting) is left alone. The close then starts
+     * from that card (closeStep t0). A/B: debug.omnipixel.motion=nobridge.
+     */
+    @Volatile private var dragLeash: android.view.SurfaceControl? = null
+    @Volatile private var closeStartedAt = 0L
+    @Volatile private var mainFrameAt = 0L
+    @Volatile private var dragWatchOn = false
+    private val mainFrameCb = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(ns: Long) {
+            mainFrameAt = ns / 1_000_000L
+            if (dragWatchOn) android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+    private val dragWatchCb: android.view.Choreographer.VsyncCallback = android.view.Choreographer.VsyncCallback { fd ->
+        runCatching {
+            if (!dragWatchOn) return@runCatching
+            val present = recordOffset(fd)
+            val ft = fd.frameTimeNanos / 1_000_000L
+            // Watch ends with the close, or once the drag has gone quiet for a while.
+            // The close has started: this thread draws its first frame now (the main thread's own first close frame
+            // was the one lost after a bridge frame, r13c f2/f6), then the close tick carries on.
+            if (closeStartedAt > dragWatchFrom) { dragWatchOn = false; tickFrame(fd); return@runCatching }
+            if (ft - maxOf(dragLast[0].toLong(), dragCardSince) > 400L) { dragWatchOn = false; return@runCatching }
+            closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present) }.onFailure { log("bridge: $it") } }, 5L)
+            android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCallback())
+        }.onFailure { dragWatchOn = false; log("drag watch: $it") }
+    }
+    private fun dragWatchCallback(): android.view.Choreographer.VsyncCallback = dragWatchCb
+    @Volatile private var dragWatchFrom = 0L
+    /** On the main thread, when a swipe's first card is built. */
+    private fun startDragWatch() {
+        if (!Motion.appMotion || !directOn() || noThread || noBridge) return
+        dragWatchFrom = android.os.SystemClock.uptimeMillis()
+        if (dragWatchOn) return
+        dragWatchOn = true
+        android.view.Choreographer.getInstance().postFrameCallback(mainFrameCb)
+        closeHandler.post { runCatching { android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCb) }.onFailure { dragWatchOn = false; log("drag watch: $it") } }
+    }
+    private fun bridgeFrame(ft: Long, present: Long) {
+        synchronized(closeLock) {
+            if (!dragWatchOn || closeStartedAt > dragWatchFrom) return
+            if (mainFrameAt >= ft) return
+            val last = dragLast[0].toLong()
+            if (ft <= last || ft - last > 25L) return
+            val leash = dragLeash ?: return
+            if (!leash.isValid) return
+            val dm = android.content.res.Resources.getSystem().displayMetrics
+            val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
+            val pm = com.omnipixel.shared.PillMotion
+            val dt = (ft - last).toFloat()
+            val w = (dragLast[1] + dragVel[0] * dt).coerceIn(dragLast[1] * 0.75f, dragLast[1])
+            val cx = dragLast[2] + dragVel[1] * dt; val cy = dragLast[3] + dragVel[2] * dt
+            val h = w * pm.dragAspect(SW, SH)
+            val sx = w / SW; val sy = h / SH
+            val t = android.view.SurfaceControl.Transaction()
+            XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }, FloatArray(9))
+            XposedHelpers.callMethod(t, "setWindowCrop", leash, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
+            XposedHelpers.callMethod(t, "setCornerRadius", leash, (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+            stamp(t, if (noDesired) 0L else present)
+            t.apply()
+            dragLast[0] = ft.toFloat(); dragLast[1] = w; dragLast[2] = cx; dragLast[3] = cy
+            if (trace()) log("trace bridge +${ft % 100000} w=${w.toInt()} dt=$dt mainAt=+${mainFrameAt % 100000}")
+        }
     }
     /** One display frame (ms), from the drag's own frame times (90 Hz on the 7a: ~11.1). */
     private var frameStep = 0f
@@ -1444,7 +1521,7 @@ object AppMotionHooks {
     private var dragShift = 0f
     private var dragAt = 0L
     /** Frame time the current swipe's card was first built (Pixel has the app's leash); 0: not yet. */
-    private var dragCardSince = 0L
+    @Volatile private var dragCardSince = 0L
     @Volatile private var buildingReveal = false
     private var loggedReveal = false
 
@@ -1548,13 +1625,14 @@ object AppMotionHooks {
     private var noDesired = false
     /** A/B: nopickup = the drag filter runs from the swipe's first move (r11); oldblur = r10's close blur fade. */
     private var noPickup = false
+    private var noBridge = false
     private var oldBlurFade = false
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
             traceAt = now
             val v = runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }.getOrDefault("")
-            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"
+            traceOn = v == "1"; noPush = v == "nopush"; noRimBlur = v == "norimblur"; oldDepth = v == "olddepth"; noDirect = v == "nodirect"; noThread = v == "nothread"; noDesired = v == "nodesired"; noPickup = v == "nopickup"; oldBlurFade = v == "oldblur"; noBridge = v == "nobridge"
         }
         return traceOn
     }
