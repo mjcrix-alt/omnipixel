@@ -830,6 +830,10 @@ object AppMotionHooks {
                         // picked up (the card left full size at -0.06 width per frame from its first frame); the reference's card
                         // eases out of full size over ~60 ms (1.0 .97 .93 .88 .78 per 17 ms) and trails the finger more.
                         val w = 1f / (if (dragFollowMs > 0f) dragFollowMs else com.omnipixel.shared.Motion.DRAG_FOLLOW_MS)
+                        // r61i: the first step off the held (full) card starts from rest; when Pixel skipped a frame while the card
+                        // was held, dt spanned 2+ frames and the first visible step came out ~3x the next ("-64 -32", "-80 -48": ~1 in
+                        // 10 flicks, s19/ifl both arms). The time the card sat still doesn't count. A/B: r60pick.
+                        val dt = if (!r60Pick && dragShiftV == 0f && dragShift == shiftHeld) minOf(dt, frameStepMs()) else dt
                         val e = dragShift - target
                         val c = dragShiftV + w * e
                         val k = kotlin.math.exp(-w * dt)
@@ -3519,6 +3523,7 @@ object AppMotionHooks {
     @Volatile private var r60Rate = false
     @Volatile private var r60Open2 = false
     @Volatile private var r61Recents = false
+    @Volatile private var r60Pick = false
     /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
     @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
@@ -3542,7 +3547,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
+            r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
     }
