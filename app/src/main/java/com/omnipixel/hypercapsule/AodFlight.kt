@@ -24,6 +24,10 @@ object AodFlight {
 
     /** Lock side: will the AOD player take this activity (music, lock screen + player on, AOD on)? */
     @Volatile var accept: ((LiveActivity) -> Boolean)? = null
+    /** Lock side: why the last [accept] said no (for the log). */
+    @Volatile var whyNot: (() -> String)? = null
+    /** Why the last offer was declined (for the log). */
+    @Volatile var declinedWhy = ""; private set
     /** Lock side: the AOD art circle on screen right now: centre x, centre y, diameter (px). */
     @Volatile var target: (() -> FloatArray?)? = null
     /** Lock side: the AOD glow's level (0..1): the art dissolves into it as it comes in. */
@@ -45,13 +49,23 @@ object AodFlight {
     /** Uptime of the flight's first frame (0 = none yet). */
     @Volatile var startedAt = 0L
     @Volatile var last = "none"
+    /** Why the island's hide could not fly the last plan (for the log). */
+    @Volatile var notFlown = ""
 
     /** A plan younger than this is still good (the island's hide / the lock's sleep come within ~100 ms). */
     private const val FRESH_MS = 1500L
 
     /** The island is going away for the screen going off while showing [a]: may it fly? */
     fun offer(a: LiveActivity): Boolean {
-        val ok = runCatching { accept?.invoke(a) == true }.getOrDefault(false)
+        val acc = accept
+        var threw: Throwable? = null
+        val ok = runCatching { acc?.invoke(a) == true }.getOrElse { threw = it; false }
+        declinedWhy = when {
+            ok -> ""
+            acc == null -> "no lock side (lock screen not started)"
+            threw != null -> "accept threw $threw"
+            else -> runCatching { whyNot?.invoke() }.getOrNull() ?: "?"
+        }
         plan = if (ok) Plan(a.id, SystemClock.uptimeMillis()) else null
         aborted = false; failed = false; handBack = false
         last = "offer ${a.id.take(24)} ${if (ok) "accepted" else "declined"}"

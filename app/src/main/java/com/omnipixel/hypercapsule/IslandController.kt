@@ -912,7 +912,7 @@ class IslandController(val ctx: Context) {
         runCatching { ShadeMediaOverlay.enabled = OVERLAY_READY && config.shadeMediaOppo; ShadeMediaOverlay.onShade(shadeOpen) }
         this.dozing = dozing
         this.bouncer = bouncer
-        if (!systemAllows && (keyguard || dozing) && !shadeOpen && !bouncer) offerAodFlight(before)
+        if (before != null && !systemAllows && (keyguard || dozing) && !shadeOpen && !bouncer) offerAodFlight(before, "shade state kg=$keyguard doze=$dozing")
         if (!systemAllows) {
             collapse()
             eventQueue.clear()
@@ -926,19 +926,49 @@ class IslandController(val ctx: Context) {
      * showed [before]: music in the pill (or the expanded stack's media card) may fly into the AOD
      * player instead of shrinking into the camera (see [AodFlight]). OPPO style only.
      */
-    private fun offerAodFlight(before: Display?) {
-        if (!config.oppo || before == null) return
+    private fun offerAodFlight(before: Display?, why: String) {
+        if (!config.oppo) return
+        if (before == null) {
+            // (Normal after the shade state's offer: the island was hidden by it.)
+            if (AodFlight.current() == null && !AodFlight.flying) log("aod flight: no offer ($why): the island was already hidden (systemAllows false before)")
+            return
+        }
         val a = when (before) {
             is Display.Compact -> before.activity.takeIf { it.media != null }
             is Display.Stack -> before.activities.firstOrNull { it.media != null }
             else -> null
-        } ?: return
-        if (AodFlight.offer(a)) {
+        }
+        if (a == null) { log("aod flight: no offer ($why): no music in the island (${before.key})"); return }
+        offerFor(a, "$why, ${before.key}")
+    }
+
+    private fun offerFor(a: LiveActivity, why: String): Boolean {
+        if (AodFlight.current()?.id == a.id) { log("aod flight: offer ($why): plan for ${a.id} already fresh"); return true }
+        return if (AodFlight.offer(a)) {
             // The flight crosses the screen: the window must reach the AOD art circle (resized ahead of
             // the flight's first frame; back to its strip afterwards).
             windowRef.fullHeightFor(3500)
-            log("aod flight: offered ${a.id} (${before.key}) accepted")
-        } else log("aod flight: ${a.id} declined")
+            log("aod flight: offered ${a.id} ($why): accepted")
+            true
+        } else {
+            log("aod flight: offered ${a.id} ($why): declined (${AodFlight.declinedWhy})")
+            false
+        }
+    }
+
+    /**
+     * The island's fast hide found no plan for music it is showing ([id]): offer it now, if the hide is
+     * for the phone locking (keyguard / dozing / screen off; not the shade or the bouncer). Covers an
+     * order of events where the offer at the state change was missed (10 Pro, Android 17: no offer was
+     * logged and the island tucked into the camera).
+     */
+    fun offerAtHide(id: String): Boolean {
+        if (!config.oppo) return false
+        val locking = (keyguard || dozing || !screenOn) && !shadeOpen && !bouncer
+        if (!locking) { log("aod flight: no offer at hide: not locking (kg=$keyguard doze=$dozing screenOn=$screenOn shade=$shadeOpen bouncer=$bouncer)"); return false }
+        val a = activities[id]?.takeIf { it.media != null }
+        if (a == null) { log("aod flight: no offer at hide: $id is not music any more"); return false }
+        return offerFor(a, "at hide")
     }
 
     private var footLeft = 0
@@ -1015,7 +1045,7 @@ class IslandController(val ctx: Context) {
                         Intent.ACTION_SCREEN_OFF -> {
                             val before = if (systemAllows) display else null
                             screenOn = false
-                            if (before != null && !shadeOpen && !bouncer) offerAodFlight(before)
+                            if (!shadeOpen && !bouncer) offerAodFlight(before, "screen off")
                             collapse(); refreshFootprint()
                         }
                         Ipc.ACTION_REQUEST_ISLAND_APPS -> syncLauncher(force = true)

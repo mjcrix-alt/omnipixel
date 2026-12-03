@@ -168,6 +168,7 @@ object LockScreen {
             PlayerArt.onChange = { overlay?.layer?.invalidate(); backdropView?.sync() }
             // Locking with music in the island: it flies into the AOD player (see AodFlight).
             com.omnipixel.hypercapsule.AodFlight.accept = { a -> LockPlayer.acceptIsland(a) }
+            com.omnipixel.hypercapsule.AodFlight.whyNot = { LockPlayer.acceptWhyNot ?: "?" }
             com.omnipixel.hypercapsule.AodFlight.target = { runCatching { LockPlayer.aodArtTarget() }.getOrNull() }
             com.omnipixel.hypercapsule.AodFlight.glow = { runCatching { LockPlayer.glowAlpha() }.getOrDefault(0f) }
             com.omnipixel.hypercapsule.AodFlight.playerOpen = { LockPlayer.open.value && LockPlayer.fromIsland.value }

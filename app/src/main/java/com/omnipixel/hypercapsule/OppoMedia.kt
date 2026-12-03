@@ -89,6 +89,18 @@ import kotlin.math.max
 /** How far the card is being dragged (px, ≤ 0): the art lags behind it a little (parallax). */
 val LocalCardDrag = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
 
+/**
+ * True while the island's own album art (OppoIsland's ArtMorph / AOD flight) stands in for this card's
+ * art on its way between the pill and the card: the card's art is not drawn, so there is only ever one.
+ */
+val LocalArtHidden = androidx.compose.runtime.staticCompositionLocalOf<() -> Boolean> { { false } }
+
+/** The card art's place inside an OPPO media card (ExpandedCard's padding): left, top. */
+internal val ART_INSET_X = 18.dp
+internal val ART_INSET_Y = 18.dp
+/** The card art's corner, as a fraction of its size (FlipArt). */
+internal const val ART_CORNER = 0.11f
+
 private val White = Color.White
 /** ColorOS secondary text: white at 55 %. */
 internal val Secondary = Color.White.copy(alpha = 0.55f)
@@ -235,13 +247,16 @@ private fun FlipArt(bmp: Bitmap?, title: String, size: Dp, accent: Color) {
         }
     }
     val drag = LocalCardDrag.current
+    val hidden = LocalArtHidden.current
     Box(
         Modifier.size(size).graphicsLayer {
+            // The island's travelling art is drawn in its place.
+            if (hidden()) { alpha = 0f; return@graphicsLayer }
             rotationY = rot.value
             cameraDistance = 10f * density
             // Parallax: the art trails the card when it's pulled.
             translationY = -drag() * 0.3f
-        }.clip(RoundedCornerShape(size * 0.11f)).background(accent.copy(alpha = 0.22f)),
+        }.clip(RoundedCornerShape(size * ART_CORNER)).background(accent.copy(alpha = 0.22f)),
         contentAlignment = Alignment.Center,
     ) {
         val cur = shown
