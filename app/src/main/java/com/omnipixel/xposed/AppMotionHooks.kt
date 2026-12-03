@@ -2186,7 +2186,10 @@ object AppMotionHooks {
         mainChoreo = android.view.Choreographer.getInstance()
         // r32: URGENT_DISPLAY (nice -8): at DISPLAY (-4) the close thread sat runnable ~1-3 ms behind ordinary (nice 0)
         // threads right at release (s9b/tb2: the bridge woke on time, ran 0.9 ms late, then waited 3 ms after its apply).
-        val prio = if (oldPrio) android.os.Process.THREAD_PRIORITY_DISPLAY else android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+        // r64: nice -16. The back-release holds left after r63b were the close thread itself running 5-10 ms late at finger-up
+        // (s21/tbk63g a10: its pre card and first tick after SurfaceFlinger's commit). Untraced interleaved backs (s22/ubk64,
+        // ubk64b, ubk64c): 0 holds in 71 at -16 vs 4 in 72 at -8. A/B: debug.omnipixel.motion=r63prio (-8, as before).
+        val prio = if (oldPrio) android.os.Process.THREAD_PRIORITY_DISPLAY else if (r63Prio) android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY else -16
         if (prio != closePrio) { closePrio = prio; closeHandler.post { runCatching { android.os.Process.setThreadPriority(prio) }.onFailure { log("close thread priority: $it") } } }
         if (dragWatchOn) return
         dragWatchOn = true
@@ -3647,6 +3650,8 @@ object AppMotionHooks {
     @Volatile private var r63Face = false
     /** r63i, off by default: debug.omnipixel.motion=r63i takes a late first main close step at the pre card's vsync. */
     @Volatile private var r63Pre = false
+    /** r64 A/B: debug.omnipixel.motion=r63prio runs the close thread at nice -8 during gestures (r32-r63), not -16. */
+    @Volatile private var r63Prio = false
     /** r62e: a near-full throw's starting clock rate (hs<pct>). */
     @Volatile private var hardSlow = 0.75f
     private const val HARD_SLOW_MS = 180f
@@ -3673,7 +3678,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
