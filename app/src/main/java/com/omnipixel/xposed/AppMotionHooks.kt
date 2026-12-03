@@ -1107,11 +1107,15 @@ object AppMotionHooks {
         val w0 = r.width(); val h0 = w0 * pm.dragAspect(SW, SH)
         val w = (w0 + (pk?.get(0) ?: 0f)).coerceIn(1f, SW); val h = (h0 + (pk?.get(1) ?: 0f)).coerceIn(1f, SH)
         val cxS = r.centerX() + (pk?.get(2) ?: 0f); val cyS = r.centerY() + (pk?.get(3) ?: 0f)
-        val sx = w / SW; val sy = h / SH
-        val mm = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cxS - w / 2, cyS - h / 2) }
-        XposedHelpers.callMethod(b, "setMatrix", mm)
-        XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-        XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        // r62b (s20/r62b/qs_sheet.jpg): a quick switch (the card carried sideways while still big) showed the home where the incoming
+        // app's card should be for ~120 ms: r59's side-card hold (for swipes home) kept it at alpha 0 until the end target. The
+        // neighbours come back as soon as the card is carried sideways. A/B: debug.omnipixel.motion=r61qs.
+        if (sideHideOn && !r61Qs && kotlin.math.abs(cxS - SW / 2f) > 0.10f * SW && w > 0.6f * SW) { if (trace()) log("trace side cards back: sideways"); restoreSideCards() }
+        // r62: uniform scale, cropped to the card (PillMotion.winXf; A/B squeeze)
+        val xf = pm.winXf(w, h, cxS, cyS, SW, SH)
+        XposedHelpers.callMethod(b, "setMatrix", xf.m)
+        XposedHelpers.callMethod(b, "setWindowCrop", xf.crop)
+        XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
         if (inFrame) probePresentOffset()
         // r20: the reference home is fully pushed back (blurred, zoomed) as soon as the card has left full screen (~0.9 wide).
         val dk = if (Motion.r19Look) ((1f - w / SW) / 0.25f).coerceIn(0f, 1f) else smooth01((1f - w / SW) / 0.1f)
@@ -1270,6 +1274,7 @@ object AppMotionHooks {
             // No drag before it (back gesture): the blur comes in over the first frames instead (k0 < 0 marks it).
             st.blurK0 = if (homeBlurR > 0) homeBlurK else -1f
             st.zoomK0 = if (homeBlurR > 0) homeZoomZ else -1f
+            st.backA = bridgeBack
             // Hand-off: start at the dragged card's own speed (size and position), easing into
             // the curve's over ~30 ms, instead of the curve's speed from a standstill or a jump.
             val fresh = now - dragLastT < 50L
@@ -1432,8 +1437,9 @@ object AppMotionHooks {
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
         val wF = wD * hs; val hF = hD * hs
-        val frame = PillFrame(o, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cxF - wF / 2, cyF - hF / 2) },
-            android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()), (rScreen * hs / sx).coerceAtMost(minOf(SW, SH) / 2f), sx, sy, rimK,
+        val xf = pm.winXf(wF, hF, cxF, cyF, SW, SH, if (st.backA) pm.contentA * smooth01(el / 150f) else pm.contentA)
+        val frame = PillFrame(o, xf.m,
+            xf.crop, (rScreen * hs / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f), xf.sx, xf.sy, rimK,
             ic, iconKNow, android.graphics.RectF(cxF - wF / 2, cyF - hF / 2, cxF + wF / 2, cyF + hF / 2), rScreen * hs)
         closeHD = hD
         // r25: the landing. The face sat still in the slot for ~100 ms, was removed, and the slot icon (hidden since the early
@@ -1951,10 +1957,10 @@ object AppMotionHooks {
     private fun gapTx(t: android.view.SurfaceControl.Transaction, sc: android.view.SurfaceControl, q: FloatArray) {
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
-        val sx = q[0] / SW
-        XposedHelpers.callMethod(t, "setMatrix", sc, android.graphics.Matrix().apply { setScale(sx, q[1] / SH); postTranslate(q[2] - q[0] / 2f, q[3] - q[1] / 2f) }, FloatArray(9))
-        XposedHelpers.callMethod(t, "setWindowCrop", sc, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-        XposedHelpers.callMethod(t, "setCornerRadius", sc, (q[4] / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        val xf = com.omnipixel.shared.PillMotion.winXf(q[0], q[1], q[2], q[3], SW, SH)
+        XposedHelpers.callMethod(t, "setMatrix", sc, xf.m, FloatArray(9))
+        XposedHelpers.callMethod(t, "setWindowCrop", sc, xf.crop)
+        XposedHelpers.callMethod(t, "setCornerRadius", sc, (q[4] / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
     }
     /** Under closeLock. */
     private fun applyGap(g: Gap, target: Long, presentNs: Long) {
@@ -2169,11 +2175,11 @@ object AppMotionHooks {
             val w = (dragLast[1] + dragVel[0] * dt).coerceIn(dragLast[1] * 0.75f, dragLast[1])
             val cx = dragLast[2] + dragVel[1] * dt; val cy = dragLast[3] + dragVel[2] * dt
             val h = w * pm.dragAspect(SW, SH)
-            val sx = w / SW; val sy = h / SH
+            val xf = pm.winXf(w, h, cx, cy, SW, SH, if (bridgeBack) 0f else pm.contentA)
             val t = android.view.SurfaceControl.Transaction()
-            XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }, FloatArray(9))
-            XposedHelpers.callMethod(t, "setWindowCrop", leash, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-            XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+            XposedHelpers.callMethod(t, "setMatrix", leash, xf.m, FloatArray(9))
+            XposedHelpers.callMethod(t, "setWindowCrop", leash, xf.crop)
+            XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
             stamp(t, if (noDesired) 0L else present)
             bridgeRun++
             android.os.Trace.beginSection(if (early) "OmniPixel bridge early" else "OmniPixel bridge")
@@ -2223,11 +2229,11 @@ object AppMotionHooks {
         val w = (w0 + dragVel[0] * dt).coerceIn(w0 * 0.7f, w0)
         val cx = dragLast[2] + dragVel[1] * dt; val cy = dragLast[3] + dragVel[2] * dt
         val h = w * pm.dragAspect(SW, SH)
-        val sx = w / SW; val sy = h / SH
+        val xf = pm.winXf(w, h, cx, cy, SW, SH, if (bridgeBack) 0f else pm.contentA)
         val t = android.view.SurfaceControl.Transaction()
-        XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }, FloatArray(9))
-        XposedHelpers.callMethod(t, "setWindowCrop", leash, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-        XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        XposedHelpers.callMethod(t, "setMatrix", leash, xf.m, FloatArray(9))
+        XposedHelpers.callMethod(t, "setWindowCrop", leash, xf.crop)
+        XposedHelpers.callMethod(t, "setCornerRadius", leash, if (bridgeBack && backRadius >= 0f) backRadius else (pm.closeRadius(w, h, SW) / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
         stamp(t, pNs)
         android.os.Trace.beginSection("OmniPixel pre card")
         try { t.apply() } finally { android.os.Trace.endSection() }
@@ -2703,13 +2709,15 @@ object AppMotionHooks {
             if (f.rim <= 0.01f) { for (s in strips) tx.setAlpha(s, 0f); return }
         }
         val W = f.crop.width().toFloat(); val H = f.crop.height().toFloat()
+        // (r62: the crop no longer starts at 0, 0: the rim follows it)
+        val ox = f.crop.left; val oy = f.crop.top
         fun ring(px: Float): Array<android.graphics.Rect> {
             val rw = (px / f.sx).coerceAtMost(W / 3f); val rh = (px / f.sy).coerceAtMost(H / 3f)
             return arrayOf(
                 android.graphics.Rect(0, 0, rw.toInt(), H.toInt()),
                 android.graphics.Rect((W - rw).toInt(), 0, W.toInt(), H.toInt()),
                 android.graphics.Rect(rw.toInt(), 0, (W - rw).toInt(), rh.toInt()),
-                android.graphics.Rect(rw.toInt(), (H - rh).toInt(), (W - rw).toInt(), H.toInt()))
+                android.graphics.Rect(rw.toInt(), (H - rh).toInt(), (W - rw).toInt(), H.toInt())).also { a -> for (r in a) r.offset(ox, oy) }
         }
         val rects = ring(pm.RIM_PX) + ring(pm.RIM_PX) + ring(pm.RIM_PX * 0.5f)
         val white = floatArrayOf(1f, 1f, 1f)
@@ -3081,8 +3089,10 @@ object AppMotionHooks {
         }
         val cx = softClamp(cx0, win.left + w / 2f, win.right - w / 2f, 0.03f * W)
         val cy = softClamp(cy0, win.top + h / 2f, win.bottom - h / 2f, 0.03f * H)
-        val sx = w / W; val sy = h / H
-        val m = android.graphics.Matrix().apply { setScale(sx, sy); postTranslate(cx - w / 2, cy - h / 2) }
+        // r62: uniform scale, the pill a crop of the content (PillMotion.winXf; A/B squeeze)
+        val xf = pm.winXf(w, h, cx, cy, W, H)
+        val sx = xf.sx; val sy = xf.sy
+        val m = xf.m
         // Squish the icons around the pill; they settle back as the card covers the home.
         val fadeIn = 0.3f + 0.7f * (el / 24f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val cover = 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
@@ -3099,12 +3109,12 @@ object AppMotionHooks {
             else { val rc = W * pm.openCorner(w / W, el); minOf(w / 2f, rc + (endR - rc) * (k * k * (3 - 2 * k))) }
         // (a reopen starts with the face's own corners: its rounded square, not a stadium)
         val rs = if (ro != null) rs0 + (ro.rFrac * w - rs0) * faceD else rs0
-        val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
+        val rLayer = (rs / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
         val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         if (trace()) log("trace pill${if (onTick) "t" else ""} +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()} r=${rs.toInt()} endR=${endR.toInt()}")
         val face = if (ro != null && faceK > 0.001f && !ro.faceGone) ro.ic else null
-        return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim, face, faceK, pr, rs)
+        return PillFrame(leash, m, xf.crop, rLayer, sx, sy, rim, face, faceK, pr, rs)
     }
     private const val REOPEN_TAU = 40f
     private const val REOPEN_FACE_MS = 70f
@@ -3169,6 +3179,8 @@ object AppMotionHooks {
         var prevAt = -1L; var prevPill: android.graphics.RectF? = null
         var tau = 0f
         var blurK0 = 1f; var blurK = 1f; var zoomK0 = 1f
+        /** r62: a back gesture's close (Pixel's back preview scaled the whole window): the content crop eases in over 150 ms. */
+        var backA = false
         var stepAt = -1L; var frame: PillFrame? = null; var frameAt = -1L
         var tp = 0f; var cxNow = 0f; var cyNow = 0f; var hNow = 0f
         @Volatile var leash: android.view.SurfaceControl? = null; var alpha = 1f
@@ -3524,6 +3536,7 @@ object AppMotionHooks {
     @Volatile private var r60Open2 = false
     @Volatile private var r61Recents = false
     @Volatile private var r60Pick = false
+    @Volatile private var r61Qs = false
     /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
     @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
@@ -3547,6 +3560,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn

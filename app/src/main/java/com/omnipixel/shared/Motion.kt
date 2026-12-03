@@ -418,6 +418,43 @@ object PillMotion {
     }
     fun softMax(a: Float, b: Float, k: Float): Float = -softMin(-a, -b, k)
 
+    /**
+     * r62 (Session 20): how the app's window fills the pill. Ice Universe never squeezes the app: its content keeps its aspect
+     * and is LARGER than the pill, which is a window onto it (s20/ice/ice_grid.jpg: the open's first pill shows a patch of the
+     * photo grid at ~0.5 scale through a 0.19 x 0.16 hole; the photo columns measure ~0.67-0.75 scale while the pill is 0.43-0.64
+     * wide; the close, s20/ice/ice_close_z.jpg, crops its feed the same way, text cut at the pill's edges). Ours squeezed the whole
+     * window into the pill (non-uniform scale): a miniature of the app, which read as "turns into a pill too early" / rigid.
+     * Now: uniform scale s = cover + [contentA] (1 - cover) (cover = max(w/W, h/H)), cropped to the pill; the crop sits in the
+     * content where the pill sits on the screen (a pill at the icon shows the content under the icon, centred at mid-screen),
+     * so every frame is a function of the pill's rect alone (continuous across open / gap / drag / close hand-offs) and full
+     * screen is the identity. A/B: debug.omnipixel.motion=squeeze (old), ca<pct> = [contentA] x 100 (default 25).
+     */
+    @Volatile @JvmStatic var squeeze = false
+    @Volatile @JvmStatic var contentA = 0.25f
+    fun setContentFlags(s: Set<String>) {
+        squeeze = "squeeze" in s
+        contentA = s.firstOrNull { it.startsWith("ca") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 0.9f) ?: 0.25f
+    }
+    /** Layer transform for a pill [w] x [h] centred at ([cx], [cy]) (screen px) of a window [W] x [H]; [r] divides a screen radius. */
+    class WinXf(val m: android.graphics.Matrix, val crop: android.graphics.Rect, val sx: Float, val sy: Float, val r: Float)
+    fun winXf(w: Float, h: Float, cx: Float, cy: Float, W: Float, H: Float, a: Float = contentA): WinXf {
+        val m = android.graphics.Matrix()
+        if (squeeze || W <= 1f || H <= 1f) {
+            val sx = w / W; val sy = h / H
+            m.setScale(sx, sy); m.postTranslate(cx - w / 2f, cy - h / 2f)
+            return WinXf(m, android.graphics.Rect(0, 0, W.toInt(), H.toInt()), sx, sy, sx)
+        }
+        val cover = maxOf(w / W, h / H).coerceAtMost(1f)
+        val s = (cover + a * (1f - cover)).coerceAtLeast(0.001f)
+        val cw = (w / s).coerceAtMost(W); val ch = (h / s).coerceAtMost(H)
+        val fx = if (W - w > 1f) ((cx - w / 2f) / (W - w)).coerceIn(0f, 1f) else 0.5f
+        val fy = if (H - h > 1f) ((cy - h / 2f) / (H - h)).coerceIn(0f, 1f) else 0.5f
+        val cl = Math.round((W - cw) * fx); val ct = Math.round((H - ch) * fy)
+        m.setScale(s, s); m.postTranslate(cx - w / 2f - cl * s, cy - h / 2f - ct * s)
+        val crop = android.graphics.Rect(cl, ct, (cl + Math.round(cw)).coerceAtMost(W.toInt()), (ct + Math.round(ch)).coerceAtMost(H.toInt()))
+        return WinXf(m, crop, s, s, s)
+    }
+
     const val OPEN_MS = 380L
 
     // Re-measured at full resolution from the pill's first frame (left phone, its icon 0.137 x 0.063 of

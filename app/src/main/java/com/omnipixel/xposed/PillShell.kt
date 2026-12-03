@@ -194,10 +194,13 @@ object PillShell {
         val w = (pd.g[0] + pd.v[0] * k) * d; val h = (pd.g[1] + pd.v[1] * k) * d
         val cx = pd.g[2] + pd.v[2] * k; val cy = pd.g[3] + pd.v[3] * k
         val r = pd.g[4] * w / pd.g[0].coerceAtLeast(1f)
-        val sx = w / SW
-        XposedHelpers.callMethod(t, "setMatrix", sc, android.graphics.Matrix().apply { setScale(sx, h / SH); postTranslate(cx - w / 2f, cy - h / 2f) }, FloatArray(9))
-        XposedHelpers.callMethod(t, "setWindowCrop", sc, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-        XposedHelpers.callMethod(t, "setCornerRadius", sc, (r / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        // r62: the launcher's window mapping (uniform scale, cropped; its A/B flags read here: SystemUI has no other copy)
+        com.omnipixel.shared.PillMotion.setContentFlags(runCatching { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "debug.omnipixel.motion", "") as String }
+            .getOrDefault("").split(',').map { it.trim() }.toSet())
+        val xf = com.omnipixel.shared.PillMotion.winXf(w, h, cx, cy, SW, SH)
+        XposedHelpers.callMethod(t, "setMatrix", sc, xf.m, FloatArray(9))
+        XposedHelpers.callMethod(t, "setWindowCrop", sc, xf.crop)
+        XposedHelpers.callMethod(t, "setCornerRadius", sc, (r / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
         putLandNs = landNs
         return floatArrayOf(w, cy, land.toFloat())
     }
