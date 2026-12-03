@@ -1822,6 +1822,8 @@ object AppMotionHooks {
                 t.apply()
                 openTickApplied = target
                 noteOpenFrame(f, target)
+                // (s21/tcut b6: a held open frame ~100 ms in with no trace of the close thread's open ticks: their timing, for the next hunt)
+                if (trace()) log("trace open tick +${target - t0} late=${android.os.SystemClock.uptimeMillis() - now} ms")
             }
         }.onFailure { log("open tick: $it") }
         if (again) scheduleOpenTick()
