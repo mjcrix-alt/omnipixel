@@ -1367,6 +1367,16 @@ object AppMotionHooks {
                 val pv = (cp1 - cp0) / 4f * st.r0
                 st.dvx = if (fresh) softCap(dragVel[1] - (target.centerX() - st.cx) * pv, 3f, 8f) else 0f
                 st.dvy = if (fresh) softCap(dragVel[2] - (target.centerY() - st.cy) * pv, 3f, 8f) else 0f
+                // r65 (owner: "the icon should be flung with your finger rather than shrinking down into the app icon"): a swipe home's
+                // centre leaves at the card's / finger's own velocity (the larger of the card's and FLING_SHARE x the finger's, per axis)
+                // and is pulled to the slot by its own spring, ahead of the size (see the centre below). A/B: r64close.
+                st.fling = !r64Close && fresh && !bridgeBack && now - backLastT > 300L
+                if (st.fling) {
+                    val fv = closeFlingV?.takeIf { android.os.SystemClock.uptimeMillis() - closeFlingAt < 150L }
+                    fun pick(card: Float, finger: Float?): Float { val f = (finger ?: 0f) * FLING_SHARE; return if (kotlin.math.abs(f) > kotlin.math.abs(card)) f else card }
+                    st.fvx = softCap(pick(dragVel[1], fv?.x), 5f, 10f); st.fvy = softCap(pick(dragVel[2], fv?.y), 5f, 10f)
+                    if (trace()) log("trace fling v=${"%.2f".format(st.fvx)},${"%.2f".format(st.fvy)} card=${"%.2f".format(dragVel[1])},${"%.2f".format(dragVel[2])} finger=${fv?.x},${fv?.y}")
+                }
                 // r58 (hard flicks): Pixel often builds only one drag card before a hard flick's lift (s17 thd1: dragV 0), and the curve
                 // above 0.90 wide is slow (-2 px/ms): the card sat nearly still for ~4 frames after the finger had gone, then rushed to
                 // -9 px/ms through the curve's own acceleration (video -24 0 -8 -21 -31 -37 -52 -76 -93 ...: float, then snap). When
@@ -1458,8 +1468,22 @@ object AppMotionHooks {
             tp1 + (maxOf(pw, tp1) - tp1) * st.pathL
         } else tp1
         val coast = el * kotlin.math.exp(-el / (if (r54Close) 40f else CLOSE_SPRING_T))
-        val cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
-        val cy0 = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
+        var cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
+        var cy0 = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
+        if (st.fling) {
+            // r65: the centre on its own critically damped spring on the size's clock (s = tau - tau0; flingTp ~ 1/5 of the size's
+            // way to the tile, so it leads), plus the throw: the release velocity decaying in real time (v el e^(-el / flingTv)): the
+            // card carries on along the finger, curves round and dives for the slot while still big; it joins the width-tied path
+            // over the last third of the shrink so it lands in the slot exactly as before (the hover / landing are unchanged).
+            val sP = (tau - tau0).coerceAtLeast(0f) / flingTp
+            val cp = 1f - (1f + sP) * kotlin.math.exp(-sP)
+            val mv = el.coerceAtLeast(0f) * kotlin.math.exp(-el.coerceAtLeast(0f) / flingTv)
+            val fx = st.cx + (target.centerX() - st.cx) * cp + st.fvx * mv
+            val fy = st.cy + (target.centerY() - st.cy) * cp + st.fvy * mv
+            val g = smooth01((tp - 0.6f) / 0.4f)
+            val px = st.cx + (target.centerX() - st.cx) * tp; val py = st.cy + (target.centerY() - st.cy) * tp
+            cx = fx + (px - fx) * g; cy0 = fy + (py - fy) * g
+        }
         // r17: the tall pill heading for a dock icon ran off the bottom of the screen (s4c/dock2): its bottom edge stays
         // on screen (soft limit, released as it shrinks into the icon, whose own bottom is well inside).
         val cy = if (oldPath) cy0 else pm.softMin(cy0, maxOf(SH - hD / 2f - 0.01f * SH, target.centerY() + 0.03f * SH), 0.03f * SH)
@@ -3193,7 +3217,7 @@ object AppMotionHooks {
         val cx = softClamp(cx0, win.left + w / 2f, win.right - w / 2f, 0.03f * W)
         val cy = softClamp(cy0, win.top + h / 2f, win.bottom - h / 2f, 0.03f * H)
         // r62: uniform scale, the pill a crop of the content (PillMotion.winXf; A/B squeeze)
-        val xf = pm.winXf(w, h, cx, cy, W, H)
+        val xf = pm.winXf(w, h, cx, cy, W, H, sq = pm.squeeze || pm.openSqueeze)
         val sx = xf.sx; val sy = xf.sy
         val m = xf.m
         // Squish the icons around the pill; they settle back as the card covers the home.
@@ -3265,6 +3289,8 @@ object AppMotionHooks {
         var tau0: Float? = null
         var a0 = 2f
         var dvw = 0f; var dvx = 0f; var dvy = 0f
+        /** r65: a swipe home thrown along the finger (closeStep0): its release velocity (px/ms) carried by the centre. */
+        var fling = false; var fvx = 0f; var fvy = 0f
         /** r55: the clock's speed at the lift (x the curve's) and its relaxation time. */
         var r0 = 1f; var warpT = 62f; var rb = 1f
         /** r58: a hard flick's clock (tau per ms after the lift, up to the curve's fastest point; 1x after it), or null. */
@@ -3326,6 +3352,11 @@ object AppMotionHooks {
     @Volatile private var rateCap = 1.8f
     private fun boostCap(r: Float): Float = if (r <= 1.3f) r else 1.3f + (rateCap - 1.3f) * (1f - kotlin.math.exp(-(r - 1.3f) / (rateCap - 1.3f).coerceAtLeast(0.05f)))
     @Volatile private var closeFlingV: android.graphics.PointF? = null
+    /** r65 thrown close (closeStep0): off with r64close; ctp<tau> = the centre spring's time (size-clock ms), ctv<ms> = the throw's decay. */
+    @Volatile private var r64Close = false
+    @Volatile private var flingTp = 30f
+    @Volatile private var flingTv = 50f
+    private const val FLING_SHARE = 0.6f
     @Volatile private var closeFlingAt = 0L
     /** AOSP adjustVelocity-style soft cap on the close clock's start rate: linear to 2.5x, then (r - 2.5)^(1/1.4), at most 4.5x. */
     private fun adjustRate(r: Float): Float = (if (r <= 2.5f) r else 2.5f + Math.pow((r - 2.5f).toDouble(), 1.0 / 1.4).toFloat()).coerceIn(0f, 4.5f)
@@ -3678,7 +3709,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn

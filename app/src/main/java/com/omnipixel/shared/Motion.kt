@@ -434,12 +434,15 @@ object PillMotion {
     fun setContentFlags(s: Set<String>) {
         squeeze = "squeeze" in s
         contentA = s.firstOrNull { it.startsWith("ca") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 0.9f) ?: 0.25f
+        r64Open = "r64open" in s
+        openLead = s.firstOrNull { it.startsWith("lead") }?.drop(4)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 0.8f) ?: OPEN_LEAD_DEFAULT
+        openSqueeze = "opensq" in s
     }
     /** Layer transform for a pill [w] x [h] centred at ([cx], [cy]) (screen px) of a window [W] x [H]; [r] divides a screen radius. */
     class WinXf(val m: android.graphics.Matrix, val crop: android.graphics.Rect, val sx: Float, val sy: Float, val r: Float)
-    fun winXf(w: Float, h: Float, cx: Float, cy: Float, W: Float, H: Float, a: Float = contentA): WinXf {
+    fun winXf(w: Float, h: Float, cx: Float, cy: Float, W: Float, H: Float, a: Float = contentA, sq: Boolean = squeeze): WinXf {
         val m = android.graphics.Matrix()
-        if (squeeze || W <= 1f || H <= 1f) {
+        if (sq || W <= 1f || H <= 1f) {
             val sx = w / W; val sy = h / H
             m.setScale(sx, sy); m.postTranslate(cx - w / 2f, cy - h / 2f)
             return WinXf(m, android.graphics.Rect(0, 0, W.toInt(), H.toInt()), sx, sy, sx)
@@ -476,7 +479,24 @@ object PillMotion {
     /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
     fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * (openSpring(tailWarp(ms), OPEN_TAU_W, 0f) + overshoot(ms))
     fun openH(ms: Float) = if (r50Open) dense(OH, openWarp(ms)) else OH0 + (1f - OH0) * (openSpring(tailWarp(ms), OPEN_TAU_H, OPEN_V0_H) + overshoot(ms))
-    fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms)) else OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
+    fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms))
+        else if (r64Open || openLead <= 0f) OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
+        else OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W * (1f - openLead), openLead)
+    /**
+     * r65 (Session 23, owner on r54-r64: "its like the icon expands to fill the whole screen instead of flying out and then
+     * filling the screen"). With width and centre on one spring the rect grew about a fixed point near the icon (a homothety):
+     * it expanded in place. Before r54 the centre raced ahead and then crawled while the card grew (two stages). Now the centre
+     * has its own critically damped spring, [openLead] faster than the size's (tau 65 (1 - lead) ms) and launched at lead x its
+     * natural speed, so the pill moves fast off the icon as a small card and its centre's speed falls away smoothly while the
+     * size keeps growing: one arc, velocity-continuous, no stop-and-grow (AOSP does the same with per-axis springs, the
+     * position stiffer than the scale). Ends at OPEN_SPAN_MS / the soft tail like the size.
+     * A/B: debug.omnipixel.motion=r64open (r54-style shared spring), lead<pct> (default 40; lead0 = r64open).
+     */
+    @Volatile @JvmStatic var r64Open = false
+    const val OPEN_LEAD_DEFAULT = 0.40f
+    @Volatile @JvmStatic var openLead = OPEN_LEAD_DEFAULT
+    /** r65 experiment: the open shows the whole window squeezed into the pill (as before r62), crop elsewhere. A/B: opensq. */
+    @Volatile @JvmStatic var openSqueeze = false
     /**
      * r57 (Session 16) feel experiments for the "rigid" open, A/B via debug.omnipixel.motion:
      * - DEFAULT since r57 (A/B r56tail = the old 340 ms arrival), ICE's long arrival: Ice Universe's app content, measured relative to its final frame (s16/cfit.py on 7.93-8.12 s,
