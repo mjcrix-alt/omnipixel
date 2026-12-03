@@ -1,0 +1,152 @@
+package com.omnipixel.shared
+
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * r66 (Session 24): "life" on top of the pill's measured timings (owner on r65f: "still feels very rigid and not dynamic, the
+ * icons still just move directly with no life to them"). r65f moves correctly but is critically damped and goes straight to
+ * its target. These are the extras that read as alive at 1x, each scaled by the preset:
+ * - curved paths: x leads y (AOSP RectFSpringAnim's x 450 / 0.965 vs y 400 / 0.95 idea), bending the open and the throw home;
+ * - a give at the end of the open (the card grows a touch past full and settles back, an underdamped settle);
+ * - the landing icon docks 1.0 -> ~1.06 -> ~0.98 -> 1.0 (ColorOS lands ~1.1x and eases; ItemsRippleAnimator for neighbours);
+ * - the neighbours of the slot ripple outward a little as it lands (ColorOS ItemsRippleAnimator: 30 ms per level, <= 1.07);
+ * - velocity stretch: the card / icon stretches along its direction of travel with speed (a few %), relaxing as it slows;
+ * - the home's zoom springs back with a little give (dips just under 1 and returns);
+ * - the icon press dips (~0.92) at the touch and springs back as the launch starts.
+ * Presets, read live per animation from debug.omnipixel.motion (comma separated with the other A/B flags):
+ * lively (default, also when the prop is clear) | soft | bouncy | r65f (all off: Session 23's behaviour).
+ * Extra flags: tilt (rotate with sideways speed), nostretch, noripple, noland, noarc, nogive, nodip.
+ * (Numbers and ideas only from ColorOS / ICE; the spring maths is the textbook damped oscillator.)
+ */
+object Life {
+    class P(
+        val name: String,
+        /** open: the size spring's damping ratio (0 = off; 0.8 overshoots ~1.5 %) */
+        val openGive: Float,
+        /** path bend: x leads y by this much of c (1 - c) (0 = straight) */
+        val arcOpen: Float, val arcClose: Float,
+        /** max stretch along the direction of travel (fraction) and the speed (screen widths / s) giving ~63 % of it */
+        val stretch: Float, val stretchV: Float,
+        /** landing pulse peak (1.06 -> 0.06) and its decay (ms) */
+        val land: Float, val landDecay: Float, val landPeriod: Float,
+        /** neighbour ripple strength (1 = ~1.3 % of the screen width push, +3 % scale on the nearest) */
+        val ripple: Float,
+        /** home zoom give: how far under 1 the zoom share dips (share of HOME_ZOOM) */
+        val zoomGive: Float,
+        /** icon press scale (1 = none) */
+        val dip: Float,
+        /** tilt in degrees per (screen width / s) of sideways speed, capped at 4 deg (0 = off unless the "tilt" flag) */
+        val tilt: Float,
+    )
+    val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
+    val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f)
+    val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
+    val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f)
+
+    @Volatile @JvmStatic var p: P = LIVELY
+    @Volatile @JvmStatic var tiltOn = false
+    @Volatile @JvmStatic var noStretch = false
+    @Volatile @JvmStatic var noRipple = false
+    @Volatile @JvmStatic var noLand = false
+    @Volatile @JvmStatic var noArc = false
+    @Volatile @JvmStatic var noGive = false
+    @Volatile @JvmStatic var noDip = false
+
+    val on: Boolean get() = p !== OFF
+
+    /** From the debug.omnipixel.motion flag set (live: AppMotionHooks.trace() re-reads it at most once a second). */
+    @JvmStatic fun setFlags(s: Set<String>) {
+        p = when {
+            "r65f" in s || "nolife" in s -> OFF
+            "soft" in s -> SOFT
+            "bouncy" in s -> BOUNCY
+            else -> LIVELY
+        }
+        tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
+        noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s
+    }
+
+    private fun sm(x: Float): Float { val k = x.coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
+
+    /** Bent progress for x (leads) and y (lags) from one progress [c] (monotone for bend <= 1, same ends). */
+    @JvmStatic fun arcX(c: Float, open: Boolean): Float { val b = if (noArc) 0f else if (open) p.arcOpen else p.arcClose; return c + b * c * (1f - c) }
+    @JvmStatic fun arcY(c: Float, open: Boolean): Float { val b = if (noArc) 0f else if (open) p.arcOpen else p.arcClose; return c - b * c * (1f - c) }
+
+    /**
+     * The open's give: the size runs on an underdamped spring (damping ratio [P.openGive], same natural period as the
+     * open's critically damped one: tau 52 ms, launched at 0.4) instead of the critically damped one. Returns the
+     * difference (underdamped - critical) in size progress, to add to the measured curve: faster off the mark, then a
+     * small overshoot past full (~1.5 % at 0.8) and a settle back, gone by ~+400 ms.
+     */
+    @JvmStatic fun openGive(el: Float): Float {
+        val z = p.openGive
+        if (noGive || z <= 0f || z >= 1f) return 0f
+        val tau = 52f; val v0 = 0.4f; val t = el.coerceAtLeast(0f)
+        val crit = (1f + (1f - v0) * t / tau) * exp(-t / tau)
+        val w = 1f / tau; val wd = w * sqrt(1f - z * z)
+        val under = exp(-z * w * t) * (kotlin.math.cos(wd * t) + ((z * w - v0 / tau) / wd) * sin(wd * t))
+        // (1 - p: the remaining distance; p_under - p_crit = crit - under)
+        return (crit - under) * (1f - sm((el - 360f) / 60f))
+    }
+
+    /** Landing pulse factor (1 = none) at [tau] of the close: 1.0 -> 1 + land -> ~1 - land / 3 -> 1. */
+    const val LAND_T0 = 262f
+    @JvmStatic fun landPulse(tau: Float): Float {
+        if (noLand || p.land <= 0f) return 1f
+        val t = tau - LAND_T0
+        if (t <= 0f) return 1f
+        val per = p.landPeriod; val d = p.landDecay
+        val peak = sin(PI.toFloat() / 2f) * exp(-per / 4f / d)
+        return 1f + p.land / peak * sin(2f * PI.toFloat() * t / per) * exp(-t / d)
+    }
+
+    /** Neighbour ripple envelope (0..~1 peak, small negative lobe) at [t] ms after the landing reached them. */
+    @JvmStatic fun rippleAt(t: Float): Float {
+        if (t <= 0f) return 0f
+        val per = 300f; val d = 130f
+        val peak = sin(PI.toFloat() / 2f) * exp(-per / 4f / d)
+        return sin(2f * PI.toFloat() * t / per) * exp(-t / d) / peak
+    }
+
+    /** The home zoom's give (share of HOME_ZOOM to add, <= 0) at close [tau]: dips under the rest zoom and comes back. */
+    @JvmStatic fun zoomGive(tau: Float): Float {
+        if (noGive || p.zoomGive <= 0f) return 0f
+        val t = tau - 175f
+        if (t <= 0f || t >= 185f) return 0f
+        return -p.zoomGive * sin(PI.toFloat() * t / 185f).let { it * it }
+    }
+
+    /** Velocity stretch: keeps a smoothed velocity per moving thing and returns the axis factors and a tilt. */
+    class Stretch {
+        var lx = Float.NaN; var ly = 0f; var lt = 0L; var vx = 0f; var vy = 0f
+        val out = FloatArray(3) // fx, fy, degrees
+        fun reset() { lx = Float.NaN; vx = 0f; vy = 0f }
+        /** [cx], [cy] screen px at [now] ms, screen width [sw]. Writes out[] and returns it. */
+        fun step(cx: Float, cy: Float, now: Long, sw: Float, maxK: Float = 1f): FloatArray {
+            if (!lx.isNaN() && now - lt > 120L) reset()  // (a stale state: start over)
+            if (!lx.isNaN() && now > lt) {
+                val dt = (now - lt).toFloat().coerceIn(4f, 50f)
+                val ix = (cx - lx) / dt; val iy = (cy - ly) / dt
+                val a = (dt / 20f).coerceIn(0.3f, 1f)
+                vx += (ix - vx) * a; vy += (iy - vy) * a
+            }
+            if (lx.isNaN() || now > lt) { lx = cx; ly = cy; lt = now }
+            val pp = p
+            val v = sqrt(vx * vx + vy * vy)
+            if (noStretch || pp.stretch <= 0f || v < 1e-3f) { out[0] = 1f; out[1] = 1f } else {
+                val vs = v * 1000f / sw
+                val s = pp.stretch * maxK * (1f - exp(-vs / pp.stretchV))
+                val ux2 = vx * vx / (v * v); val uy2 = 1f - ux2
+                // along: (1 + s), across: 1 / sqrt(1 + s) (roughly area-keeping)
+                val along = 1f + s; val across = 1f / sqrt(along)
+                out[0] = along * ux2 + across * uy2
+                out[1] = along * uy2 + across * ux2
+            }
+            out[2] = if ((tiltOn) && pp.tilt > 0f) (vx * 1000f / sw * pp.tilt).coerceIn(-4f, 4f) else 0f
+            return out
+        }
+    }
+}

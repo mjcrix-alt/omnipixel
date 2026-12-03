@@ -1124,7 +1124,7 @@ object AppMotionHooks {
         val m = XposedHelpers.getObjectField(o, "mMatrix") as android.graphics.Matrix
         val crop = XposedHelpers.getObjectField(o, "mTmpCropRect") as android.graphics.Rect
         if (crop.isEmpty) return
-        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); startDragWatch(); if (trace()) log("trace drag card up")
+        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); startDragWatch(); dragStretch.reset(); if (trace()) log("trace drag card up")
             // r59b: the neighbours show under the home blur during the drag as well (s18/ab59 aiflick6: a white column from the drag on);
             // hidden from the first card, back at once for any end target but HOME (quick switch / recents animate them). A/B: showside.
             if (!showSide && Motion.appMotion) hideSideCards(5000L) }
@@ -1153,8 +1153,12 @@ object AppMotionHooks {
         // app's card should be for ~120 ms: r59's side-card hold (for swipes home) kept it at alpha 0 until the end target. The
         // neighbours come back as soon as the card is carried sideways. A/B: debug.omnipixel.motion=r61qs.
         if (sideHideOn && !r61Qs && kotlin.math.abs(cxS - SW / 2f) > 0.10f * SW && w > 0.6f * SW) { if (trace()) log("trace side cards back: sideways"); restoreSideCards() }
+        // r66 (Life): the dragged card stretches a little along the finger's travel with its speed (and tilts with sideways
+        // speed under the tilt flag); the close picks this state up at the lift (no step in shape).
+        val lf = if (com.omnipixel.shared.Life.on) (if (inFrame) dragStretch.step(cxS, cyS, frameMs(), SW, 1f) else dragStretch.out) else null
         // r62: uniform scale, cropped to the card (PillMotion.winXf; A/B squeeze)
-        val xf = pm.winXf(w, h, cxS, cyS, SW, SH)
+        val xf = if (lf != null) pm.winXf(w * lf[0], h * lf[1], cxS, cyS, SW, SH) else pm.winXf(w, h, cxS, cyS, SW, SH)
+        if (lf != null && lf[2] != 0f) xf.m.postRotate(lf[2], cxS, cyS)
         XposedHelpers.callMethod(b, "setMatrix", xf.m)
         XposedHelpers.callMethod(b, "setWindowCrop", xf.crop)
         XposedHelpers.callMethod(b, "setCornerRadius", (pm.closeRadius(w, h, SW) / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f))
@@ -1482,8 +1486,9 @@ object AppMotionHooks {
             tp1 + (maxOf(pw, tp1) - tp1) * st.pathL
         } else tp1
         val coast = el * kotlin.math.exp(-el / (if (r54Close) 40f else CLOSE_SPRING_T))
-        var cx = st.cx + (target.centerX() - st.cx) * tp + st.dvx * coast
-        var cy0 = st.cy + (target.centerY() - st.cy) * tp + st.dvy * coast
+        // r66: x leads y on the way home (Life.arcX / arcY: a curved path; r65f = straight)
+        var cx = st.cx + (target.centerX() - st.cx) * com.omnipixel.shared.Life.arcX(tp, false) + st.dvx * coast
+        var cy0 = st.cy + (target.centerY() - st.cy) * com.omnipixel.shared.Life.arcY(tp, false) + st.dvy * coast
         if (st.fling) {
             // r65: the centre on its own critically damped spring on the size's clock (s = tau - tau0; flingTp ~ 1/5 of the size's
             // way to the tile, so it leads), plus the throw: the release velocity decaying in real time (v el e^(-el / flingTv)): the
@@ -1492,10 +1497,10 @@ object AppMotionHooks {
             val sP = (tau - tau0).coerceAtLeast(0f) / flingTp
             val cp = 1f - (1f + sP) * kotlin.math.exp(-sP)
             val mv = el.coerceAtLeast(0f) * kotlin.math.exp(-el.coerceAtLeast(0f) / flingTv)
-            val fx = st.cx + (target.centerX() - st.cx) * cp + st.fvx * mv
-            val fy = st.cy + (target.centerY() - st.cy) * cp + st.fvy * mv
+            val fx = st.cx + (target.centerX() - st.cx) * com.omnipixel.shared.Life.arcX(cp, false) + st.fvx * mv
+            val fy = st.cy + (target.centerY() - st.cy) * com.omnipixel.shared.Life.arcY(cp, false) + st.fvy * mv
             val g = smooth01((tp - 0.6f) / 0.4f)
-            val px = st.cx + (target.centerX() - st.cx) * tp; val py = st.cy + (target.centerY() - st.cy) * tp
+            val px = st.cx + (target.centerX() - st.cx) * com.omnipixel.shared.Life.arcX(tp, false); val py = st.cy + (target.centerY() - st.cy) * com.omnipixel.shared.Life.arcY(tp, false)
             cx = fx + (px - fx) * g; cy0 = fy + (py - fy) * g
         }
         // r17: the tall pill heading for a dock icon ran off the bottom of the screen (s4c/dock2): its bottom edge stays
@@ -1523,8 +1528,19 @@ object AppMotionHooks {
         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
-        val wF = wD * hs; val hF = hD * hs
+        var wF = wD * hs; var hF = hD * hs
+        // r66 (Life): the card / icon stretches along its travel with speed and relaxes as it slows; the landing icon docks
+        // 1.0 -> ~1.06 -> ~0.98 -> 1.0 (the slot icon under it does the same, see below); optional tilt with sideways speed.
+        var tiltDeg = 0f; var landK = 1f
+        if (com.omnipixel.shared.Life.on && !st.backA) {
+            // (the first close frame carries on from the drag card's stretch: no step in shape at the lift)
+            if (st.life.lx.isNaN() && dragCardSince > 0L) { st.life.vx = dragStretch.vx; st.life.vy = dragStretch.vy }
+            val f = st.life.step(cxF, cyF, now, SW)
+            landK = com.omnipixel.shared.Life.landPulse(tau)
+            wF *= f[0] * landK; hF *= f[1] * landK; tiltDeg = f[2]
+        }
         val xf = pm.winXf(wF, hF, cxF, cyF, SW, SH, if (st.backA) pm.contentA * smooth01(el / 150f) else pm.contentA)
+        if (tiltDeg != 0f) xf.m.postRotate(tiltDeg, cxF, cyF)
         val frame = PillFrame(o, xf.m,
             xf.crop, (rScreen * hs / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f), xf.sx, xf.sy, rimK,
             ic, iconKNow, android.graphics.RectF(cxF - wF / 2, cyF - hF / 2, cxF + wF / 2, cyF + hF / 2), rScreen * hs)
@@ -1540,6 +1556,11 @@ object AppMotionHooks {
             frame.faceA = 1f - smooth01((tau - LAND_FADE_TAU) / LAND_FADE_MS)
             frame.faceBlurK = 1f - smooth01((tau - (LAND_SHOW_TAU - 50f)) / 45f)
             if (tau >= LAND_SHOW_TAU && !st.slotShown) { st.slotShown = true; mainHandler.post { st.slot?.get()?.let { v -> v.animate().cancel(); v.animate().alpha(1f).setDuration(90L).setInterpolator(null).start() } } }
+        }
+        // r66 (Life): the slot icon breathes with the face (same pulse), its neighbours ripple out as it docks, its label fades in after.
+        if (com.omnipixel.shared.Life.on && st.earlyEnded) {
+            if (tau > com.omnipixel.shared.Life.LAND_T0 && landK != st.slotK) { st.slotK = landK; val k = landK; mainHandler.post { st.slot?.get()?.let { v -> v.scaleX = k; v.scaleY = k } } }
+            if (tau >= com.omnipixel.shared.Life.LAND_T0 + 15f && !st.rippled) { st.rippled = true; val tg = android.graphics.RectF(target); mainHandler.post { rippleNeighbours(tg, st.slot?.get()) } }
         }
         st.frame?.let { pf -> st.prevPill = pf.pill; st.prevAt = st.frameAt }
         st.frame = frame; st.frameAt = now
@@ -1562,12 +1583,14 @@ object AppMotionHooks {
         st.blurK = closeHeldK
         // r19: one shared home blur: a launch that started while this close's face still flies keeps its own blur.
         // r20: the home zooms back out from where the drag left it (reference: 1.3 -> 1.0 by ~+185 ms); a back gesture zooms in first.
-        val zk = if (Motion.r19Look || tauFadeOff) maxOf(if (st.zoomK0 < 0f) Motion.closeHomeZoom(el) * smooth01(el / 60f) else st.zoomK0 * Motion.closeHomeZoom(el), holdK(now, true))
+        val zk0 = if (Motion.r19Look || tauFadeOff) maxOf(if (st.zoomK0 < 0f) Motion.closeHomeZoom(el) * smooth01(el / 60f) else st.zoomK0 * Motion.closeHomeZoom(el), holdK(now, true))
             else {
                 // r22: from the release's zoom onto the tau curve over ~70 ms (a back gesture zooms in first).
                 val zt = Motion.closeZoomTau(tau)
                 maxOf(if (st.zoomK0 < 0f) zt * smooth01(el / 60f) else zt + (st.zoomK0 - zt) * (1f - smooth01(el / 70f)), holdK(now, true))
             }
+        // r66 (Life): the home's zoom springs back with a little give (dips just under its rest size and returns)
+        val zk = if (com.omnipixel.shared.Life.on && holdK(now, true) <= 0f) zk0 + com.omnipixel.shared.Life.zoomGive(tau) else zk0
         val cFade = tau >= 150f && !oldDepth && !oldBlurFade && !Motion.r19Look && !tauFadeOff && !Motion.r43Close && !Motion.oldBlurTail
         if (st.earlyEnded && openBlurOn) homeBlur(maxOf(closeHeldK, openBlurK), stepDesiredNs, maxOf(zk, openZoomK), cFade && closeHeldK >= openBlurK) else { openBlurOn = false; homeBlur(closeHeldK, stepDesiredNs, zk, cFade) }
         // Squish the icons around the pill as it comes in; they settle as it lands.
@@ -1588,7 +1611,7 @@ object AppMotionHooks {
         }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
             st.ended = true; flyingClose = false; wallCapTarget = 1f
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(rims) { rims.keys.toList() }.forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.alpha = 1f }, if (oldLand) 60L else 60L + LAND_TAIL)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(rims) { rims.keys.toList() }.forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.let { v -> v.alpha = 1f; if (st.slotK != 1f) settleSlot(v); labelIn(v) } }, if (oldLand) 60L else 60L + LAND_TAIL)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
             }, 24L)
@@ -1617,10 +1640,12 @@ object AppMotionHooks {
                 // neighbour or dock icon blinked out while the face landed elsewhere. A/B: debug.omnipixel.motion=anyslot.
                 homeIcons().minByOrNull { d2(it) }
                     ?.takeIf { v -> anySlot || d2(v) <= (0.6f * maxOf(v.width, v.height, 1)).let { it * it } }
-                    ?.let { v -> v.alpha = 0f; st.slot = java.lang.ref.WeakReference(v) }
+                    ?.let { v -> v.alpha = 0f; st.slot = java.lang.ref.WeakReference(v)
+                        // r66 (Life): the label comes back after the icon has docked (labelIn), not with it
+                        if (com.omnipixel.shared.Life.on && setLabelAlpha(v, 0f)) mainHandler.postDelayed({ setLabelAlpha(v, 1f) }, 1100L) }
                     ?: run { if (trace()) log("trace hide slot: no icon at the target ${tgt.toShortString()}") }
             }.onFailure { log("hide slot: $it") }
-            mainHandler.postDelayed({ st.slot?.get()?.alpha = 1f }, 900L)
+            mainHandler.postDelayed({ st.slot?.get()?.let { v -> v.alpha = 1f; if (v.scaleX != 1f && st.slotK != 1f) { v.scaleX = 1f; v.scaleY = 1f } } }, 900L)
         }
     }
     private val closeLock = Any()
@@ -2496,10 +2521,75 @@ object AppMotionHooks {
         return out
     }
 
+    /** r66 (Life): the slot icon's label alpha (BubbleTextView.setTextAlpha); false when the launcher has no such method. */
+    private fun setLabelAlpha(v: android.view.View, a: Float): Boolean =
+        runCatching { XposedHelpers.callMethod(v, "setTextAlpha", a); true }.getOrElse { if (!loggedLabel) { loggedLabel = true; log("label alpha: $it") }; false }
+    private var loggedLabel = false
+    /** r66 (Life): fade the docked icon's label in (180 ms). */
+    private fun labelIn(v: android.view.View) {
+        if (!com.omnipixel.shared.Life.on) { setLabelAlpha(v, 1f); return }
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply { duration = 180L
+            addUpdateListener { a -> setLabelAlpha(v, a.animatedValue as Float) }
+            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationCancel(animation: android.animation.Animator) { setLabelAlpha(v, 1f) } })
+            start() }
+    }
+    /** r66: the slot icon's pulse ran past the close thread's end: ease what is left back to 1. */
+    private fun settleSlot(v: android.view.View) {
+        v.animate().scaleX(1f).scaleY(1f).setDuration(120L).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+    private var rippleAnim: android.animation.ValueAnimator? = null
+    private val rippleViews = java.util.WeakHashMap<android.view.View, FloatArray>()
+    private fun stopRipple() {
+        rippleAnim?.cancel(); rippleAnim = null
+        for ((v, _) in rippleViews) { v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f }
+        rippleViews.clear()
+    }
+    /**
+     * r66 (Life): the icons around the slot are nudged outward and swell a little as the icon docks, then spring back
+     * (ColorOS ItemsRippleAnimator: 30 ms a level, nearby scale-out <= 1.07). Strength Life.p.ripple; flag noripple.
+     */
+    private fun rippleNeighbours(target: android.graphics.RectF, slot: android.view.View?) {
+        val lp = com.omnipixel.shared.Life
+        if (!lp.on || lp.noRipple || lp.p.ripple <= 0f || noPush) return
+        runCatching {
+            stopRipple()
+            val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels.toFloat()
+            val cell = maxOf(target.width(), 0.2f * sw) * 1.25f
+            for (v in homeIcons()) {
+                if (v === slot || v.width <= 0) continue
+                if (pushed.containsKey(v)) continue
+                val loc = IntArray(2); v.getLocationOnScreen(loc)
+                val dx = loc[0] - v.translationX + v.width / 2f - target.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - target.centerY()
+                val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (d < 1f || d > cell * 2.3f) continue
+                val lvl = d / cell
+                val fall = kotlin.math.exp(-(lvl - 1f).coerceAtLeast(0f) * 1.1f)
+                rippleViews[v] = floatArrayOf(dx / d, dy / d, fall, (lvl - 1f).coerceAtLeast(0f) * 30f)
+            }
+            if (rippleViews.isEmpty()) return
+            val amp = lp.p.ripple
+            rippleAnim = android.animation.ValueAnimator.ofFloat(0f, 700f).apply {
+                duration = 700L; interpolator = null
+                addUpdateListener { a ->
+                    val t = a.animatedValue as Float
+                    for ((v, r) in rippleViews) {
+                        val e = lp.rippleAt(t - r[3]) * r[2] * amp
+                        v.translationX = r[0] * 0.013f * sw * e; v.translationY = r[1] * 0.013f * sw * e
+                        val sc = 1f + 0.03f * e; v.scaleX = sc; v.scaleY = sc
+                    }
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) { if (rippleAnim === animation) { rippleAnim = null; for ((v, _) in rippleViews) { v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f }; rippleViews.clear() } }
+                })
+                start()
+            }
+        }.onFailure { log("ripple: $it") }
+    }
     /** Push the home's icons away from [pill] (screen px) by [amount] (0..1). */
     private fun pushIcons(pill: android.graphics.RectF, amount: Float) {
         trace(); if (noPush) return
         if (!pill.isEmpty && amount > 0.001f) {
+            if (rippleAnim != null) stopRipple()
             val now = android.os.SystemClock.uptimeMillis()
             if (pushed.isEmpty() || now - pushCollectedAt > 2000L) {
                 pushCollectedAt = now
@@ -2523,7 +2613,7 @@ object AppMotionHooks {
             val len = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
             v.translationX = dx / len * pm.PUSH * sw * f
             v.translationY = dy / len * pm.PUSH * sw * f
-            val sq = 1f - pm.PUSH_SQUASH * f
+            val sq = (1f - pm.PUSH_SQUASH * f) * (presses[v]?.dip ?: 1f)
             v.scaleX = sq; v.scaleY = sq
         }
     }
@@ -2588,7 +2678,7 @@ object AppMotionHooks {
             if (r <= 0) { removeHomeBlur(); return }
             val useRegion = a < 0.999f
             // r20: the home (the launcher's whole window: icons, clock, the blur layer itself) zoomed in about the screen centre.
-            val z = if (Motion.r19Look) 0f else zoom.coerceIn(0f, 1f)
+            val z = if (Motion.r19Look) 0f else zoom.coerceIn(if (com.omnipixel.shared.Life.on) -0.05f else 0f, 1f)
             val S = 1f + Motion.HOME_ZOOM * z
             // r43: the wallpaper's own zoom (see wallCap): down at once, back up over ~140 ms (never a jump)
             run { val nowU = android.os.SystemClock.uptimeMillis()
@@ -2606,7 +2696,7 @@ object AppMotionHooks {
                     wallCap = wallRampFrom + (wallRampTo - wallRampFrom) * smooth01((nowU - wallRampAt) / WALL_RAMP_MS)
                 } else { wallCap = wallCapTarget; wallRampAt = 0L }
                 wallCapAt = nowU }
-            val Sw = 1f + (S - 1f) * (if (oldWallCap) 1f else wallCap)
+            val Sw = (1f + (S - 1f) * (if (oldWallCap) 1f else wallCap)).coerceAtLeast(1f)
             val zoomChanged = kotlin.math.abs(S - homeZoomS) >= 0.0005f || kotlin.math.abs(Sw - homeWallS) >= 0.0005f
             if (trace()) log("trace homeBlur k=${"%.2f".format(k)} r=$r a=${"%.2f".format(a)} zoom=${"%.2f".format(z)} Sw=${"%.3f".format(Sw)} S=${"%.3f".format(S)} was=${"%.3f".format(homeZoomS)} surf=${launcherSurface() != null} r19=${Motion.r19Look}")
             if (r == homeBlurR && !zoomChanged && useRegion == homeBlurRegion && kotlin.math.abs(a - homeBlurA) < 0.002f) return
@@ -3185,8 +3275,9 @@ object AppMotionHooks {
         var w = (W * pm.openW(el)).coerceAtMost(wMax)
         var h = (H * pm.openH(el)).coerceAtMost(hMax)
         val c = pm.openC(el)
-        var cx0 = icon.centerX() + (win.exactCenterX() - icon.centerX()) * c
-        var cy0 = icon.centerY() + (win.exactCenterY() - icon.centerY()) * c
+        // r66: x leads y (a curved path, Life.arcX / arcY; r65f = straight)
+        var cx0 = icon.centerX() + (win.exactCenterX() - icon.centerX()) * com.omnipixel.shared.Life.arcX(c, true)
+        var cy0 = icon.centerY() + (win.exactCenterY() - icon.centerY()) * com.omnipixel.shared.Life.arcY(c, true)
         // r20: reopened while its face still flew home: the pill starts as the face (where it is, its size) and joins the
         // open's own curve over ~150 ms (a critically damped offset: the open's own speed from the first frame); the face
         // fades out on top of it over the first ~70 ms. Before, the open started over at the icon slot. A/B: noreopen.
@@ -3230,6 +3321,14 @@ object AppMotionHooks {
         }
         val cx = softClamp(cx0, win.left + w / 2f, win.right - w / 2f, 0.03f * W)
         val cy = softClamp(cy0, win.top + h / 2f, win.bottom - h / 2f, 0.03f * H)
+        // r66 (Life): the card's give at the end of the open (grows a touch past full, settles back) and its stretch along
+        // the way it travels (relaxing as it slows). The stretch fades out as the card fills the screen.
+        if (com.omnipixel.shared.Life.on) {
+            val g = com.omnipixel.shared.Life.openGive(el)
+            val ls = openStretch.getOrPut(l) { com.omnipixel.shared.Life.Stretch() }
+            val f = ls.step(cx, cy, now, W, 1f - smooth01((wp - 0.5f) / 0.4f))
+            w = (w + (W - icon.width()) * g) * f[0]; h = (h + (H - icon.height()) * g) * f[1]
+        }
         // r62: uniform scale, the pill a crop of the content (PillMotion.winXf; A/B squeeze)
         val xf = pm.winXf(w, h, cx, cy, W, H, sq = pm.squeeze || pm.openSqueeze)
         val sx = xf.sx; val sy = xf.sy
@@ -3258,6 +3357,9 @@ object AppMotionHooks {
         return PillFrame(leash, m, xf.crop, rLayer, sx, sy, rim, face, faceK, pr, rs)
     }
     private const val REOPEN_TAU = 40f
+    /** r66 (Life): the drag card's velocity stretch (handed to the close at the lift). */
+    private val dragStretch = com.omnipixel.shared.Life.Stretch()
+    private val openStretch = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, com.omnipixel.shared.Life.Stretch>())
     private const val REOPEN_FACE_MS = 70f
     private class Reopen(val t0: Long, val face: android.graphics.RectF, val ic: CloseIcon, val rFrac: Float, val oldLeash: android.view.SurfaceControl?, val v: FloatArray = FloatArray(4)) {
         @Volatile var off: FloatArray? = null
@@ -3305,6 +3407,8 @@ object AppMotionHooks {
         var dvw = 0f; var dvx = 0f; var dvy = 0f
         /** r65: a swipe home thrown along the finger (closeStep0): its release velocity (px/ms) carried by the centre. */
         var fling = false; var fvx = 0f; var fvy = 0f
+        /** r66 (Life): velocity stretch state, the slot icon's last pulse scale, the neighbours' ripple started. */
+        val life = com.omnipixel.shared.Life.Stretch(); @Volatile var slotK = 1f; var rippled = false
         /** r55: the clock's speed at the lift (x the curve's) and its relaxation time. */
         var r0 = 1f; var warpT = 62f; var rb = 1f
         /** r58: a hard flick's clock (tau per ms after the lift, up to the curve's fastest point; 1x after it), or null. */
@@ -3505,6 +3609,9 @@ object AppMotionHooks {
     private class Press(val icon: android.graphics.drawable.Drawable, val original: android.graphics.ColorFilter?) {
         var k = 0f
         var anim: android.animation.ValueAnimator? = null
+        /** r66 (Life): the icon's press dip (scale) and its own animator (in fast, springs back past 1 on release). */
+        var dip = 1f
+        var dipAnim: android.animation.ValueAnimator? = null
     }
     private val presses = java.util.WeakHashMap<android.view.View, Press>()
 
@@ -3517,6 +3624,19 @@ object AppMotionHooks {
         }
         val s = st
         s.anim?.cancel()
+        // r66 (Life): the icon dips (~0.92) under the finger and springs back (a little past 1) as the launch starts.
+        val lp = com.omnipixel.shared.Life
+        if ((lp.on && !lp.noDip && lp.p.dip < 1f) || s.dip != 1f) {
+            s.dipAnim?.cancel()
+            val from = s.dip; val dTo = if (down && lp.on && !lp.noDip) lp.p.dip else 1f
+            s.dipAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = if (down) 110L else 320L
+                interpolator = if (down) android.view.animation.DecelerateInterpolator(1.5f) else android.view.animation.OvershootInterpolator(2.2f)
+                addUpdateListener { a -> s.dip = from + (dTo - from) * (a.animatedValue as Float)
+                    if (!pushed.containsKey(v)) { v.scaleX = s.dip; v.scaleY = s.dip } }
+                start()
+            }
+        }
         val to = if (down) 1f else 0f
         s.anim = android.animation.ValueAnimator.ofFloat(s.k, to).apply {
             duration = if (down) Motion.PRESS_IN_MS else Motion.PRESS_OUT_MS
@@ -3530,7 +3650,9 @@ object AppMotionHooks {
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (!down && s.anim === animation) { s.icon.colorFilter = s.original; presses.remove(v); v.invalidate() }
+                    if (!down && s.anim === animation) { s.icon.colorFilter = s.original; v.invalidate()
+                        if (s.dipAnim?.isRunning != true) { presses.remove(v); if (s.dip != 1f && !pushed.containsKey(v)) { v.scaleX = 1f; v.scaleY = 1f } } else s.dipAnim?.addListener(object : android.animation.AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(a2: android.animation.Animator) { if (presses[v] === s && s.anim === animation) presses.remove(v); s.dip = 1f; if (!pushed.containsKey(v)) { v.scaleX = 1f; v.scaleY = 1f } } }) }
                 }
             })
             start()
@@ -3777,6 +3899,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
+            com.omnipixel.shared.Life.setFlags(s)
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
