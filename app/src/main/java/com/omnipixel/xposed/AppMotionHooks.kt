@@ -455,9 +455,33 @@ object AppMotionHooks {
                         applyRim(t, leash, f)
                         if (f.icon != null) runCatching { applyIconFace(t, leash, f) }
                         // Paced like the close (see recordOffset): shown at this frame's present time, not raced.
-                        stamp(t, desiredNsForMainFrame())
+                        val des = desiredNsForMainFrame()
+                        stamp(t, des)
                         t.apply()
-                        noteOpenFrame(f, frameMs())
+                        val fm = frameMs()
+                        noteOpenFrame(f, fm)
+                        // r61f: and the next vsync's frame, queued now (the pill is a function of time). The open's 2nd frame held in ~1
+                        // of 30 opens ("12 0 80", s17/s18): the close thread's first open tick, which draws it, ran late (runnable behind
+                        // other threads right at the launch, like the close's release vsync in Session 12). If the tick is on time it
+                        // simply doesn't redraw this frame (openTickApplied). A/B: debug.omnipixel.motion=r60open2.
+                        if (t0 != null && des > 0L && !r60Open2 && !mainApply && !noThread) {
+                            val step = frameStepMs().toLong()
+                            val f2 = pillGeometry(l, 1f, fm + step, t0)
+                            val l2 = f2?.leash as? android.view.SurfaceControl
+                            if (f2 != null && l2 === leash) {
+                                val t2 = android.view.SurfaceControl.Transaction()
+                                XposedHelpers.callMethod(t2, "setMatrix", leash, f2.matrix, FloatArray(9))
+                                XposedHelpers.callMethod(t2, "setWindowCrop", leash, f2.crop)
+                                XposedHelpers.callMethod(t2, "setCornerRadius", leash, f2.radius)
+                                t2.setAlpha(leash, 1f)
+                                runCatching { applyRim(t2, leash, f2); if (f2.icon != null) applyIconFace(t2, leash, f2) }
+                                stamp(t2, des + frameIntervalNs())
+                                t2.apply()
+                                if (openTickApplied < fm + step) openTickApplied = fm + step
+                                noteOpenFrame(f2, fm + step)
+                                if (trace()) log("trace open 2nd frame queued from main +${fm + step - t0}")
+                            }
+                        }
                     }.onFailure { if (!loggedDirect) { loggedDirect = true; log("pill direct: $it") } }
                 }
             })
@@ -694,7 +718,7 @@ object AppMotionHooks {
                             }
                         }
                     }
-                    if (trace()) log("trace gap -> launch finish wallS=$homeWallS")
+                    if (trace()) log("trace gap -> launch finish wallS=$homeWallS at=${android.os.SystemClock.uptimeMillis() % 100000} guess=${landMs(System.nanoTime() + 6_000_000L).let { if (it > 0L) (it - gridLagMs()) % 100000 else it }}")
                 })
             }.onFailure { log("gap finish hook: $it") }
             val cb = XposedHelpers.findClass("com.android.quickstep.RecentsAnimationCallbacks", cl)
@@ -794,9 +818,12 @@ object AppMotionHooks {
                 // built, then follow from there (the reference's card leaves full size smoothly).
                 val fresh = dragAt == 0L || dt > 200f
                 if (fresh) dragCardSince = 0L
+                // r61: the target's own speed (firstCardVel), one sample per frame
+                if (fresh) shiftTargetV = 0f else if (dt in 4f..40f) shiftTargetV = (target - shiftTarget) / dt
+                shiftTarget = target
                 val shift = if (d < 4f || (noPickup && fresh)) target.also { dragShiftV = 0f }
                     // (a hair above 0 that still changes with d: Pixel only rebuilds the card when the shift changes)
-                    else if (!noPickup && (fresh || dragCardSince == 0L)) (0.0005f + d * 1e-6f).also { dragShiftV = 0f }
+                    else if (!noPickup && (fresh || dragCardSince == 0L)) (0.0005f + d * 1e-6f).also { dragShiftV = 0f; shiftHeld = it }
                     else if (expLag) dragShift + (target - dragShift) * (1f - kotlin.math.exp(-dt / com.omnipixel.shared.OppoMotion.DRAG_LAG_MS))
                     else {
                         // r29: critically damped follow. The first-order lag above starts at its top speed the moment the card is
@@ -1105,7 +1132,12 @@ object AppMotionHooks {
         if (dragHist.size >= 2) {
             val a = dragHist.first(); val z = dragHist.last(); val dt = (z[0] - a[0]).coerceAtLeast(1f)
             dragVel[0] = (z[1] - a[1]) / dt; dragVel[1] = (z[2] - a[2]) / dt; dragVel[2] = (z[3] - a[3]) / dt
-        } else { dragVel[0] = 0f; dragVel[1] = 0f; dragVel[2] = 0f }
+        } else {
+            // r61: the first card shown: the follow filter's next step (firstCardVel), if the card was held full a frame or two ago
+            val fv = if (pk == null && dragCardSince > 0L && now - dragCardSince in 5L..40L) firstCardVel(w, cxS, cyS, SW, SH) else null
+            dragVel[0] = fv?.get(0) ?: 0f; dragVel[1] = fv?.get(1) ?: 0f; dragVel[2] = fv?.get(2) ?: 0f
+            if (fv != null && trace()) log("trace first card v=${"%.2f".format(fv[0])},${"%.2f".format(fv[1])},${"%.2f".format(fv[2])} shift=$dragShift tgtV=$shiftTargetV")
+        }
         bridgeBack = false; bridgeRun = 0
         // r59: under closeLock: the bridge (close thread, holding it) read the new card's width with the previous card's time and
         // carried it on a whole frame too far (s17 tif2 pick-up: bridge 885 px over a real 924 then 877: "-89 -8"). A/B: r58tick.
@@ -1567,8 +1599,18 @@ object AppMotionHooks {
     }
     private fun frameIntervalNs(): Long {
         val n = runCatching { XposedHelpers.callMethod(android.view.Choreographer.getInstance(), "getFrameIntervalNanos") as Long }.getOrDefault(0L)
-        return if (n in 4_000_000L..40_000_000L) n else (frameStepMs() * 1_000_000f).toLong()
+        if (n in 4_000_000L..40_000_000L) { if (!r60Rate) { loopIntervalNs = n; loopIntervalAt = android.os.SystemClock.uptimeMillis() }; return n }
+        return (frameStepMs() * 1_000_000f).toLong()
     }
+    /**
+     * r61: the display's frame interval as last seen by a thread with a Choreographer (main / close thread). Binder threads have no
+     * looper, so frameIntervalNs() fell back to frameStepMs(), which kept the refresh rate of its FIRST call for good: 16.7 ms (60 Hz,
+     * the 7a idles there) while the phone ran at 90 Hz. The cut's frame grid (launch finish guess, PillShell's start/finish frames,
+     * grid lag) was then built on 16.7 ms steps (s19/tcut3: shell frames 16 ms apart on an 11 ms grid). A/B: r60rate.
+     */
+    @Volatile private var loopIntervalNs = 0L
+    @Volatile private var loopIntervalAt = 0L
+    @Volatile private var frameStepAt = 0L
     private fun stamp(t: android.view.SurfaceControl.Transaction, ns: Long) { if (ns > 0L) t.setDesiredPresentTimeNanos(ns) }
     /** View work from the close (icon push): on the main thread; the latest one only. */
     @Volatile private var mainWork: (() -> Unit)? = null
@@ -1864,7 +1906,15 @@ object AppMotionHooks {
             (launcherRef?.get() as? android.content.Context)?.sendBroadcast(android.content.Intent(PillShell.ACTION_GAP)
                 .setPackage(com.omnipixel.shared.Ipc.SYSTEMUI_PKG).addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
                 .putExtra("task", ts.second).putExtra("at", now).putExtra("t0", lt).putExtra("g", last.copyOf()).putExtra("v", v)
-                .putExtra("vs", if (r58Cut) 0L else lastVsyncNs).putExtra("iv", frameIntervalNs()).putExtra("lag", gridLagMs()))
+                .putExtra("vs", if (r58Cut) 0L else lastVsyncNs).putExtra("iv", frameIntervalNs()).putExtra("lag", gridLagMs())
+                // r61: the shell also writes the pill into the cut launch's finish when it applies it (PillShell.addFinish). A/B: r60cut.
+                .putExtra("fin", !r60Cut && !r58Cut && !r56Cut && cutOffsetMs == 0L)
+                // r61: the compositor commit offset after a vsync for the shell's frame grid (cm<ms> tunes it; r60cut keeps r58c's 4 ms)
+                .putExtra("cm", if (r60Cut) COMMIT_NS else shellCommitMs * 1_000_000L)
+                // r61c (experiment, off): fa<n> = the shell stamps the finish for our gap frame n frames later (presentOffsetNs = our
+                // frames' present - frame time). WORSE as default (s19/tcut4: 4 of 8): a timed transaction holds back every later one of
+                // SystemUI, so an early recents start waited behind it while the launcher's reaction to it went out at once.
+                .putExtra("po", presentOffsetNs).putExtra("fa", if (r61bCut) -1 else finAhead))
         }.onFailure { log("gap to shell: $it") }
         scheduleGapTick()
     }
@@ -1954,7 +2004,14 @@ object AppMotionHooks {
                 if (trace()) log("trace gap: recents start has no home: app left full screen")
                 return
             }
-            gapTx(t, L, g.geo(maxOf(android.os.SystemClock.uptimeMillis(), g.applied)))
+            // r61h: on the frame grid: this hand-off went out at once with the pill at "now" (wall clock, mid-frame), which lands with
+            // a timed frame about one frame older: the pill a frame ahead, then held while the gap's frames caught up ("40 52 -3" in ~4
+            // of 10 cuts, s19/ucut2, s19/cg). Now it is the gap's NEXT frame, stamped for that frame's present like the gap tick's own,
+            // so it lands right after the gap frames already queued on the task surface. A/B: debug.omnipixel.motion=r61recents.
+            val upNow = android.os.SystemClock.uptimeMillis()
+            val gridT = if (!r61Recents && g.applied > 0L && presentOffsetNs > 0L && !noDesired) g.applied + frameStepMs().toLong() else -1L
+            gapTx(t, L, g.geo(if (gridT > 0L) gridT else maxOf(upNow, g.applied)))
+            if (gridT > 0L) { stamp(t, gridT * 1_000_000L + presentOffsetNs); g.applied = gridT }
             // The recents start hides the home task until the launcher shows it again (a frame of bare, sharp wallpaper
             // around the pill, s5b/g1 1570-1581; stock never shows it: the app is full screen then).
             for (a in apps) {
@@ -2229,7 +2286,12 @@ object AppMotionHooks {
     /** One display frame (ms), from the drag's own frame times (90 Hz on the 7a: ~11.1). */
     private var frameStep = 0f
     private fun frameStepMs(): Float {
-        if (frameStep <= 0f) frameStep = runCatching { 1000f / (launcherRef?.get() as android.app.Activity).display!!.refreshRate }.getOrDefault(0f)
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!r60Rate && loopIntervalNs > 0L && now - loopIntervalAt < 400L) return loopIntervalNs / 1_000_000f
+        if (frameStep <= 0f || (!r60Rate && now - frameStepAt > 300L)) {
+            frameStepAt = now
+            frameStep = runCatching { 1000f / (launcherRef?.get() as android.app.Activity).display!!.refreshRate }.getOrDefault(frameStep)
+        }
         return if (frameStep in 4f..40f) frameStep else 11.1f
     }
 
@@ -3166,6 +3228,32 @@ object AppMotionHooks {
     }
     private var dragShift = 0f
     private var dragShiftV = 0f
+    /** r61: the follow filter's target (shift units) and its speed per ms, and the shift while the card was still held full. */
+    private var shiftTarget = 0f
+    private var shiftTargetV = 0f
+    private var shiftHeld = 0f
+    /**
+     * r61: the first card's speed (width, cx, cy in px/ms). With one card there is no card history, so a lift one frame after it
+     * held the release vsync (the bridge had no speed, the main thread was busy with finger-up: s18/tr55 tr4 "-16 0 -55"). The
+     * follow filter's next step is known, though: run it one frame on (target carried on at its own speed) and map shift to width
+     * by the first card's own step from full screen. null: no estimate. A/B: debug.omnipixel.motion=r60lift.
+     */
+    private fun firstCardVel(w: Float, cx: Float, cy: Float, SW: Float, SH: Float): FloatArray? {
+        if (expLag || r60Lift) return null
+        val ds = dragShift - shiftHeld
+        if (kotlin.math.abs(ds) < 1e-4f || SW - w < 2f) return null
+        val sl = (w - SW) / ds
+        val iv = frameStepMs()
+        val wf = 1f / (if (dragFollowMs > 0f) dragFollowMs else com.omnipixel.shared.Motion.DRAG_FOLLOW_MS)
+        val tgt = shiftTarget + shiftTargetV * iv
+        val e = dragShift - tgt
+        val c = dragShiftV + wf * e
+        val s2 = tgt + (e + c * iv) * kotlin.math.exp(-wf * iv)
+        val vw = (sl * (s2 - dragShift) / iv).coerceIn(-12f, 0f)
+        if (vw > -0.3f) return null
+        val f = vw / (w - SW)
+        return floatArrayOf(vw, (cx - SW / 2f) * f, (cy - SH / 2f) * f)
+    }
     @Volatile private var depthOut = 0f
     @Volatile private var depthOutAt = 0L
     private var dragAt = 0L
@@ -3421,6 +3509,16 @@ object AppMotionHooks {
     /** A/B (r57): r56cut = the cut open's pill in the launch finish is taken a frame AHEAD (r26..r56), not a frame behind. */
     @Volatile private var r56Cut = false
     @Volatile private var cutOffsetMs = 0L
+    /** A/B (r61): r60cut = the cut launch's finish carries only the launcher's guessed pill (no shell-side pill at apply time). */
+    @Volatile private var r60Cut = false
+    /** A/B (r61): r60lift = no velocity for the first drag card (a lift one frame after it held the release vsync). */
+    @Volatile private var r60Lift = false
+    @Volatile private var shellCommitMs = 6L
+    @Volatile private var r61bCut = false
+    @Volatile private var finAhead = -1
+    @Volatile private var r60Rate = false
+    @Volatile private var r60Open2 = false
+    @Volatile private var r61Recents = false
     /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
     @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
@@ -3444,6 +3542,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
+            r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
     }

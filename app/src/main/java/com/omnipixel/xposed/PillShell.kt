@@ -36,8 +36,23 @@ object PillShell {
     /** The launcher's coasting constant for the cut open's pill (AppMotionHooks GAP_TAU). */
     private const val GAP_TAU = 18f
 
-    private class Pending(val task: Int, val at: Long, val t0: Long, val g: FloatArray, val v: FloatArray, val vs: Long = 0L, val iv: Long = 0L, val lag: Long = 0L)
+    private class Pending(val task: Int, val at: Long, val t0: Long, val g: FloatArray, val v: FloatArray, val vs: Long = 0L, val iv: Long = 0L, val lag: Long = 0L, val fin: Boolean = false, val cm: Long = 4_000_000L, val po: Long = 0L, val fa: Int = -1)
     @Volatile private var pending: Pending? = null
+    /**
+     * r61: the cut launch's finish transaction. The launcher puts the pill into the transaction it hands back with
+     * onTransitionFinished, but it has to guess when the shell will apply it (it took "now + 6 ms"): the shell's main thread is
+     * busy starting the swipe's recents transition right then, so the finish landed a frame earlier or later than guessed in
+     * ~1 of 6 cuts (a jump ahead then a held frame, "40 52 -3", s17/cut58d). Here the pill is written into the shell's merged
+     * finish transaction at the moment it is applied, on the same frame grid as the recents start (addGap). The launcher's own
+     * pill stays underneath as the fallback (state not here yet). A/B: debug.omnipixel.motion=r60cut (launcher sends fin=false).
+     */
+    @Volatile private var armFin: SurfaceControl.Transaction? = null
+    @Volatile private var armFinTarget: Any? = null
+    @Volatile private var armFinLeash: SurfaceControl? = null
+    @Volatile private var armFinAt = 0L
+    @Volatile private var putLandNs = 0L
+    @Volatile private var recentsAskedAt = 0L
+    private val pendingLock = Any()
     /** The start transaction of the recents transition being started, and what to add to it. */
     @Volatile private var armed: Any? = null
     private var armedTask: SurfaceControl? = null
@@ -52,7 +67,7 @@ object PillShell {
             val rth = XposedHelpers.findClass("com.android.wm.shell.recents.RecentsTransitionHandler", cl)
             // Every swipe home starts here (before the launch is cut): the receiver is up before the first broadcast.
             XposedBridge.hookAllMethods(rth, "startRecentsTransition", object : XC_MethodHook() {
-                override fun beforeHookedMethod(p: MethodHookParam) { ensureReceiver() }
+                override fun beforeHookedMethod(p: MethodHookParam) { ensureReceiver(); recentsAskedAt = android.os.SystemClock.uptimeMillis() }
             })
             XposedBridge.hookAllMethods(rth, "startAnimation", object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
@@ -88,12 +103,34 @@ object PillShell {
             })
             XposedHelpers.findAndHookMethod(SurfaceControl.Transaction::class.java, "apply", object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
+                    if (armFin != null && (p.thisObject === armFin || p.thisObject === armFinTarget)) {
+                        val leash = armFinLeash
+                        armFin = null; armFinTarget = null; armFinLeash = null
+                        runCatching { if (leash != null) addFinish(p.thisObject as SurfaceControl.Transaction, leash) }.onFailure { log("fin: $it") }
+                    }
                     val a = armed ?: return
                     if (p.thisObject !== a) return
                     armed = null
                     runCatching { addGap(a as SurfaceControl.Transaction) }.onFailure { log("gap: $it") }
                 }
             })
+            // r61: the finish callback of the launch (remote transition): its finishTransaction is merged into the transaction
+            // Transitions.onFinish applies; follow it there.
+            runCatching {
+                val hook = object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) { runCatching { armFinish(p.thisObject) }.onFailure { log("fin arm: $it") } }
+                }
+                var n = 0
+                for (c in listOf("com.android.wm.shell.transition.RemoteTransitionHandler\$1", "com.android.wm.shell.transition.OneShotRemoteHandler\$2"))
+                    runCatching { n += XposedBridge.hookAllMethods(XposedHelpers.findClass(c, cl), "onTransitionFinished", hook).size }
+                XposedHelpers.findAndHookMethod(SurfaceControl.Transaction::class.java, "merge", SurfaceControl.Transaction::class.java, object : XC_MethodHook() {
+                    override fun afterHookedMethod(p: MethodHookParam) {
+                        val f = armFin ?: return
+                        if (p.args[0] === f || (armFinTarget != null && p.args[0] === armFinTarget)) armFinTarget = p.thisObject
+                    }
+                })
+                report("pillShellFinish", if (n > 0) "ok" else "no callback")
+            }.onFailure { report("pillShellFinish", "failed: $it") }
             report("pillShellGap", "ok")
         }.onFailure { report("pillShellGap", "failed: $it"); XposedBridge.log("OmniPixel: pill shell hooks: $it") }
     }
@@ -109,6 +146,16 @@ object PillShell {
         // is nothing behind the pill but black (1-3 black frames before the launcher finishes the gesture back to the app). Leave
         // the app full screen as the shell set it: the launcher returns to it anyway.
         if (homes.isEmpty() && recentsWall == null) { log("gap: task ${pd.task} recents start has no home: app left full screen"); return }
+        val now = android.os.SystemClock.uptimeMillis()
+        val q = putPill(t, task, pd)
+        // The recents start hides the home until the launcher shows it again: the blurred home stays behind the pill.
+        for (hl in homes) if (hl.isValid) { t.setVisibility(hl, true); t.setAlpha(hl, 1f) }
+        log("gap: task ${pd.task} w=${q[0].toInt()} cy=${q[1].toInt()} land=${q[2].toLong() % 100000} homes=${homes.size} ${now - pd.at} ms after the cut")
+    }
+
+    /** The cut pill for the frame a transaction applied right now makes ([ahead] frames later), written onto [sc]; returns (w, cy,
+     *  land ms); its frame time in ns (0 off the grid) goes to [putLandNs]. */
+    private fun putPill(t: SurfaceControl.Transaction, sc: SurfaceControl, pd: Pending, ahead: Int = 0): FloatArray {
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         // The start transaction goes out at once (~1.5 vsyncs to the glass) while the launcher's pill frames are stamped ~3 vsyncs
@@ -116,11 +163,29 @@ object PillShell {
         val now = android.os.SystemClock.uptimeMillis()
         // r58c: on the launcher's frame grid: the pill of the frame this start transaction makes (first vsync whose compositor commit,
         // ~4 ms after it, is still ahead), the same pill the launcher's gap tick draws for it; at "now" it was up to a frame off.
-        val nowNs = System.nanoTime()
+        var nowNs = System.nanoTime()
+        // r61e/g: SurfaceFlinger's commit edge after a vsync drifts: traced (s19/tcut5) a transaction applied 0.1-4.5 ms after a vsync
+        // still made that vsync's commit (the pill a frame ahead, then held); untraced (s19/ucut u3, u8) one at 2 ms missed it (held,
+        // then a 2-frame jump). Every apply from 5.7 ms on made the next commit. So nothing is applied before [cm] (6 ms) into a frame:
+        // earlier, this thread waits until then (<= ~6 ms, once per cut) and the frame it lands in is the next vsync's, as computed.
+        if (pd.cm > 0L && pd.vs > 0L && pd.iv in 4_000_000L..40_000_000L && nowNs - pd.vs in 0L..500_000_000L) {
+            val ph = (nowNs - pd.vs) % pd.iv
+            if (ph < pd.cm + 200_000L && ph >= 0L) {
+                val w = pd.cm + 300_000L - ph
+                runCatching { Thread.sleep(w / 1_000_000L, (w % 1_000_000L).toInt()) }
+                nowNs = System.nanoTime()
+                log("pill: stepped ${"%.1f".format(w / 1e6)} ms past the commit edge (phase ${"%.1f".format(ph / 1e6)} ms)")
+            }
+        }
+        var landNs = 0L
         val land = if (pd.vs > 0L && pd.iv in 4_000_000L..40_000_000L && nowNs - pd.vs in 0L..500_000_000L) {
             var k = (nowNs - pd.vs) / pd.iv
-            while (pd.vs + k * pd.iv + 4_000_000L <= nowNs) k++
-            (pd.vs + k * pd.iv) / 1_000_000L - pd.lag
+            // (r61: the commit offset comes from the launcher: 0 by default. With 4 ms the finish, now placed at its real apply time,
+            // showed a frame behind in 2 of 3 traced cuts (s19/tcut t1, t3: a held frame then a jump); the launcher's "now + 6 ms" guess
+            // with 4 ms had been right because the two offsets cancelled.)
+            while (pd.vs + k * pd.iv + pd.cm <= nowNs) k++
+            landNs = pd.vs + (k + ahead) * pd.iv - pd.lag * 1_000_000L
+            landNs / 1_000_000L
         } else now
         val e = (land - pd.t0).toFloat()
         // (r56: before the open's last frame time - it was drawn a vsync ahead - the pill is extrapolated back, not held)
@@ -130,12 +195,56 @@ object PillShell {
         val cx = pd.g[2] + pd.v[2] * k; val cy = pd.g[3] + pd.v[3] * k
         val r = pd.g[4] * w / pd.g[0].coerceAtLeast(1f)
         val sx = w / SW
-        XposedHelpers.callMethod(t, "setMatrix", task, android.graphics.Matrix().apply { setScale(sx, h / SH); postTranslate(cx - w / 2f, cy - h / 2f) }, FloatArray(9))
-        XposedHelpers.callMethod(t, "setWindowCrop", task, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
-        XposedHelpers.callMethod(t, "setCornerRadius", task, (r / sx).coerceAtMost(minOf(SW, SH) / 2f))
-        // The recents start hides the home until the launcher shows it again: the blurred home stays behind the pill.
-        for (hl in homes) if (hl.isValid) { t.setVisibility(hl, true); t.setAlpha(hl, 1f) }
-        log("gap: task ${pd.task} w=${w.toInt()} cy=${cy.toInt()} homes=${homes.size} ${now - pd.at} ms after the cut")
+        XposedHelpers.callMethod(t, "setMatrix", sc, android.graphics.Matrix().apply { setScale(sx, h / SH); postTranslate(cx - w / 2f, cy - h / 2f) }, FloatArray(9))
+        XposedHelpers.callMethod(t, "setWindowCrop", sc, android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
+        XposedHelpers.callMethod(t, "setCornerRadius", sc, (r / sx).coerceAtMost(minOf(SW, SH) / 2f))
+        putLandNs = landNs
+        return floatArrayOf(w, cy, land.toFloat())
+    }
+
+    /** r61: binder thread, the launcher finishing a remote transition: arm its finish transaction if it is the cut launch's. */
+    private fun armFinish(cb: Any) {
+        // r61c: the launcher's state broadcast goes through the activity manager (2-15 ms) and lost the race with this callback in ~1
+        // of 4 cuts (s19/tcut2-3). A swipe asked for a recents transition just now: wait here (binder thread) up to 12 ms for it.
+        var pd = pending?.takeIf { android.os.SystemClock.uptimeMillis() - it.at <= 200L }
+        if (pd == null && android.os.SystemClock.uptimeMillis() - recentsAskedAt < 300L) {
+            val t0 = android.os.SystemClock.uptimeMillis()
+            synchronized(pendingLock) {
+                while (true) {
+                    pd = pending?.takeIf { android.os.SystemClock.uptimeMillis() - it.at <= 200L }
+                    val left = 12L - (android.os.SystemClock.uptimeMillis() - t0)
+                    if (pd != null || left <= 0L) break
+                    (pendingLock as Object).wait(left)
+                }
+            }
+            log("fin: waited ${android.os.SystemClock.uptimeMillis() - t0} ms for the cut state: ${if (pd != null) "got it" else "none"}")
+        }
+        if (pd == null || !pd.fin) return
+        val ft = runCatching { XposedHelpers.getObjectField(cb, "val\$finishTransaction") as? SurfaceControl.Transaction }.getOrNull() ?: return
+        val info = runCatching { XposedHelpers.getObjectField(cb, "val\$info") }.getOrNull() ?: return
+        val changes = XposedHelpers.callMethod(info, "getChanges") as? List<*> ?: return
+        for (c in changes) {
+            val ti = runCatching { XposedHelpers.callMethod(c, "getTaskInfo") }.getOrNull() ?: continue
+            if (XposedHelpers.getIntField(ti, "taskId") != pd.task) continue
+            val leash = XposedHelpers.callMethod(c, "getLeash") as? SurfaceControl ?: return
+            armFinLeash = leash; armFinTarget = null; armFinAt = android.os.SystemClock.uptimeMillis(); armFin = ft
+            return
+        }
+    }
+
+    private fun addFinish(t: SurfaceControl.Transaction, leash: SurfaceControl) {
+        val pd = pending ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!pd.fin || now - pd.at > 250L || !leash.isValid) return
+        // r61c: the finish is stamped for the present of the launcher's gap frame [fa] frames after the earliest it could make, carrying
+        // that frame's pill: SurfaceFlinger then applies it in the same commit as that frame whether the shell got here early or late
+        // (unstamped, r61b s19/tcut2 t6 still jumped ahead then held once in 6). Only SystemUI's own later transactions wait (<= ~1 frame).
+        val stampIt = pd.fa >= 0 && pd.po in 1_000_000L..100_000_000L
+        val q = putPill(t, leash, pd, if (stampIt) pd.fa else 0)
+        val landNs = putLandNs
+        val desired = if (stampIt && landNs > 0L) landNs + pd.po else 0L
+        if (desired > 0L) t.setDesiredPresentTimeNanos(desired)
+        log("fin: task ${pd.task} w=${q[0].toInt()} cy=${q[1].toInt()} land=${q[2].toLong() % 100000} ${now - pd.at} ms after the cut, ${now - armFinAt} ms after the callback, phase ${"%.1f".format(((System.nanoTime() - pd.vs) % pd.iv.coerceAtLeast(1L)) / 1e6)} ms, stamp +${"%.1f".format(if (desired > 0L) (desired - System.nanoTime()) / 1e6 else 0.0)} ms")
     }
 
     private fun noteRecentsStart(args: Array<Any?>) {
@@ -172,7 +281,8 @@ object PillShell {
                     val g = i.getFloatArrayExtra("g") ?: return; val v = i.getFloatArrayExtra("v") ?: return
                     if (g.size < 5 || v.size < 4) return
                     val at = i.getLongExtra("at", 0L)
-                    pending = Pending(i.getIntExtra("task", -1), at, i.getLongExtra("t0", 0L), g, v, i.getLongExtra("vs", 0L), i.getLongExtra("iv", 0L), i.getLongExtra("lag", 0L))
+                    pending = Pending(i.getIntExtra("task", -1), at, i.getLongExtra("t0", 0L), g, v, i.getLongExtra("vs", 0L), i.getLongExtra("iv", 0L), i.getLongExtra("lag", 0L), i.getBooleanExtra("fin", false), i.getLongExtra("cm", 4_000_000L), i.getLongExtra("po", 0L), i.getIntExtra("fa", -1))
+                    synchronized(pendingLock) { (pendingLock as Object).notifyAll() }
                     log("gap state for task ${i.getIntExtra("task", -1)}, ${android.os.SystemClock.uptimeMillis() - at} ms after the cut")
                 }
             }, IntentFilter(ACTION_GAP), null, android.os.Handler(th.looper), Context.RECEIVER_EXPORTED)
