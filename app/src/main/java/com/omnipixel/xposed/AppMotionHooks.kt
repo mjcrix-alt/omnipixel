@@ -653,8 +653,18 @@ object AppMotionHooks {
                         // minus a frame. It took now + 1 frame: the cut jumped ~2 frames ahead (+111 px, s16/go: 5 of 6 runs, "a merged
                         // frame") and then held while our queued frames caught up. A/B: debug.omnipixel.motion=r56cut.
                         // (cf<ms> in debug.omnipixel.motion tunes the offset; s16/go: -1 frame gave hold-then-jump, so 0 by default)
-                        val fAt = android.os.SystemClock.uptimeMillis() + (if (r56Cut) frameStepMs().toLong() else cutOffsetMs)
+                        // r58c: on the frame grid: the pill of the frame this finish will make (the shell applies it ~6 ms from here), the
+                        // same pill our gap tick draws for that frame; at "now" it was up to ~1 frame off either way (jump-then-hold in ~5 of
+                        // 16 cuts, s17/cut58b). A/B: r58cut.
+                        // (r58d: minus the grid lag: our timed frame for vsync v is latched one commit after v (present offset ~3 vsyncs at 90 Hz),
+                        // so a transaction that makes the commit after vsync v' shows with our frame for v' - 1 frame; r58c without it: 6 of 8
+                        // cuts jumped ahead, s17/cut58c)
+                        val land = if (r58Cut || r56Cut || cutOffsetMs != 0L) -1L else landMs(System.nanoTime() + 6_000_000L).let { if (it > 0L) it - gridLagMs() else it }
+                        val fAt = if (land > 0L) land else android.os.SystemClock.uptimeMillis() + (if (r56Cut) frameStepMs().toLong() else cutOffsetMs)
                         gapTx(t, g.task, g.geo(fAt))
+                        // (r58 tried stamping this transaction for a definite vsync ~12+ ms ahead with that vsync's pill: the shell drops the
+                        // stamp when it merges it, so it went out at once with a future pill: 3 of 8 cuts jumped ~2 frames ahead then held,
+                        // s17/cut58 a1/a2/a6, against 0 of 8 for this one.)
                         // ... and WM's finish hides the home task and the wallpaper (the launch had sent them to the back): the pill
                         // showed on black for a frame (s7a/g7 1565) until the recents start showed them again.
                         launchHome?.takeIf { it.isValid }?.let { t.setVisibility(it, true); t.setAlpha(it, 1f) }
@@ -676,7 +686,13 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(cb, "onAnimationStart", before { p ->
                 val apps = p.args.getOrNull(1) as? Array<*>
                 if (trace()) log("trace recents start +${android.os.SystemClock.uptimeMillis() % 100000} apps=${apps?.size} homes=${apps?.count { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(false) }} walls=${(p.args.getOrNull(2) as? Array<*>)?.size} gap=${gap != null}")
-                if (apps != null && Motion.appMotion) runCatching { gapToRecents(apps) }.onFailure { log("gap recents: $it") }
+                if (apps != null && Motion.appMotion) runCatching { gapToRecents(apps, p.args.getOrNull(2) as? Array<*>) }.onFailure { log("gap recents: $it") }
+                // r58c: the gesture's one app leash: the close's fallback when it starts with no drag card and no leash of Pixel's yet.
+                if (apps != null) runCatching {
+                    val ls = apps.filter { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) != 2 }.getOrDefault(false) }
+                        .mapNotNull { a -> XposedHelpers.getObjectField(a, "leash") as? android.view.SurfaceControl }
+                    recentsLeash = ls.singleOrNull(); recentsLeashAt = android.os.SystemClock.uptimeMillis()
+                }
             }).also { check(it.isNotEmpty()) { "RecentsAnimationCallbacks.onAnimationStart not found" } }
             // r56 (owner: "it can break when i swipe in and out of apps super fast"; s14 chain c3): a swipe right after a tap
             // that cut a landing sometimes gets a recents transition with NO home and NO wallpaper target from WM: the whole
@@ -1227,10 +1243,46 @@ object AppMotionHooks {
                 val pv = (cp1 - cp0) / 4f * st.r0
                 st.dvx = if (fresh) softCap(dragVel[1] - (target.centerX() - st.cx) * pv, 3f, 8f) else 0f
                 st.dvy = if (fresh) softCap(dragVel[2] - (target.centerY() - st.cy) * pv, 3f, 8f) else 0f
+                // r58 (hard flicks): Pixel often builds only one drag card before a hard flick's lift (s17 thd1: dragV 0), and the curve
+                // above 0.90 wide is slow (-2 px/ms): the card sat nearly still for ~4 frames after the finger had gone, then rushed to
+                // -9 px/ms through the curve's own acceleration (video -24 0 -8 -21 -31 -37 -52 -76 -93 ...: float, then snap). When
+                // the throw (finger fling, or the card's own speed) is faster than the curve's top speed, the card now leaves at the
+                // throw's speed (reached from the card's own in ~20 ms) and slows evenly onto the curve at its fastest point, where the
+                // clock is back at 1x: speed falls monotonically from the lift, and the tile arrives about as soon as before.
+                // A/B: debug.omnipixel.motion=r57throw.
+                st.throwTau = null
+                if (!r57Throw && (fresh || rf > 0f) && cw < -0.1f) runCatching {
+                    var tauP = it; var sp = 0f
+                    var tt = it
+                    while (tt < 150f) { val s = (pm.closeWidth(tt, SW, tile) - pm.closeWidth(tt + 2f, SW, tile)) / 2f; if (s > sp) { sp = s; tauP = tt }; tt += 2f }
+                    val card0 = if (fresh) maxOf(-dragVel[0], 0f) else 0f
+                    val vf = maxOf(rf * -cw, card0)
+                    val v0 = if (vf <= THROW_V) vf else THROW_V + (THROW_VMAX - THROW_V) * (1f - kotlin.math.exp(-(vf - THROW_V) / (THROW_VMAX - THROW_V)))
+                    if (v0 > sp * 1.08f && tauP - it > 12f) {
+                        // r58e: a card that reads still at a hard flick's lift was still only because Pixel had built no moving card yet
+                        // (s17/r58d cold1/cold2: "-24 0 0 -28 -68": from 0 the first frame barely moved): start at least half way to the throw.
+                        val card0 = maxOf(card0, THROW_START * v0)
+                        val arr = FloatArray(400); var tau = it; var e = 0
+                        while (e < arr.size) {
+                            arr[e] = tau
+                            if (tau >= tauP) break
+                            val target0 = v0 + (sp - v0) * ((tau - it) / (tauP - it)).coerceIn(0f, 1f)
+                            val s = target0 - (v0 - card0) * kotlin.math.exp(-e / THROW_CATCH_MS)
+                            val c = ((pm.closeWidth(tau, SW, tile) - pm.closeWidth(tau + 1f, SW, tile))).coerceAtLeast(0.3f)
+                            tau += (s / c).coerceIn(0f, 8f); e++
+                        }
+                        if (e in 2 until arr.size) { st.throwTau = arr.copyOf(e + 1); st.rb = 1f; st.r0 = 1f }
+                    }
+                    if (trace()) log("trace throw v0=${"%.2f".format(v0)} vf=${"%.2f".format(vf)} card=${"%.2f".format(card0)} curvePeak=${"%.2f".format(sp)}@${tauP.toInt()} join=${st.throwTau?.size?.minus(1)}ms")
+                }.onFailure { log("throw: $it") }
             }
             if (trace()) log("trace handoff tau0=$it dragV=${dragVel.joinToString { "%.2f".format(it) }} curveVw=${"%.2f".format(cw)} dv=${"%.2f".format(st.dvw)},${"%.2f".format(st.dvx)},${"%.2f".format(st.dvy)} r0=${"%.2f".format(st.r0)} rb=${"%.2f".format(st.rb)} fling=${closeFlingV?.y} T=${"%.0f".format(st.warpT)} fresh=$fresh")
         }
-        val tau = if (r54Close) tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
+        val thr = st.throwTau
+        val tau = if (thr != null) {
+            val e = el.toFloat().coerceAtLeast(0f); val n = thr.size - 1
+            if (e >= n) thr[n] + (e - n) else { val i = e.toInt(); thr[i] + (thr[minOf(i + 1, n)] - thr[i]) * (e - i) }
+        } else if (r54Close) tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
             // (a lift slower than the curve: first-order, so the card pulls away at once; the critically damped form starts with
             // zero acceleration and sat nearly still for ~3 frames. Faster: critically damped, the throw carries on, then brakes.)
             else if (st.rb <= 1f) tau0 + el + (st.r0 - 1f) * st.warpT * (1f - kotlin.math.exp(-el / st.warpT))
@@ -1429,9 +1481,25 @@ object AppMotionHooks {
     private fun recordOffset(fd: android.view.Choreographer.FrameData): Long {
         val present = fd.preferredFrameTimeline.expectedPresentationTimeNanos - frameIntervalNs() / 2
         val off = present - fd.frameTimeNanos
-        if (off in 1_000_000L..100_000_000L) presentOffsetNs = off
+        if (off in 1_000_000L..100_000_000L) { presentOffsetNs = off; lastVsyncNs = fd.frameTimeNanos }
         return present
     }
+    /** r58c: the close thread's last vsync (frame time, ns): the frame grid for transactions the shell applies as soon as possible. */
+    @Volatile private var lastVsyncNs = 0L
+    @Volatile private var r58Cut = false
+    /** r58c: SurfaceFlinger's commit comes ~4 ms after the app vsync (r6): a transaction applied before it makes that vsync's frame. */
+    private const val COMMIT_NS = 4_000_000L
+    /** r58c: the frame time (ms) of the frame a transaction applied at [atNs] makes (first vsync v with v + COMMIT_NS > atNs); -1 unknown. */
+    private fun landMs(atNs: Long): Long {
+        val vs = lastVsyncNs; val iv = frameIntervalNs()
+        if (vs <= 0L || iv <= 0L || atNs - vs !in 0L..500_000_000L) return -1L
+        var k = (atNs - vs) / iv
+        while (vs + k * iv + COMMIT_NS <= atNs) k++
+        return (vs + k * iv) / 1_000_000L
+    }
+    /** r58d: grid lag (ms) of a transaction applied as soon as possible vs our timed frames: one frame (cg<ms> tunes it). */
+    @Volatile private var gridLagOverride = -1L
+    private fun gridLagMs(): Long = if (gridLagOverride >= 0L) gridLagOverride else (frameIntervalNs() / 1_000_000L)
     private fun probePresentOffset() {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - offsetProbeAt < 1000L) return
@@ -1492,7 +1560,7 @@ object AppMotionHooks {
             val now0 = nanos / 1_000_000L
             if (st.ended && st.tau >= com.omnipixel.shared.PillMotion.CLOSE_END_TAU + 30f + (if (oldLand) 0f else LAND_TAIL.toFloat())) {
                 // r20: landed, but a tap on an icon holds the home blur until the launch takes over (holdK).
-                if (holdActive(now0)) { homeBlur(holdK(now0), present, holdK(now0, true), homeBlurFade); again = true }
+                if (holdActive(now0)) { if (r57GapZoom || gap.let { it == null || it.done || it.picked != null }) homeBlur(holdK(now0), present, holdK(now0, true), homeBlurFade); again = true }
                 return@runCatching
             }
             if (XposedHelpers.callMethod(o, "isEnded") as Boolean && !st.earlyEnded) {
@@ -1542,6 +1610,9 @@ object AppMotionHooks {
                     // r55: a swipe-up's close has no leash of Pixel's for its first frame or two either (s14 n_slow: "tick skipped:
                     // leash=false", one held frame at the lift): the drag's leash is the same app surface.
                     if (st.leash == null && !r54Close) dragLeash?.takeIf { it.isValid && now - dragLastT in 0L..100L }?.let { st.leash = it }
+                    // r58c: no drag card at all (a hard flick lifted before Pixel built one; s17/r58b thd1, first gesture after a launcher
+                    // restart): the tick had nothing to draw on for 2-3 vsyncs (the same frame computed three times: a -59 0 0 start).
+                    if (st.leash == null && !r57Throw) recentsLeash?.takeIf { it.isValid && android.os.SystemClock.uptimeMillis() - recentsLeashAt < 5000L }?.let { st.leash = it }
                     val leash = st.leash
                     if (f != null && leash != null && !leash.isValid && st.earlyEnded) {
                         // r19: after the early end the app's leash is gone; only the face (and the home) move on.
@@ -1650,7 +1721,7 @@ object AppMotionHooks {
      * (coasting to rest) on the task's own surface, moves onto the recents leash when that transition starts, and the first
      * drag cards pick it up from there (pickupFor). A/B: debug.omnipixel.motion=nogap.
      */
-    private class Gap(val task: android.view.SurfaceControl, val taskId: Int, val at: Long, val t0: Long, val g0: FloatArray, val v: FloatArray, val blurK: Float) {
+    private class Gap(val task: android.view.SurfaceControl, val taskId: Int, val at: Long, val t0: Long, val g0: FloatArray, val v: FloatArray, val blurK: Float, val zoomK: Float = blurK) {
         @Volatile var recents: android.view.SurfaceControl? = null
         @Volatile var done = false
         /** r26: the pill went out with the launch's finish transaction. */
@@ -1728,7 +1799,7 @@ object AppMotionHooks {
         val dt = (lt - openPrevT).toFloat()
         val v = if (prev != null && dt in 4f..40f) FloatArray(4) { (last[it] - prev[it]) / dt } else FloatArray(4)
         if (gapOpen?.get() === l) return
-        val g = Gap(ts.first, ts.second, now, lt, last.copyOf(), v, maxOf(openBlurK, homeBlurK).coerceIn(0f, 1f))
+        val g = Gap(ts.first, ts.second, now, lt, last.copyOf(), v, maxOf(openBlurK, homeBlurK).coerceIn(0f, 1f), if (r57GapZoom) maxOf(openBlurK, homeBlurK).coerceIn(0f, 1f) else homeZoomZ.coerceIn(0f, 1f))
         synchronized(closeLock) {
             gap = g; gapOpen = java.lang.ref.WeakReference(l); openBlurOn = false
             // The pill moves from the launch's leash (which still holds the task until the launch is finished) onto the task's
@@ -1748,7 +1819,8 @@ object AppMotionHooks {
         if (!noShellGap) runCatching {
             (launcherRef?.get() as? android.content.Context)?.sendBroadcast(android.content.Intent(PillShell.ACTION_GAP)
                 .setPackage(com.omnipixel.shared.Ipc.SYSTEMUI_PKG).addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
-                .putExtra("task", ts.second).putExtra("at", now).putExtra("t0", lt).putExtra("g", last.copyOf()).putExtra("v", v))
+                .putExtra("task", ts.second).putExtra("at", now).putExtra("t0", lt).putExtra("g", last.copyOf()).putExtra("v", v)
+                .putExtra("vs", if (r58Cut) 0L else lastVsyncNs).putExtra("iv", frameIntervalNs()).putExtra("lag", gridLagMs()))
         }.onFailure { log("gap to shell: $it") }
         scheduleGapTick()
     }
@@ -1794,7 +1866,13 @@ object AppMotionHooks {
         gapTx(t, sc, g.geo(target))
         stamp(t, presentNs); t.apply()
         g.applied = target
-        homeBlur(g.blurK, presentNs)
+        // r58: the gap keeps the home's zoom where the cut found it (it used the blur's share: an open cut right after a tap that
+        // held a landing's zoom at 0.63 jumped to full zoom), and it is the only writer while a landing's hold is also live: the close
+        // tick's hold and the gap wrote 1.19x / 1.30x on alternate calls, every frame (s17/nh58 ld5 trace). A/B: r57gapzoom.
+        val up = android.os.SystemClock.uptimeMillis()
+        if (r57GapZoom) homeBlur(g.blurK, presentNs)
+        else if (holdActive(up)) homeBlur(maxOf(g.blurK, holdK(up)), presentNs, maxOf(g.zoomK, holdK(up, true)))
+        else homeBlur(g.blurK, presentNs, g.zoomK)
         if (trace()) log("trace gap +${target - g.t0} on=${if (g.recents != null) "recents" else "task"} w=${g.geo(target)[0].toInt()}")
     }
     /** The task surface back to its own state (the recents leash, or nothing, carries the pill). */
@@ -1812,7 +1890,9 @@ object AppMotionHooks {
         removeHomeBlur()
     }
     /** Binder thread, the swipe's recents transition starting: the pill moves from the task's surface to the recents leash. */
-    private fun gapToRecents(apps: Array<*>) {
+    private fun noHomeIn(apps: Array<*>, walls: Array<*>?): Boolean = walls.isNullOrEmpty() && apps.isNotEmpty() &&
+        apps.none { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(true) }
+    private fun gapToRecents(apps: Array<*>, walls: Array<*>?) {
         val g = gap ?: return
         synchronized(closeLock) {
             if (g.done || g.recents != null) return
@@ -1822,6 +1902,14 @@ object AppMotionHooks {
             if (!L.isValid) return
             val t = android.view.SurfaceControl.Transaction()
             resetTask(t, g.task)
+            // r58: no home and no wallpaper in this recents start (see the no-home finish below): the pill would sit on black until
+            // the gesture is finished back to the app. The app stays full screen (PillShell leaves it so in the start, too).
+            if (!blackOk && noHomeIn(apps, walls)) {
+                resetTask(t, L); t.setAlpha(L, 1f); t.apply()
+                g.done = true; if (gap === g) gap = null
+                if (trace()) log("trace gap: recents start has no home: app left full screen")
+                return
+            }
             gapTx(t, L, g.geo(maxOf(android.os.SystemClock.uptimeMillis(), g.applied)))
             // The recents start hides the home task until the launcher shows it again (a frame of bare, sharp wallpaper
             // around the pill, s5b/g1 1570-1581; stock never shows it: the app is full screen then).
@@ -2900,6 +2988,8 @@ object AppMotionHooks {
         var dvw = 0f; var dvx = 0f; var dvy = 0f
         /** r55: the clock's speed at the lift (x the curve's) and its relaxation time. */
         var r0 = 1f; var warpT = 62f; var rb = 1f
+        /** r58: a hard flick's clock (tau per ms after the lift, up to the curve's fastest point; 1x after it), or null. */
+        var throwTau: FloatArray? = null
         var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
         /** r19: Pixel's close was ended early (the face flies on by itself) and the home icon it lands on, hidden till then. */
         @Volatile var forceFace = false
@@ -2932,6 +3022,16 @@ object AppMotionHooks {
     private val FLING_K get() = flingK
     @Volatile private var flingK = 1f
     private const val FLING_CATCH_MS = 20f
+    /** r58: a hard flick's throw speed (card width px/ms): linear to THROW_V, then easing to THROW_VMAX (~100 px a 90 Hz frame). */
+    private const val THROW_V = 7f
+    private const val THROW_VMAX = 9.5f
+    /** r58b: the throw is reached from the card's own speed in ~12 ms (20 left a hard flick's peak below a normal flick's). */
+    private const val THROW_CATCH_MS = 12f
+    private const val THROW_START = 0.5f
+    @Volatile private var r57Throw = false
+    @Volatile private var r57GapZoom = false
+    @Volatile private var recentsLeash: android.view.SurfaceControl? = null
+    @Volatile private var recentsLeashAt = 0L
     /** r55d: A/B r55c's rate caps (debug.omnipixel.motion=r55crate); rc<x> = the carried rate's asymptote (default 1.8). */
     @Volatile private var r55cRate = false
     @Volatile private var rateCap = 1.8f
@@ -3234,6 +3334,7 @@ object AppMotionHooks {
             // r57 feel (see PillMotion.overshootK / softTail, pushScale)
             com.omnipixel.shared.PillMotion.overshootK = s.firstOrNull { it.startsWith("os") }?.drop(2)?.toFloatOrNull()?.let { it / 1000f }?.coerceIn(0f, 0.05f) ?: 0f
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
+            r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
         }
         return traceOn

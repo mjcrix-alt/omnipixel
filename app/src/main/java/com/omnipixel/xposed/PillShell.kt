@@ -36,7 +36,7 @@ object PillShell {
     /** The launcher's coasting constant for the cut open's pill (AppMotionHooks GAP_TAU). */
     private const val GAP_TAU = 18f
 
-    private class Pending(val task: Int, val at: Long, val t0: Long, val g: FloatArray, val v: FloatArray)
+    private class Pending(val task: Int, val at: Long, val t0: Long, val g: FloatArray, val v: FloatArray, val vs: Long = 0L, val iv: Long = 0L, val lag: Long = 0L)
     @Volatile private var pending: Pending? = null
     /** The start transaction of the recents transition being started, and what to add to it. */
     @Volatile private var armed: Any? = null
@@ -105,12 +105,24 @@ object PillShell {
         synchronized(this) { task = armedTask ?: run { log("gap: task ${pd.task} not in the recents start"); return }; homes = armedHome.toList() }
         pending = null
         if (!task.isValid) return
+        // r58: a recents start with no home and no wallpaper (a swipe right after a tap that cut a landing, s15/ch ld2/ld4): there
+        // is nothing behind the pill but black (1-3 black frames before the launcher finishes the gesture back to the app). Leave
+        // the app full screen as the shell set it: the launcher returns to it anyway.
+        if (homes.isEmpty() && recentsWall == null) { log("gap: task ${pd.task} recents start has no home: app left full screen"); return }
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         // The start transaction goes out at once (~1.5 vsyncs to the glass) while the launcher's pill frames are stamped ~3 vsyncs
         // ahead: r57 takes the pill at NOW (it took now + 8 ms: a jump ahead at the cut).
         val now = android.os.SystemClock.uptimeMillis()
-        val e = (now - pd.t0).toFloat()
+        // r58c: on the launcher's frame grid: the pill of the frame this start transaction makes (first vsync whose compositor commit,
+        // ~4 ms after it, is still ahead), the same pill the launcher's gap tick draws for it; at "now" it was up to a frame off.
+        val nowNs = System.nanoTime()
+        val land = if (pd.vs > 0L && pd.iv in 4_000_000L..40_000_000L && nowNs - pd.vs in 0L..500_000_000L) {
+            var k = (nowNs - pd.vs) / pd.iv
+            while (pd.vs + k * pd.iv + 4_000_000L <= nowNs) k++
+            (pd.vs + k * pd.iv) / 1_000_000L - pd.lag
+        } else now
+        val e = (land - pd.t0).toFloat()
         // (r56: before the open's last frame time - it was drawn a vsync ahead - the pill is extrapolated back, not held)
         val k = if (e < 0f) e else GAP_TAU * (1f - kotlin.math.exp(-e / GAP_TAU))
         val d = 1f - 0.16f * (e / 200f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
@@ -160,7 +172,7 @@ object PillShell {
                     val g = i.getFloatArrayExtra("g") ?: return; val v = i.getFloatArrayExtra("v") ?: return
                     if (g.size < 5 || v.size < 4) return
                     val at = i.getLongExtra("at", 0L)
-                    pending = Pending(i.getIntExtra("task", -1), at, i.getLongExtra("t0", 0L), g, v)
+                    pending = Pending(i.getIntExtra("task", -1), at, i.getLongExtra("t0", 0L), g, v, i.getLongExtra("vs", 0L), i.getLongExtra("iv", 0L), i.getLongExtra("lag", 0L))
                     log("gap state for task ${i.getIntExtra("task", -1)}, ${android.os.SystemClock.uptimeMillis() - at} ms after the cut")
                 }
             }, IntentFilter(ACTION_GAP), null, android.os.Handler(th.looper), Context.RECEIVER_EXPORTED)
