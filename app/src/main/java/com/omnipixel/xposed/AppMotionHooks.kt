@@ -1140,11 +1140,17 @@ object AppMotionHooks {
         // The home icon this lands on: its drawable becomes the pill's face, its tile sets the end size.
         if (!st.iconTried) {
             st.iconTried = true
+            mainHandler.removeCallbacks(prepareFaceLater); closeSeenAt = android.os.SystemClock.uptimeMillis()
             val pf = preparedFace
             if (pf != null && kotlin.math.abs(pf.first.centerX() - target.centerX()) < target.width() / 2f &&
                 kotlin.math.abs(pf.first.centerY() - target.centerY()) < target.height() / 2f && pf.second.sc?.isValid == true) {
                 st.icon = pf.second; preparedFace = null
             } else {
+                // r56f (stress chains s15/st: a hidden "OmniPixel pill icon" layer was left over after 8 of 12 chains): a face
+                // prepared for another target, or prepared after a short open had already closed, is dropped here, and a pending
+                // prepare is cancelled (it would make a face for an app that is no longer open).
+                mainHandler.removeCallbacks(prepareFaceLater)
+                if (pf != null) { preparedFace = null; pf.second.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } } }
                 if (trace()) log("trace face not prepared: pf=${pf?.first} valid=${pf?.second?.sc?.isValid} target=$target last=$lastOpenIcon")
                 val n0 = System.nanoTime()
                 closeIcon(target) { st.icon = it }
@@ -2611,7 +2617,11 @@ object AppMotionHooks {
     // r52: the close's landing face is built ~650 ms after the open's first pill frame (pillGeometry). The launch listener's
     // prog >= 1 call that used to schedule it never came on the 7a: every close in the s12/s13 traces said face=pending, so
     // closeIcon ran on the main thread in the close's first step (2.5-4.5 ms right at the release). A/B: lateface.
+    /** r56f: uptime of the last open's first pill frame / the last close's start: no face is prepared for an app already closed. */
+    @Volatile private var openSeenAt = 0L
+    @Volatile private var closeSeenAt = 0L
     private fun prepareFace() {
+        if (closeSeenAt >= openSeenAt) { if (trace()) log("trace prepareFace skipped: closed since the open"); return }
         val r = lastOpenIcon ?: return
         val old = preparedFace
         if (old != null && kotlin.math.abs(old.first.centerX() - r.centerX()) < 8f && kotlin.math.abs(old.first.centerY() - r.centerY()) < 8f &&
@@ -2740,7 +2750,7 @@ object AppMotionHooks {
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f, prepareRim = true)
         }
-        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); if (!lateFace) { mainHandler.removeCallbacks(prepareFaceLater); val ok = mainHandler.postDelayed(prepareFaceLater, 650L); if (trace()) log("trace prepareFace posted ok=$ok") }; runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
+        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); openSeenAt = android.os.SystemClock.uptimeMillis(); if (!lateFace) { mainHandler.removeCallbacks(prepareFaceLater); val ok = mainHandler.postDelayed(prepareFaceLater, 650L); if (trace()) log("trace prepareFace posted ok=$ok") }; runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
