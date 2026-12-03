@@ -1015,6 +1015,18 @@ object AppMotionHooks {
                 log("trace proxy ev ${e.actionMasked} ${e.x.toInt()},${e.y.toInt()} views=${p.args[1]} result=${p.result} state=${runCatching { XposedHelpers.getIntField(p.thisObject, "mTouchDispatchState") }.getOrNull()} proxyCtl=${cls("mProxyTouchController")} activeCtl=${cls("mActiveController")} t=${e.eventTime % 100000}")
             })
         }
+        safely("fingerTrack") {
+            // r65: the finger of a swipe up from an app (screen coordinates), for the drag card that follows it (fingerRect).
+            val oc = XposedHelpers.findClass("com.android.quickstep.inputconsumers.OtherActivityInputConsumer", cl)
+            XposedBridge.hookAllMethods(oc, "onMotionEvent", before { p ->
+                val e = p.args.firstOrNull() as? android.view.MotionEvent ?: return@before
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { fDownX = e.rawX; fDownY = e.rawY; fX = e.rawX; fY = e.rawY; fIsDown = true }
+                    android.view.MotionEvent.ACTION_MOVE -> { fX = e.rawX; fY = e.rawY }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { fX = e.rawX; fY = e.rawY; if (fIsDown) fUpAt = android.os.SystemClock.uptimeMillis(); fIsDown = false }
+                }
+            })
+        }
         safely("touchTrace") {
             // Trace only: where a tap during/after a close goes (the drag layer gets it? which controller takes it?).
             XposedHelpers.findAndHookMethod(android.app.Activity::class.java, "dispatchTouchEvent", android.view.MotionEvent::class.java, object : XC_MethodHook() {
@@ -1118,11 +1130,13 @@ object AppMotionHooks {
             if (!showSide && Motion.appMotion) hideSideCards(5000L) }
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
-        val r = android.graphics.RectF(crop); m.mapRect(r)
+        val rPx = android.graphics.RectF(crop); m.mapRect(rPx)
         val pm = com.omnipixel.shared.PillMotion
+        // r65: the card follows the finger (fingerRect), not Pixel's own card
+        val r = fingerRect(rPx, SW, SH) ?: rPx
         // r20: an open cut short by this swipe: the card picks the pill up where the open left it (Gap), the offset fading out.
         val pk = pickupFor(r, SW, SH, if (inFrame) frameMs() else android.os.SystemClock.uptimeMillis())
-        if (r.width() >= SW * 0.995f && pk == null) return
+        if (rPx.width() >= SW * 0.995f && pk == null) return
         // r59: finger-up before any card was shown in a frame (cold first gesture, very fast flick): Pixel's out-of-frame build is its
         // start rect (~0.88 wide); the app is still full screen, and the close now starts from there (closeStep fromFull). A/B: r58tick.
         if (!inFrame && !cardShown() && pk == null && !r58Tick) {
@@ -3352,6 +3366,35 @@ object AppMotionHooks {
     @Volatile private var rateCap = 1.8f
     private fun boostCap(r: Float): Float = if (r <= 1.3f) r else 1.3f + (rateCap - 1.3f) * (1f - kotlin.math.exp(-(r - 1.3f) / (rateCap - 1.3f).coerceAtLeast(0.05f)))
     @Volatile private var closeFlingV: android.graphics.PointF? = null
+    @Volatile private var fDownX = 0f; @Volatile private var fDownY = 0f; @Volatile private var fX = 0f; @Volatile private var fY = 0f
+    @Volatile private var fIsDown = false; @Volatile private var fUpAt = 0L
+    /** r65: off with r64drag (Pixel's card); dsh<pct> = how fast the card shrinks with the finger's travel (x the screen height). */
+    @Volatile private var r64Drag = false
+    @Volatile private var dragShrink = 1.1f
+    /**
+     * r65 (owner: "when swiping home the animation should follow the finger and the icon should be flung with your finger rather
+     * than shrinking down into the app icon like the ice universe video"). Pixel's swipe-up card hardly moves or shrinks with the
+     * finger (s23/r: ~0.85 wide, bottom near the screen's while the finger was at ~0.68 H). Ice Universe's (s23 iceflick sheet)
+     * shrinks with the finger's travel (~1 - 1.1 d / H wide), its bottom edge stays at the fingertip and it moves sideways with it.
+     * The drag card is now that: width SW (1 - dragShrink d / SH) (soft floor 0.30), bottom edge at the screen's bottom minus 0.95 d,
+     * centre x following the finger's sideways travel. A mostly sideways swipe (quick switch: the incoming card sits next to
+     * Pixel's) and the time after the finger lifts without a close (recents, back to the app) hand back to Pixel's card (150 ms).
+     */
+    private fun fingerRect(px: android.graphics.RectF, SW: Float, SH: Float): android.graphics.RectF? {
+        if (r64Drag || fUpAt == 0L && !fIsDown) return null
+        val upK = if (fIsDown) 0f else smooth01((android.os.SystemClock.uptimeMillis() - fUpAt) / 150f)
+        if (upK >= 1f) return null
+        val d = (fDownY - fY).coerceAtLeast(0f); val dx = fX - fDownX
+        val pm = com.omnipixel.shared.PillMotion
+        val wf = pm.softMax(1f - dragShrink * d / SH, 0.30f, 0.06f).coerceIn(0.05f, 1f)
+        val w = SW * wf; val h = w * pm.dragAspect(SW, SH)
+        val cy = SH - 0.95f * d - h / 2f; val cx = SW / 2f + dx
+        val b = maxOf(upK, smooth01((kotlin.math.abs(dx) - d - 40f) / 160f))
+        val ww = w + (px.width() - w) * b
+        val ccx = cx + (px.centerX() - cx) * b; val ccy = cy + (px.centerY() - cy) * b
+        val hh = ww * px.height() / px.width().coerceAtLeast(1f)
+        return android.graphics.RectF(ccx - ww / 2f, ccy - hh / 2f, ccx + ww / 2f, ccy + hh / 2f)
+    }
     /** r65 thrown close (closeStep0): off with r64close; ctp<tau> = the centre spring's time (size-clock ms), ctv<ms> = the throw's decay. */
     @Volatile private var r64Close = false
     @Volatile private var flingTp = 30f
@@ -3709,7 +3752,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.1f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
