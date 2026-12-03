@@ -2053,7 +2053,7 @@ object LockScreen {
 /** Something the bar shows. */
 sealed class BarItem(val id: String) {
     class Act(val a: LiveActivity) : BarItem(a.id)
-    class Charge(val level: Int, val fast: Boolean, val full: Boolean, val watts: Float?, val etaMs: Long) : BarItem("charging")
+    class Charge(val level: Int, val fast: Boolean, val full: Boolean, val watts: Float?, val etaMs: Long, val paused: Boolean = false) : BarItem("charging")
     class Ev(val e: com.omnipixel.hypercapsule.IslandEvent) : BarItem("event-${e.seq}")
     /** Pixel's Now Playing: a recognised song, or the "See what's playing" offer. */
     class Song(val title: String, val artist: String?, val searching: Boolean, val offer: Boolean,

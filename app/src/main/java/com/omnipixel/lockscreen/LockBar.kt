@@ -717,7 +717,7 @@ private fun EventContent(ev: BarItem.Ev, px: (Float) -> Dp, sp: (Float) -> TextU
 }
 
 private fun chargeLines(ch: BarItem.Charge): Pair<String, String> {
-    val state = when { ch.full -> "Charged"; ch.fast -> "Fast charging"; else -> "Charging" }
+    val state = when { ch.full -> "Charged"; ch.paused -> "Not charging"; ch.fast -> "Fast charging"; else -> "Charging" }
     val w = ch.watts?.let { if (it >= 10f) "${it.roundToInt()} W" else "%.1f W".format(it) } ?: "—"
     val eta = if (!ch.full && ch.etaMs > 0) {
         val min = (ch.etaMs / 60_000).toInt()
@@ -728,9 +728,10 @@ private fun chargeLines(ch: BarItem.Charge): Pair<String, String> {
 
 /** The capsule's short form (it is only 490 px wide): "Fast charging" / "Full in 1 h 3 min". */
 private fun chargeBarLines(ch: BarItem.Charge): Pair<String, String> {
-    val state = when { ch.full -> "Charged"; ch.fast -> "Fast charging"; else -> "Charging" }
+    val state = when { ch.full -> "Charged"; ch.paused -> "Not charging"; ch.fast -> "Fast charging"; else -> "Charging" }
     val sub = when {
         ch.full -> "Battery full"
+        ch.paused -> "Plugged in"
         ch.etaMs > 0 -> (ch.etaMs / 60_000).toInt().let { min -> "Full in " + if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min" }
         else -> ch.watts?.let { if (it >= 10f) "${it.roundToInt()} W" else "%.1f W".format(it) } ?: "Plugged in"
     }

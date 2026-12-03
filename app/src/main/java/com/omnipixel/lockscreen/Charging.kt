@@ -37,6 +37,7 @@ internal object Charging {
     fun bouncing() = SystemClock.uptimeMillis() - lastBounceAt < 2_000L || (unpluggedAt != 0L && SystemClock.uptimeMillis() - unpluggedAt < BOUNCE_MS && !plugged)
     private val samples = ArrayDeque<Pair<Long, Float>>()
     private var watts: Float? = null
+    private var paused = false
     private var eta = -1L
     private var lastRaw = "?"
 
@@ -58,9 +59,13 @@ internal object Charging {
         val wasPlugged = if (first) p else plugged
         seenFirst = true
         if (first && p) { pluggedAt = SystemClock.uptimeMillis() - PLUG_MS; main.removeCallbacks(poll); main.post(poll) }
-        val changed = p != plugged || lv != level || (st == BatteryManager.BATTERY_STATUS_FULL) != full
+        val changed = p != plugged || lv != level || (st == BatteryManager.BATTERY_STATUS_FULL) != full ||
+            (p && st == BatteryManager.BATTERY_STATUS_NOT_CHARGING) != paused
         plugged = p; level = lv; full = st == BatteryManager.BATTERY_STATUS_FULL || (p && lv >= 100)
-        fast = p && runCatching { SystemEventsSource.isFastCharging(ctx!!) }.getOrDefault(false)
+        // Plugged in but not charging (a charge limit / adaptive hold, a weak port): not "fast", and the bar says so
+        // (it showed "Fast charging · 0.0 W" on a laptop port at 99 %).
+        paused = p && st == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+        fast = p && !paused && runCatching { SystemEventsSource.isFastCharging(ctx!!) }.getOrDefault(false)
         val now = SystemClock.uptimeMillis()
         if (!p && wasPlugged) unpluggedAt = now
         // A cable / port that drops power every few seconds (seen on the owner's laptop port at 97 %: USB
@@ -112,7 +117,7 @@ internal object Charging {
 
     fun justPlugged() = plugged && SystemClock.uptimeMillis() - pluggedAt < PLUG_MS
 
-    fun item(): BarItem.Charge? = if (!plugged) null else BarItem.Charge(level, fast && !full, full, watts, eta)
+    fun item(): BarItem.Charge? = if (!plugged) null else BarItem.Charge(level, fast && !full, full, watts?.takeIf { it >= 0.1f }, eta, paused && !full)
 
     fun debug() = "plugged=$plugged level=$level fast=$fast full=$full raw=$lastRaw W=${watts?.let { "%.1f".format(it) }} eta=$eta"
 
