@@ -1596,7 +1596,7 @@ object AppMotionHooks {
             val now = fd.frameTimeNanos / 1_000_000L
             val t0 = openTickT0
             // Past the curve's end (and a frame): Pixel's own end state takes over.
-            if (now - t0 > com.omnipixel.shared.PillMotion.OPEN_SPAN_MS.toLong() + 12L) return@runCatching
+            if (now - t0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() + 12L) return@runCatching
             // A swipe or a close took the app over mid-open: hands off.
             if (dragCardSince > t0 || closeStartedAt > openTickFrom || gapOpen?.get() === l) return@runCatching
             again = true
@@ -1710,7 +1710,7 @@ object AppMotionHooks {
         // r55d: cut before the open's first pill frame: the gap starts from that first frame's geometry, at rest.
         val pd = pendOpen?.takeIf { !noPreGap && now - it.at < 400L && it.l.get() != null && it.l.get() !== openTickL?.get() && it.leash.isValid }
         val l = pd?.l?.get() ?: openTickL?.get() ?: return
-        if (pd == null && now - openTickT0 > com.omnipixel.shared.PillMotion.OPEN_SPAN_MS.toLong() - 20L) return
+        if (pd == null && now - openTickT0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() - 20L) return
         val last = pd?.g ?: openLast ?: return
         val lt = if (pd != null) now else openLastT
         if (now - lt > 60L) return
@@ -2127,7 +2127,7 @@ object AppMotionHooks {
             // Distance from the pill's edge, in screen widths.
             val gx = (kotlin.math.abs(dx) - hw).coerceAtLeast(0f); val gy = (kotlin.math.abs(dy) - hh).coerceAtLeast(0f)
             val gap = kotlin.math.sqrt(gx * gx + gy * gy) / sw
-            val f = if (amount <= 0.001f) 0f else pm.pushAt(gap) * amount
+            val f = if (amount <= 0.001f) 0f else pm.pushAt(gap) * amount * pushScale
             val len = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
             v.translationX = dx / len * pm.PUSH * sw * f
             v.translationY = dy / len * pm.PUSH * sw * f
@@ -2724,9 +2724,21 @@ object AppMotionHooks {
             // S follows from the offset itself; both axes must agree, else it's a real offset.
             val ww = win.width().toFloat(); val hh = win.height().toFloat()
             val sx = if (ww > 0f) 1f - 2f * o[0] / ww else 1f; val sy = if (hh > 0f) 1f - 2f * o[1] / hh else 1f
-            if (!oldIconZoom && sx > 1.002f && sx < 1.6f && kotlin.math.abs(sx - sy) < 0.01f) {
-                val s = (sx + sy) / 2f
-                icon.set(o[0] + icon.left * s, o[1] + icon.top * s, o[0] + icon.right * s, o[1] + icon.bottom * s)
+            // r57: the zoom the home has on screen NOW from a hold / a still-flying close (not this open's own zoom, whose
+            // path is tuned): a dock tap ~370 ms after a flick started its pill from the unzoomed slot, ~45 px off the zoomed
+            // icon and clamped at the screen bottom (s15 notes). The click-time offset (r30) only knows the zoom at the click;
+            // the hold keeps zooming in after it. A/B: debug.omnipixel.motion=r56anchor.
+            val sNow = if (oldIconZoom || r56Anchor) 1f else run { val nowU = android.os.SystemClock.uptimeMillis()
+                val flying = flyingClose && nowU - lastCloseFrame < 120L
+                1f + Motion.HOME_ZOOM * maxOf(holdK(nowU, true), if (flying) homeZoomZ else 0f).coerceIn(0f, 1f) }
+            val r30 = !oldIconZoom && sx > 1.002f && sx < 1.6f && kotlin.math.abs(sx - sy) < 0.01f
+            if (r30 || sNow > 1.002f) {
+                val s = maxOf(if (r30) (sx + sy) / 2f else 1f, sNow)
+                // drag-layer coords = unzoomed screen coords when the origin carries the zoom (r30); else the plain offset first
+                val bx = if (r30) 0f else o[0].toFloat(); val by = if (r30) 0f else o[1].toFloat()
+                val ox = ww / 2f * (1f - s); val oy = hh / 2f * (1f - s)
+                icon.set(ox + (icon.left + bx) * s, oy + (icon.top + by) * s, ox + (icon.right + bx) * s, oy + (icon.bottom + by) * s)
+                if (trace() && l !in pillT0) log("trace open anchor s=${"%.3f".format(s)} r30=$r30 sNow=${"%.3f".format(sNow)} icon=$icon")
             } else icon.offset(o[0].toFloat(), o[1].toFloat())
         }
         if (win.width() <= 0 || win.height() <= 0 || icon.width() <= 0f) return null
@@ -2756,12 +2768,14 @@ object AppMotionHooks {
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
         // that frame gradually over the first ~120 ms (a jump of a whole frame at once read as a stutter).
         val el = (now - t0).toFloat().let { e -> val k = (e / 120f).coerceIn(0f, 1f); e + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS * k * k * (3f - 2f * k) }
-        val u = (el / com.omnipixel.shared.PillMotion.OPEN_SPAN_MS).coerceIn(0f, 1f)
+        val u = (el / com.omnipixel.shared.PillMotion.openEndMs).coerceIn(0f, 1f)
         val pm = com.omnipixel.shared.PillMotion
         val W = win.width().toFloat(); val H = win.height().toFloat()
         // Absolute screen fractions (never smaller than the icon), centre gliding from the icon to the screen's.
-        var w = (W * pm.openW(el)).coerceAtMost(W)
-        var h = (H * pm.openH(el)).coerceAtMost(H)
+        // (r57: os<permille> lets the card grow a little past full size and settle back)
+        val wMax = if (pm.overshootK > 0f) W * 1.05f else W; val hMax = if (pm.overshootK > 0f) H * 1.05f else H
+        var w = (W * pm.openW(el)).coerceAtMost(wMax)
+        var h = (H * pm.openH(el)).coerceAtMost(hMax)
         val c = pm.openC(el)
         var cx0 = icon.centerX() + (win.exactCenterX() - icon.centerX()) * c
         var cy0 = icon.centerY() + (win.exactCenterY() - icon.centerY()) * c
@@ -2801,7 +2815,7 @@ object AppMotionHooks {
         // centre dead for a few frames, then let it go (a kink in its path).
         fun softClamp(v: Float, lo: Float, hi: Float, k: Float): Float {
             val pm2 = com.omnipixel.shared.PillMotion
-            if (hi <= lo) return lo
+            if (hi <= lo) return (lo + hi) / 2f  // (r57: a card past full size stays centred)
             // The blend narrows with the room left, so a full-screen pill sits exactly centred.
             val ke = minOf(k, (hi - lo) * 0.5f).coerceAtLeast(0.001f)
             return pm2.softMin(pm2.softMax(v, lo, ke), hi, ke)
@@ -3047,7 +3061,11 @@ object AppMotionHooks {
         val e = (now - at).toFloat().coerceAtLeast(0f)
         val z = zoom && !oldHoldZoom
         val from = if (z) holdFromZ else holdFromK
-        val up = from + (1f - from) * smooth01(e / (if (z) 140f else 90f))
+        // r57: the hold KEEPS the level the home had at the tap; it no longer raises it to full. A dock tap ~370 ms after a flick
+        // (close landed: k 0, zoom 0) zoomed the home 1.0 -> 1.3x and blurred it fully in the ~130 ms BEFORE the pill appeared:
+        // the dock slid off the bottom of the screen and the pill rose from the screen edge (s16/dk/old1_sheet.jpg). The open's
+        // own blur and zoom take over from the held level (max). A/B: debug.omnipixel.motion=r56hold.
+        val up = if (r56Hold) from + (1f - from) * smooth01(e / (if (z) 140f else 90f)) else from
         val oa = holdOpenAt
         // The launch's own blur is full ~80 ms after its first frame; until then the hold covers it.
         // r30: since r20 the open's own blur and zoom reach full only at ~270 / 300 ms (OPEN_BLUR / OPEN_ZOOM): letting go at
@@ -3181,6 +3199,12 @@ object AppMotionHooks {
     @Volatile private var noShellGap = false
     /** A/B (debug.omnipixel.motion=elfade): r20/r21's close blur/zoom by ms after release, drag zoom = blur. */
     @Volatile private var tauFadeOff = false
+    /** A/B (r57): r56anchor = the open's start rect ignores the hold's / flying close's current home zoom. */
+    @Volatile private var r56Anchor = false
+    /** A/B (r57): r56hold = a tap during a landing raises the home blur / zoom to full before the launch (r20..r56). */
+    @Volatile private var r56Hold = false
+    /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
+    @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - traceAt > 1000L) {
@@ -3196,6 +3220,11 @@ object AppMotionHooks {
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
             lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; noPreGap = "nopregap" in s; keepBlur = "keepblur" in s; r55cRate = "r55crate" in s; rateCap = s.firstOrNull { it.startsWith("rc") }?.drop(2)?.toFloatOrNull()?.coerceIn(1.3f, 4.5f) ?: 1.8f; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
             com.omnipixel.shared.PillMotion.r55Shape = "r55shape" in s; r55Gap = "r55gap" in s; anySlot = "anyslot" in s; blackOk = "blackok" in s
+            r56Anchor = "r56anchor" in s; r56Hold = "r56hold" in s
+            // r57 feel (see PillMotion.overshootK / softTail, pushScale)
+            com.omnipixel.shared.PillMotion.overshootK = s.firstOrNull { it.startsWith("os") }?.drop(2)?.toFloatOrNull()?.let { it / 1000f }?.coerceIn(0f, 0.05f) ?: 0f
+            com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
+            pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
         }
         return traceOn
     }

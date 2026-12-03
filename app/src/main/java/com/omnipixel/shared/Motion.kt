@@ -437,9 +437,38 @@ object PillMotion {
     /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
     const val OPEN_LEAD_MS = 11f
     /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
-    fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * openSpring(ms, OPEN_TAU_W, 0f)
-    fun openH(ms: Float) = if (r50Open) dense(OH, openWarp(ms)) else OH0 + (1f - OH0) * openSpring(ms, OPEN_TAU_H, OPEN_V0_H)
-    fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms)) else OC0 + (1f - OC0) * openSpring(ms, OPEN_TAU_W, 0f)
+    fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * (openSpring(tailWarp(ms), OPEN_TAU_W, 0f) + overshoot(ms))
+    fun openH(ms: Float) = if (r50Open) dense(OH, openWarp(ms)) else OH0 + (1f - OH0) * (openSpring(tailWarp(ms), OPEN_TAU_H, OPEN_V0_H) + overshoot(ms))
+    fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms)) else OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
+    /**
+     * r57 (Session 16) feel experiments for the "rigid" open, A/B via debug.omnipixel.motion:
+     * - DEFAULT since r57 (A/B r56tail = the old 340 ms arrival), ICE's long arrival: Ice Universe's app content, measured relative to its final frame (s16/cfit.py on 7.93-8.12 s,
+     *   from its first pill frame 7.682), is .94 wide @+264, .954 @+296, .964 @+313, .972 @+329, .98 @+346, .99 @+400, 1.0 @+432:
+     *   the last ~6% takes ~170 ms. Ours (r56, s15/v2/pnew_o1): .948 @+245, .972 @+268, .99 @+289, 1.0 @+323: ~80 ms, i.e. it
+     *   arrives and stops. With soft the open's clock runs at half speed from ~+200 ms (eased in over 170..230, back to full over
+     *   330..400): .94 @+264, .955 @+296, .964 @+313, .972 @+329, .997 @+400, ends at ~+423. ICE's card corner (s16/ice_corner.jpg)
+     *   reaches the screen corner at ~+310-320 the same slow way.
+     * - os<permille> (experiment, not ICE: its content approaches 1.0 from below): the size runs 1.18x faster and gets one
+     *   smooth bump of about that many thousandths past full size (os10 ~ 1%), peaking ~+300 ms, settled by +400 (no wobble).
+     */
+    @Volatile @JvmStatic var overshootK = 0f
+    @Volatile @JvmStatic var softTail = true
+    /** The open's last moment (ms after its first frame): OPEN_SPAN_MS, or later with [softTail] / an overshoot. */
+    val openEndMs: Float get() = if (r50Open) OPEN_SPAN_MS else if (overshootK > 0f) 400f else if (softTail) 422.5f else OPEN_SPAN_MS
+    /** Integral of a smoothstep ramp from 0 to [x] (x in ramp lengths), continued linearly past the ramp. */
+    private fun rampInt(x: Float): Float = if (x <= 0f) 0f else if (x < 1f) x * x * x - x * x * x * x / 2f else 0.5f + (x - 1f)
+    private fun tailWarp(ms: Float): Float {
+        if (overshootK > 0f) return ms * 1.18f
+        if (!softTail) return ms
+        return ms - 0.5f * 60f * rampInt((ms - 170f) / 60f) + 0.5f * 70f * rampInt((ms - 330f) / 70f)
+    }
+    /** A smooth bump (zero at +200 ms and at the end, peak half way: ~+300 ms) on top of the faster base: past full size. */
+    private fun overshoot(ms: Float): Float {
+        if (overshootK <= 0f) return 0f
+        val end = openEndMs
+        val x = ((ms - 200f) / (end - 200f)).coerceIn(0f, 1f)
+        return overshootK * 16f * x * x * (1f - x) * (1f - x)
+    }
     /**
      * r54 (Session 13, owner: "it expands in two stages... moves out of the icon and then changes path to fill the display; not
      * smooth and not dynamic"). Traced (s13/open/o_ph1): the centre (OC) had done ~60% of its way by +67 ms while the width had
@@ -472,7 +501,7 @@ object PillMotion {
         return (springRaw(u * T, tau, v0) + rest * u * u * (3f - 2f * u) - vT * u * u * (u - 1f)).coerceIn(0f, 1f)
     }
     /** The open's size progress (width) at [ms]: the corners let go over its last stretch (r54). */
-    fun openProgress(ms: Float): Float = if (r50Open) ((dense(OW, openWarp(ms)) - 0.197f) / 0.803f).coerceIn(0f, 1f) else openSpring(ms, OPEN_TAU_W, 0f)
+    fun openProgress(ms: Float): Float = if (r50Open) ((dense(OW, openWarp(ms)) - 0.197f) / 0.803f).coerceIn(0f, 1f) else openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
     /**
      * r22 side-by-side (s6c/sbs_oa/ob.jpg, aligned on the pill's first frame): the reference is ~.93 wide by ~+200 and full,
      * square, by ~+255; ours crept from ~.85 @+204 to full ~+290 with round corners until ~+395 (it read as hovering near full
