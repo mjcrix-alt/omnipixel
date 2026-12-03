@@ -1785,6 +1785,7 @@ object AppMotionHooks {
         openTickL = java.lang.ref.WeakReference(l); openTickT0 = t0; openTickApplied = -1L
         openLast = null; openPrev = null; gap = null
         openTickFrom = android.os.SystemClock.uptimeMillis()
+        if (trace()) log("trace open tick start t0=${t0 % 100000} scheduled=${openTickScheduled.get()}")
         scheduleOpenTick()
     }
     private fun scheduleOpenTick() {
@@ -1800,16 +1801,16 @@ object AppMotionHooks {
             val now = fd.frameTimeNanos / 1_000_000L
             val t0 = openTickT0
             // Past the curve's end (and a frame): Pixel's own end state takes over.
-            if (now - t0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() + 12L) return@runCatching
+            if (now - t0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() + 12L) { if (trace()) log("trace open tick end +${now - t0}"); return@runCatching }
             // A swipe or a close took the app over mid-open: hands off.
-            if (dragCardSince > t0 || closeStartedAt > openTickFrom || gapOpen?.get() === l) return@runCatching
+            if (dragCardSince > t0 || closeStartedAt > openTickFrom || gapOpen?.get() === l) { if (trace()) log("trace open tick off: drag=${dragCardSince > t0} close=${closeStartedAt > openTickFrom} gap=${gapOpen?.get() === l}"); return@runCatching }
             again = true
             val stepMs = frameStepMs().toLong()
             val targets = if (openTickApplied < 0L) longArrayOf(now, now + stepMs) else longArrayOf(now + stepMs)
             val half = stepMs / 2
             for (target in targets) {
                 if (openTickApplied >= target - half) continue
-                val f = pillGeometry(l, 1f, target, t0) ?: break
+                val f = pillGeometry(l, 1f, target, t0) ?: run { if (trace()) log("trace open tick: no frame"); null } ?: break
                 val leash = f.leash as? android.view.SurfaceControl ?: break
                 if (!leash.isValid) { again = false; break }
                 val t = android.view.SurfaceControl.Transaction()
