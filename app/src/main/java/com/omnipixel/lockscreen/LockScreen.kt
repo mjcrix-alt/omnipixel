@@ -154,6 +154,9 @@ object LockScreen {
                     if (mode == "notiftest" || mode == "notifclear") { testNotif(c, mode == "notiftest"); return@guard }
                     // Heads-up test (silent, high importance): the unlocked heads-up must stay stock.
                     if (mode == "notifhun") { testNotif(c, true, hun = true); return@guard }
+                    // Island test with several activities: a silent ongoing progress notification (a Live Update)
+                    // from SystemUI itself; `--es arg 0..100` sets its progress, "notiflivedone" removes it.
+                    if (mode == "notiflive" || mode == "notiflivedone") { testLive(c, mode == "notiflive", i.getStringExtra("arg")?.toIntOrNull() ?: 40); return@guard }
                     // Player AOD revert test: `--es mode playertimeout --es arg 60000` (ms; 0 = the real 10 min).
                     if (mode == "playertimeout") { LockPlayer.debugTimeout(i.getStringExtra("arg")?.toLongOrNull() ?: 0L); return@guard }
                     // Fake media pause / play (no audio either way).
@@ -1272,7 +1275,10 @@ object LockScreen {
         // up to ~60 px under its date line. Both move with the same burn-in offset.
         placeAodIcons(l, aodIcons)
         l.setCompact(lastCompact, animate = !formSnap); formSnap = false
-        NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active))
+        // On while the lock screen shows, also before any row is visible: it used to switch on in the frame
+        // the rows first counted, which is after the stack drew that frame, so waking after a lock from an
+        // app / home showed the rows in stock colours (opaque light cards) for one frame.
+        NotifStyle.update(nssl, styleOn && (rows > 0 || NotifStyle.active || nssl != null))
         // New notification spring-in: lock screen at rest / settled AOD only.
         val springRest = awakeLockShowing() && LockPlayer.t.floatValue == 0f && stackT.floatValue == 0f && SystemClock.uptimeMillis() - wokeAt > 700L
         val springAod = dozing && SystemClock.uptimeMillis() - dozedAt > 1500L
@@ -1836,13 +1842,28 @@ object LockScreen {
     /** LOCK_DEBUG notiftest / notifclear: post (silent, low-key) / cancel test notifications from SystemUI. */
     private fun testNotif(c: Context, post: Boolean, hun: Boolean = false) {
         val nm = c.getSystemService(android.app.NotificationManager::class.java) ?: return
-        if (!post) { for (i in 1..testNotifN) nm.cancel("omnipixel_test", i); testNotifN = 0; return }
+        if (!post) {
+            // (Every test notification still posted, also from before a SystemUI restart reset the counter.)
+            runCatching { nm.activeNotifications.filter { it.tag == "omnipixel_test" }.forEach { nm.cancel(it.tag, it.id) } }
+            for (i in 1..testNotifN) nm.cancel("omnipixel_test", i); testNotifN = 0; return
+        }
         val ch = if (hun) "omnipixel_test_hun" else "omnipixel_test"
         nm.createNotificationChannel(android.app.NotificationChannel(ch, if (hun) "OmniPixel test (heads-up)" else "OmniPixel test",
             if (hun) android.app.NotificationManager.IMPORTANCE_HIGH else android.app.NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null); enableVibration(false) })
         testNotifN++
         nm.notify("omnipixel_test", testNotifN, android.app.Notification.Builder(c, ch).setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("OmniPixel test $testNotifN").setContentText("New-notification motion check").setOnlyAlertOnce(true).build())
+    }
+
+    /** LOCK_DEBUG notiflive / notiflivedone: a silent ongoing progress notification (island Live Update test). */
+    private fun testLive(c: Context, post: Boolean, progress: Int) {
+        val nm = c.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (!post) { nm.cancel("omnipixel_live", 1); return }
+        nm.createNotificationChannel(android.app.NotificationChannel("omnipixel_test_live", "OmniPixel test (live)",
+            android.app.NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null); enableVibration(false) })
+        nm.notify("omnipixel_live", 1, android.app.Notification.Builder(c, "omnipixel_test_live").setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Test download").setContentText("${progress.coerceIn(0, 100)}%").setOngoing(true).setOnlyAlertOnce(true)
+            .setProgress(100, progress.coerceIn(0, 100), false).build())
     }
 
     /** Next alarm (AlarmManager's alarm clock) for the date line: "7:30" when it rings within a day. */
