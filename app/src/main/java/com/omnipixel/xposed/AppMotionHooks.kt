@@ -563,6 +563,21 @@ object AppMotionHooks {
                 gestureEndAt = android.os.SystemClock.uptimeMillis()
                 if (trace()) log("trace end target $tgt blur=${homeBlurLayer != null} k=${"%.2f".format(homeBlurK)}")
                 if (tgt != "HOME" && !keepBlur && Motion.appMotion) mainHandler.post { startBlurFadeOut() }
+                if (tgt != "HOME") restoreSideCards()
+                // r59: a swipe home: the recents cards beside the closing app stay laid out next to PIXEL's card (bigger than our pill)
+                // inside the launcher window, i.e. under our home blur: one showed as a big white blurred block beside the pill for the
+                // whole flight (s17/base/tif1 1562..1698). They are hidden until the close has landed. A/B: showside.
+                if (tgt == "HOME" && !showSide && Motion.appMotion) mainHandler.post { hideSideCards() }
+            })
+        }
+        safely("sideCards") {
+            // r59: neighbours held hidden during a swipe home (see hideSideCards).
+            val tvc = XposedHelpers.findClass("com.android.quickstep.views.TaskView", cl)
+            XposedHelpers.findAndHookMethod(tvc, "setAlpha", Float::class.javaPrimitiveType, before { p ->
+                val v = p.thisObject as android.view.View
+                if (!sideHold(v)) return@before
+                sideWanted[v] = p.args[0] as Float
+                p.args[0] = 0f
             })
         }
         safely("inputLinger") {
@@ -686,6 +701,7 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(cb, "onAnimationStart", before { p ->
                 val apps = p.args.getOrNull(1) as? Array<*>
                 if (trace()) log("trace recents start +${android.os.SystemClock.uptimeMillis() % 100000} apps=${apps?.size} homes=${apps?.count { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(false) }} walls=${(p.args.getOrNull(2) as? Array<*>)?.size} gap=${gap != null}")
+                restoreSideCards()
                 if (apps != null && Motion.appMotion) runCatching { gapToRecents(apps, p.args.getOrNull(2) as? Array<*>) }.onFailure { log("gap recents: $it") }
                 // r58c: the gesture's one app leash: the close's fallback when it starts with no drag card and no leash of Pixel's yet.
                 if (apps != null) runCatching {
@@ -1037,7 +1053,10 @@ object AppMotionHooks {
         val m = XposedHelpers.getObjectField(o, "mMatrix") as android.graphics.Matrix
         val crop = XposedHelpers.getObjectField(o, "mTmpCropRect") as android.graphics.Rect
         if (crop.isEmpty) return
-        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); startDragWatch(); if (trace()) log("trace drag card up") }
+        if (inFrame && dragCardSince == 0L) { dragCardSince = frameMs(); startDragWatch(); if (trace()) log("trace drag card up")
+            // r59b: the neighbours show under the home blur during the drag as well (s18/ab59 aiflick6: a white column from the drag on);
+            // hidden from the first card, back at once for any end target but HOME (quick switch / recents animate them). A/B: showside.
+            if (!showSide && Motion.appMotion) hideSideCards(5000L) }
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         val r = android.graphics.RectF(crop); m.mapRect(r)
@@ -1045,6 +1064,15 @@ object AppMotionHooks {
         // r20: an open cut short by this swipe: the card picks the pill up where the open left it (Gap), the offset fading out.
         val pk = pickupFor(r, SW, SH, if (inFrame) frameMs() else android.os.SystemClock.uptimeMillis())
         if (r.width() >= SW * 0.995f && pk == null) return
+        // r59: finger-up before any card was shown in a frame (cold first gesture, very fast flick): Pixel's out-of-frame build is its
+        // start rect (~0.88 wide); the app is still full screen, and the close now starts from there (closeStep fromFull). A/B: r58tick.
+        if (!inFrame && !cardShown() && pk == null && !r58Tick) {
+            XposedHelpers.callMethod(b, "setMatrix", android.graphics.Matrix())
+            XposedHelpers.callMethod(b, "setWindowCrop", android.graphics.Rect(0, 0, SW.toInt(), SH.toInt()))
+            XposedHelpers.callMethod(b, "setCornerRadius", pm.closeRadius(SW, SH, SW).coerceAtMost(minOf(SW, SH) / 2f))
+            if (trace()) log("trace dragcard (out of frame, none shown yet): kept full screen")
+            return
+        }
         val w0 = r.width(); val h0 = w0 * pm.dragAspect(SW, SH)
         val w = (w0 + (pk?.get(0) ?: 0f)).coerceIn(1f, SW); val h = (h0 + (pk?.get(1) ?: 0f)).coerceIn(1f, SH)
         val cxS = r.centerX() + (pk?.get(2) ?: 0f); val cyS = r.centerY() + (pk?.get(3) ?: 0f)
@@ -1079,7 +1107,10 @@ object AppMotionHooks {
             dragVel[0] = (z[1] - a[1]) / dt; dragVel[1] = (z[2] - a[2]) / dt; dragVel[2] = (z[3] - a[3]) / dt
         } else { dragVel[0] = 0f; dragVel[1] = 0f; dragVel[2] = 0f }
         bridgeBack = false; bridgeRun = 0
-        dragLastT = now; dragLast[1] = w; dragLast[2] = cxS; dragLast[3] = cyS
+        // r59: under closeLock: the bridge (close thread, holding it) read the new card's width with the previous card's time and
+        // carried it on a whole frame too far (s17 tif2 pick-up: bridge 885 px over a real 924 then 877: "-89 -8"). A/B: r58tick.
+        if (r58Tick) { dragLastT = now; dragLast[1] = w; dragLast[2] = cxS; dragLast[3] = cyS }
+        else synchronized(closeLock) { dragLastT = now; dragLast[1] = w; dragLast[2] = cxS; dragLast[3] = cyS }
         if (trace()) log("trace dragcard +${now % 100000} w=${w.toInt()} cx=${cxS.toInt()} cy=${cyS.toInt()} v=${"%.2f".format(dragVel[0])}${if (pk != null) " pickup" else ""}")
     }
     /**
@@ -1143,9 +1174,15 @@ object AppMotionHooks {
             // (starting at 0 showed the drag's last size again: a frozen frame at every release).
             // A release bridge frame (bridgeFrame) may already have shown this vsync's card: then start from it (el 0).
             val dl = dragLastT
+            // r59: the close thread's vsync callback reads closeStartedAt without the lock and then needs tickAnim: set it first,
+            // else the watch saw "close started", found no animation (tickAnim still null or the previous close's), drew nothing
+            // for that vsync and switched itself off (s17 tif2: the release vsync after the bridge showed only the pre card, the
+            // tick's first frame came a vsync later and repeated it: "-49 -8 -60"). A/B: r58tick.
+            if (!r58Tick && directOn() && !noThread && tickAnim?.get() !== o) tickAnim = java.lang.ref.WeakReference(o)
+            val full = !r58Tick && !cardShown() && gap == null && android.os.SystemClock.uptimeMillis() - backLastT > 400L
             closeStartedAt = android.os.SystemClock.uptimeMillis()
             gap = null
-            Traj(if (now - dl in -(frameStepMs() * 0.5f).toLong()..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY())
+            Traj(if (cardBase(now, dl)) dl else now - frameStepMs().toLong(), 0f, 0f, sr.centerX(), sr.centerY()).also { it.fromFull = full }
         }
         if (st.stepAt >= now) return st.frame
         st.stepAt = now
@@ -1185,7 +1222,11 @@ object AppMotionHooks {
         // screen), else Pixel's start rect (width, squat height).
         val freshDrag = st.tau0 == null && now - dragLastT < 50L && dragLast[1] > 1f
         if (freshDrag) { st.cx = dragLast[2]; st.cy = dragLast[3] }
-        val w0 = if (freshDrag) dragLast[1] else start0.width() * pm.narrow(start0.width() / SW)
+        // r59: no card was ever on screen (cold first gesture after a launcher restart, or a flick that lifted before Pixel built a card
+        // in a frame): the app is still full screen, so the close starts there, not at Pixel's start rect (s17 cold1/cold2: a -127 px
+        // jump at the lift). A/B: r58tick.
+        else if (st.fromFull && st.tau0 == null) { st.cx = SW / 2f; st.cy = SH / 2f }
+        val w0 = if (freshDrag) dragLast[1] else if (st.fromFull) SW else start0.width() * pm.narrow(start0.width() / SW)
         val hS0 = w0 * pm.dragAspect(SW, SH)
         val tau0 = st.tau0 ?: pm.closeTau0(w0, SW, tile).also {
             st.tau0 = it; st.a0 = hS0 / w0
@@ -1267,7 +1308,7 @@ object AppMotionHooks {
                             arr[e] = tau
                             if (tau >= tauP) break
                             val target0 = v0 + (sp - v0) * ((tau - it) / (tauP - it)).coerceIn(0f, 1f)
-                            val s = target0 - (v0 - card0) * kotlin.math.exp(-e / THROW_CATCH_MS)
+                            val s = target0 - (v0 - card0) * kotlin.math.exp(-e / throwCatchMs())
                             val c = ((pm.closeWidth(tau, SW, tile) - pm.closeWidth(tau + 1f, SW, tile))).coerceAtLeast(0.3f)
                             tau += (s / c).coerceIn(0f, 8f); e++
                         }
@@ -1288,7 +1329,7 @@ object AppMotionHooks {
             else if (st.rb <= 1f) tau0 + el + (st.r0 - 1f) * st.warpT * (1f - kotlin.math.exp(-el / st.warpT))
             // (rate 1 + (rb - 1)(1 + t/T)e^(-t/T) - (rb - r0)e^(-t/20): r0 at the lift, up to the finger's rb in ~20 ms, then home)
             else tau0 + el + (st.rb - 1f) * (2f * st.warpT - (2f * st.warpT + el) * kotlin.math.exp(-el / st.warpT)) -
-                (st.rb - st.r0) * FLING_CATCH_MS * (1f - kotlin.math.exp(-el / FLING_CATCH_MS))
+                (st.rb - st.r0) * flingCatchMs() * (1f - kotlin.math.exp(-el / flingCatchMs()))
         st.tau = tau
         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
         val wD = pm.closeWidth(tau, SW, tile)
@@ -1487,6 +1528,9 @@ object AppMotionHooks {
     /** r58c: the close thread's last vsync (frame time, ns): the frame grid for transactions the shell applies as soon as possible. */
     @Volatile private var lastVsyncNs = 0L
     @Volatile private var r58Cut = false
+    /** r59 A/B: debug.omnipixel.motion=r58tick (close-start race and pre-card rebase as in r58e). */
+    @Volatile private var r58Tick = false
+    @Volatile private var showSide = false
     /** r58c: SurfaceFlinger's commit comes ~4 ms after the app vsync (r6): a transaction applied before it makes that vsync's frame. */
     private const val COMMIT_NS = 4_000_000L
     /** r58c: the frame time (ms) of the frame a transaction applied at [atNs] makes (first vsync v with v + COMMIT_NS > atNs); -1 unknown. */
@@ -1585,7 +1629,7 @@ object AppMotionHooks {
                 // vsync's card at el 0, the rebase then put the next frame at el 22: a double step at a back's lift, s14 n_back).
                 if (st.appliedAt < 0L && !mainApply) {
                     val dl = dragLastT
-                    val t0 = if (!r54Close && now - dl in -(frameStepMs() * 0.5f).toLong()..(frameStepMs() * 1.5f).toLong()) dl else now - frameStepMs().toLong()
+                    val t0 = if (!r54Close && cardBase(now, dl)) dl else now - frameStepMs().toLong()
                     if (t0 != st.t0) { st.t0 = t0; st.stepAt = -1L }
                 }
                 // r14: one frame ahead. A tick applied for this vsync's own present had ~5 ms before SurfaceFlinger
@@ -1980,13 +2024,13 @@ object AppMotionHooks {
             // Watch ends with the close, or once the drag has gone quiet for a while.
             // The close has started: this thread draws its first frame now (the main thread's own first close frame
             // was the one lost after a bridge frame, r13c f2/f6), then the close tick carries on.
-            if (closeStartedAt > dragWatchFrom) { dragWatchOn = false; tickFrame(fd); return@runCatching }
+            if (closeStartedAt > dragWatchFrom) { dragWatchOn = false; if (r58Tick) tickFrame(fd) else synchronized(closeLock) { tickFrame(fd) }; return@runCatching }
             if (ft - maxOf(dragLastT, dragCardSince) > 400L) { dragWatchOn = false; return@runCatching }
             // r31: ~2 ms in, if the launcher's main thread has not even started this vsync's frame (it was ~25 ms late at
             // about half the back releases, s8l/ab4: its late frame applied after SurfaceFlinger's commit), draw it now.
             if (!lateBridge) closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present, early = true) }.onFailure { log("bridge: $it") } }, bridgeEarlyMs)
             closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present) }.onFailure { log("bridge: $it") } }, 5L)
-            if (!noPre) closeHandler.postDelayed({ runCatching { preBridge(ft, present) }.onFailure { log("pre bridge: $it") } }, (frameStepMs() * 0.6f).toLong())
+            if (!noPre) closeHandler.postDelayed({ runCatching { if (r58Tick) preBridge(ft, present) else synchronized(closeLock) { preBridge(ft, present) } }.onFailure { log("pre bridge: $it") } }, (frameStepMs() * 0.6f).toLong())
             android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCallback())
         }.onFailure { dragWatchOn = false; log("drag watch: $it") }
     }
@@ -2126,7 +2170,61 @@ object AppMotionHooks {
         stamp(t, pNs)
         android.os.Trace.beginSection("OmniPixel pre card")
         try { t.apply() } finally { android.os.Trace.endSection() }
+        preCardT = target
         if (trace()) log("trace pre card +${target % 100000} w=${w.toInt()} dt=$dt v=${dragVel[0]}")
+    }
+    /**
+     * r59: recents cards beside the closing app, hidden for a swipe home (hideSideCards). TaskView sets its own alpha from several
+     * sources (MultiValueAlpha: Pixel fades the neighbours in during the drag), so while hidden every TaskView.setAlpha of a
+     * neighbour is held at 0 (hook in install) and the alpha Pixel wanted is kept for the restore.
+     */
+    @Volatile private var sideHideOn = false
+    private var sideRun: java.lang.ref.WeakReference<android.view.View>? = null
+    private val sideWanted = java.util.WeakHashMap<android.view.View, Float>()
+    private var sideSetting = false
+    private val restoreSide = Runnable { restoreSideCards() }
+    private fun sideHold(v: android.view.View): Boolean = sideHideOn && !sideSetting && v !== sideRun?.get()
+    private fun hideSideCards(restoreMs: Long = 900L) { runCatching {
+        val rv = XposedHelpers.callMethod(liveContainer(launcherRef?.get()) ?: return, "getOverviewPanel") as? android.view.ViewGroup ?: return
+        val run = runCatching { XposedHelpers.callMethod(rv, "getRunningTaskView") as? android.view.View }.getOrNull()
+        sideRun = run?.let { java.lang.ref.WeakReference(it) }
+        sideHideOn = true
+        val n = XposedHelpers.callMethod(rv, "getTaskViewCount") as Int
+        var shown = 0
+        for (i in 0 until n) {
+            val tv = XposedHelpers.callMethod(rv, "getTaskViewAt", i) as? android.view.View ?: continue
+            if (tv === run) continue
+            if (!sideWanted.containsKey(tv)) sideWanted[tv] = tv.alpha
+            if (tv.alpha > 0f) shown++
+            sideSetting = true; try { tv.alpha = 0f } finally { sideSetting = false }
+        }
+        if (trace()) log("trace side cards hidden: $shown shown of $n")
+        // Back once the close has landed (~600 ms incl. the tail), at the next recents start, or at any end target but HOME.
+        mainHandler.removeCallbacks(restoreSide); mainHandler.postDelayed(restoreSide, restoreMs)
+    }.onFailure { log("side cards: $it") } }
+    private fun restoreSideCards() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { mainHandler.post { restoreSideCards() }; return }
+        mainHandler.removeCallbacks(restoreSide)
+        sideHideOn = false
+        for ((v, a) in sideWanted.entries.toList()) runCatching { if (v.alpha == 0f) v.alpha = a }
+        sideWanted.clear(); sideRun = null
+    }
+    /** r59f: an in-frame drag card smaller than full screen has been shown in this swipe (dragCardSince is set by the first in-frame
+     *  build even when that build was still full size: s18/tr55 tr1 then applied Pixel's out-of-frame start rect at the lift, -136 px). */
+    private fun cardShown(): Boolean = dragCardSince != 0L && dragLastT >= dragCardSince
+    /** r59: the vsync (ms) the last pre card was queued for (preBridge), 0 none. */
+    @Volatile private var preCardT = 0L
+    /**
+     * Whether the close clock may start from the card shown at [dl] when its first frame is for vsync [now]: that card was this
+     * vsync's or the one before (r55), or (r59) the one two back with a pre card queued for the vsync in between (that pre card is
+     * the card at dl carried on one frame, so the close's frame here is one step on from it; rebasing to now - 1 frame drew the
+     * pre card's position again: a held frame, s17 tif2).
+     */
+    private fun cardBase(now: Long, dl: Long): Boolean {
+        val step = frameStepMs(); val d = now - dl
+        if (d in -(step * 0.5f).toLong()..(step * 1.5f).toLong()) return true
+        val p = preCardT
+        return !r58Tick && dl > 0L && p - dl in (step * 0.5f).toLong()..(step * 1.5f).toLong() && d <= (step * 2.6f).toLong()
     }
     /** One display frame (ms), from the drag's own frame times (90 Hz on the 7a: ~11.1). */
     private var frameStep = 0f
@@ -2980,6 +3078,8 @@ object AppMotionHooks {
         }
     }
     private class Traj(var t0: Long, val u0: Float, val p0: Float, var cx: Float, var cy: Float) {
+        /** r59: a swipe-up that never showed a card (lifted before Pixel built one in a frame): the close starts from full screen. */
+        var fromFull = false
         var ended = false
         @Volatile var icon: CloseIcon? = null
         var iconTried = false
@@ -3022,11 +3122,19 @@ object AppMotionHooks {
     private val FLING_K get() = flingK
     @Volatile private var flingK = 1f
     private const val FLING_CATCH_MS = 20f
+    /** r59d: the lift's catch-up to the finger's rate (ms); fq<ms> in debug.omnipixel.motion tunes it. */
+    @Volatile private var flingCatchOverride = -1f
+    private fun flingCatchMs(): Float = if (flingCatchOverride > 0f) flingCatchOverride else FLING_CATCH_MS
     /** r58: a hard flick's throw speed (card width px/ms): linear to THROW_V, then easing to THROW_VMAX (~100 px a 90 Hz frame). */
     private const val THROW_V = 7f
     private const val THROW_VMAX = 9.5f
     /** r58b: the throw is reached from the card's own speed in ~12 ms (20 left a hard flick's peak below a normal flick's). */
-    private const val THROW_CATCH_MS = 12f
+    // r59e: 30 (was 12): the card reached the throw's speed within one frame of the lift: drag -36 px/frame, then -92 (the frame before
+    // read as a half-stall: "-40 -32 -84", s18/abtq 5 of 16 flicks with a dip at tq12, 1 of 16 at tq30, same peak speed). tq12 = r58e.
+    private const val THROW_CATCH_MS = 30f
+    /** r59e: tq<ms> in debug.omnipixel.motion tunes the throw's catch-up from the card's speed. */
+    @Volatile private var throwCatchOverride = -1f
+    private fun throwCatchMs(): Float = if (throwCatchOverride > 0f) throwCatchOverride else THROW_CATCH_MS
     private const val THROW_START = 0.5f
     @Volatile private var r57Throw = false
     @Volatile private var r57GapZoom = false
@@ -3334,7 +3442,7 @@ object AppMotionHooks {
             // r57 feel (see PillMotion.overshootK / softTail, pushScale)
             com.omnipixel.shared.PillMotion.overshootK = s.firstOrNull { it.startsWith("os") }?.drop(2)?.toFloatOrNull()?.let { it / 1000f }?.coerceIn(0f, 0.05f) ?: 0f
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
-            r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
+            r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
         }
         return traceOn
