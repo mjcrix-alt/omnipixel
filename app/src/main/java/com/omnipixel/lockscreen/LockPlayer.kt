@@ -626,7 +626,11 @@ fun PlayerLayer(c: IslandController) {
                     val ka = LockPlayer.aodK(0.05f, 0.6f, 0f, 0.4f)
                     // Locked from the island: the island's own art flies into the circle instead.
                     val iw = LockPlayer.islandWake && LockPlayer.waking
-                    alpha = if (LockPlayer.islandHides()) 0f else if (iw) 1f else 1f - ka
+                    // Woken while the island's art was still flying (not yet waiting at the circle): that art fades
+                    // out where it is, so the cover (never shown in this sleep) stays hidden and the bar's thumbnail
+                    // takes the music back. It used to spring out of the circle as a second art beside the fading one.
+                    val flightGone = LockPlayer.fromIsland.value && LockPlayer.waking && !LockPlayer.islandWake && !AodFlight.failed
+                    alpha = if (LockPlayer.islandHides() || flightGone) 0f else if (iw) 1f else 1f - ka
                     // Always opaque while opening / closing: it lifts off / sinks into the thumbnail it
                     // exactly covers (the bar, drawn above, shows the same picture at that spot).
                     val blur = maxOf((1f - phase(tt, 0.5f, 0.3f)) * 28f * sc, if (iw) 0f else k.coerceIn(0f, 1f) * 36f * sc)
