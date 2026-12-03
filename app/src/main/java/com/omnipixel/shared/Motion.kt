@@ -434,7 +434,7 @@ object PillMotion {
     fun setContentFlags(s: Set<String>) {
         squeeze = "squeeze" in s
         contentA = s.firstOrNull { it.startsWith("ca") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 0.9f) ?: 0.25f
-        r64Open = "r64open" in s
+        r64Open = "r64open" in s; r64Size = "r64size" in s; r64Land = "r64land" in s
         openLead = s.firstOrNull { it.startsWith("lead") }?.drop(4)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 0.8f) ?: OPEN_LEAD_DEFAULT
         openSqueeze = "opensq" in s
     }
@@ -477,11 +477,20 @@ object PillMotion {
     /** Measured on the 7a: the pill shows ~11 ms behind its clock after its first frame. */
     const val OPEN_LEAD_MS = 11f
     /** Open: pill width / height (screen fractions) and centre progress (icon -> screen centre) [ms] after its first frame. */
-    fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * (openSpring(tailWarp(ms), OPEN_TAU_W, 0f) + overshoot(ms))
+    fun openW(ms: Float) = if (r50Open) dense(OW, openWarp(ms)) else OW0 + (1f - OW0) * (openSpring(tailWarp(ms), tauW(), v0W()) + overshoot(ms))
     fun openH(ms: Float) = if (r50Open) dense(OH, openWarp(ms)) else OH0 + (1f - OH0) * (openSpring(tailWarp(ms), OPEN_TAU_H, OPEN_V0_H) + overshoot(ms))
     fun openC(ms: Float) = if (r50Open) dense(OC, openWarp(ms))
-        else if (r64Open || openLead <= 0f) OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
-        else OC0 + (1f - OC0) * openSpring(tailWarp(ms), OPEN_TAU_W * (1f - openLead), openLead)
+        else if (r64Open || openLead <= 0f) OC0 + (1f - OC0) * openSpring(tailWarp(ms), tauW(), v0W())
+        else OC0 + (1f - OC0) * openSpring(tailWarp(ms), tauW() * (1f - openLead), maxOf(openLead, v0W()))
+    /**
+     * r65e (owner: "just doesnt feel natural or fluid"; ColorOS open, reference/coloros/notes/launcher.md 1a: the icon pops and
+     * travels at once, ~75 % of its size by +140 ms, then a long critically damped tail). r54's width spring started from rest
+     * (tau 65): .17 @48, .64 @140, a slow first ~50 ms. Now tau 52 launched at 0.4 x its natural speed: .36 @48, ~.80 @140; the
+     * same soft tail. A/B: debug.omnipixel.motion=r64size.
+     */
+    @Volatile @JvmStatic var r64Size = false
+    private fun tauW() = if (r64Size) OPEN_TAU_W else 52f
+    private fun v0W() = if (r64Size) 0f else 0.4f
     /**
      * r65 (Session 23, owner on r54-r64: "its like the icon expands to fill the whole screen instead of flying out and then
      * filling the screen"). With width and centre on one spring the rect grew about a fixed point near the icon (a homothety):
@@ -558,7 +567,7 @@ object PillMotion {
         return (springRaw(u * T, tau, v0) + rest * u * u * (3f - 2f * u) - vT * u * u * (u - 1f)).coerceIn(0f, 1f)
     }
     /** The open's size progress (width) at [ms]: the corners let go over its last stretch (r54). */
-    fun openProgress(ms: Float): Float = if (r50Open) ((dense(OW, openWarp(ms)) - 0.197f) / 0.803f).coerceIn(0f, 1f) else openSpring(tailWarp(ms), OPEN_TAU_W, 0f)
+    fun openProgress(ms: Float): Float = if (r50Open) ((dense(OW, openWarp(ms)) - 0.197f) / 0.803f).coerceIn(0f, 1f) else openSpring(tailWarp(ms), tauW(), v0W())
     /**
      * r22 side-by-side (s6c/sbs_oa/ob.jpg, aligned on the pill's first frame): the reference is ~.93 wide by ~+200 and full,
      * square, by ~+255; ours crept from ~.85 @+204 to full ~+290 with round corners until ~+395 (it read as hovering near full
@@ -698,6 +707,18 @@ object PillMotion {
      * A/B: debug.omnipixel.motion=r50land.
      */
     @Volatile @JvmStatic var r50Land = false
+    /**
+     * r65f (owner: "doesnt feel natural or fluid"; traced s23/tl/e_med: the tile slowed to ~1 px a frame at tau ~165, hovered ~60 ms,
+     * then shrank again at up to 9 px a frame into the slot: a stop and a second push). ColorOS lands ~1.1x and eases to 1.0 in
+     * ~40 ms; now from tau 152 the width runs on as one critically damped approach (T 28) from CW2's own speed there: 1.24x @+40,
+     * 1.08x @+80, 1.02x @+120, no pause, no second push. A/B: debug.omnipixel.motion=r64land.
+     */
+    @Volatile @JvmStatic var r64Land = false
+    private val CW3: FloatArray by lazy {
+        val a = CW2.copyOf(); val i0 = 38; val g0 = CW2[i0] - 0.137f; val v0 = (CW2[i0] - CW2[i0 - 1]) / 4f; val T = 28f
+        for (i in i0 + 1 until a.size) { val t = (i - i0) * 4f; a[i] = 0.137f + (g0 + (v0 + g0 / T) * t) * kotlin.math.exp(-t / T) }
+        a
+    }
     private val CW2 = floatArrayOf(0.9000f, 0.8919f, 0.8824f, 0.8715f, 0.8591f, 0.8454f, 0.8302f, 0.8138f, 0.7960f, 0.7770f, 0.7568f, 0.7355f, 0.7134f, 0.6904f, 0.6667f, 0.6424f, 0.6177f, 0.5928f, 0.5676f, 0.5424f, 0.5174f, 0.4926f, 0.4682f, 0.4444f, 0.4212f, 0.3989f, 0.3774f, 0.3570f, 0.3377f, 0.3196f, 0.3029f, 0.2875f, 0.2735f, 0.2609f, 0.2497f, 0.2399f, 0.2314f, 0.2242f, 0.2183f, 0.2134f, 0.2097f, 0.2068f, 0.2061f, 0.2055f, 0.2051f, 0.2048f, 0.2045f, 0.2043f, 0.2041f, 0.2038f, 0.2035f, 0.2031f, 0.2028f, 0.2024f, 0.2020f, 0.2017f, 0.2013f, 0.2009f, 0.2004f, 0.2000f, 0.1995f, 0.1990f, 0.1984f, 0.1978f, 0.1971f, 0.1964f, 0.1957f, 0.1949f, 0.1941f, 0.1931f, 0.1921f, 0.1911f, 0.1899f, 0.1887f, 0.1874f, 0.1860f, 0.1845f, 0.1829f, 0.1811f, 0.1792f, 0.1772f, 0.1750f, 0.1728f, 0.1702f, 0.1674f, 0.1646f, 0.1617f, 0.1588f, 0.1559f, 0.1529f, 0.1500f, 0.1471f, 0.1444f, 0.1420f, 0.1401f, 0.1384f, 0.1370f)
     private val CA = floatArrayOf(2.1500f, 2.1370f, 2.1235f, 2.1094f, 2.0949f, 2.0798f, 2.0642f, 2.0482f, 2.0319f, 2.0154f, 1.9986f, 1.9819f, 1.9653f, 1.9490f, 1.9332f, 1.9182f, 1.9043f, 1.8916f, 1.8804f, 1.8709f, 1.8631f, 1.8569f, 1.8523f, 1.8490f, 1.8467f, 1.8451f, 1.8438f, 1.8424f, 1.8405f, 1.8377f, 1.8340f, 1.8290f, 1.8227f, 1.8151f, 1.8063f, 1.7961f, 1.7848f, 1.7722f, 1.7584f, 1.7432f, 1.7265f, 1.7082f, 1.6880f, 1.6657f, 1.6414f, 1.6149f, 1.5862f, 1.5556f, 1.5232f, 1.4894f, 1.4544f, 1.4187f, 1.3828f, 1.3470f, 1.3118f, 1.2776f, 1.2449f, 1.2139f, 1.1849f, 1.1581f, 1.1338f, 1.1119f, 1.0925f, 1.0755f, 1.0608f, 1.0483f, 1.0377f, 1.0288f, 1.0215f, 1.0156f, 1.0108f, 1.0071f, 1.0043f, 1.0022f, 1.0007f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f)
     private val CC = floatArrayOf(0.0000f, 0.0000f, 0.0000f, 0.0007f, 0.0027f, 0.0055f, 0.0091f, 0.0135f, 0.0188f, 0.0248f, 0.0316f, 0.0391f, 0.0473f, 0.0562f, 0.0657f, 0.0757f, 0.0862f, 0.0970f, 0.1082f, 0.1197f, 0.1314f, 0.1433f, 0.1554f, 0.1677f, 0.1802f, 0.1929f, 0.2058f, 0.2191f, 0.2328f, 0.2469f, 0.2614f, 0.2764f, 0.2920f, 0.3081f, 0.3247f, 0.3419f, 0.3597f, 0.3780f, 0.3968f, 0.4161f, 0.4359f, 0.4562f, 0.4768f, 0.4977f, 0.5188f, 0.5399f, 0.5609f, 0.5815f, 0.6015f, 0.6208f, 0.6392f, 0.6566f, 0.6728f, 0.6878f, 0.7017f, 0.7145f, 0.7264f, 0.7373f, 0.7476f, 0.7573f, 0.7667f, 0.7759f, 0.7850f, 0.7942f, 0.8036f, 0.8134f, 0.8236f, 0.8342f, 0.8452f, 0.8568f, 0.8687f, 0.8808f, 0.8932f, 0.9056f, 0.9180f, 0.9300f, 0.9416f, 0.9525f, 0.9626f, 0.9717f, 0.9796f, 0.9862f, 0.9915f, 0.9953f, 0.9979f, 0.9994f, 0.9999f, 1.0000f)
@@ -709,7 +730,7 @@ object PillMotion {
     fun closeWidth(tau: Float, screenW: Float, tile: Float): Float {
         // One straight map from the reference's screen (its tile 0.137 -> ours, full -> full): blending two maps
         // (screen fractions while big, tile multiples when small) bent the speed (slow, fast, slow) mid-close.
-        val t = if (r50Land) CW else CW2
+        val t = if (r50Land) CW else if (r64Land) CW2 else CW3
         // r55: above the table's 0.90 start (a card let go nearly full size: a hard flick picked up a frame before the lift), the
         // first slope carries on linearly (negative tau) instead of the close jumping to 0.90 in its first frame (s14 n_hard -87 px).
         val w = if (tau < 0f && extendFull) t[0] + (t[1] - t[0]) / 4f * tau else dense(t, tau)

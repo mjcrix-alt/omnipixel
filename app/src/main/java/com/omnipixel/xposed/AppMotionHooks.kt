@@ -3370,13 +3370,21 @@ object AppMotionHooks {
     @Volatile private var fIsDown = false; @Volatile private var fUpAt = 0L
     /** r65: off with r64drag (Pixel's card); dsh<pct> = how fast the card shrinks with the finger's travel (x the screen height). */
     @Volatile private var r64Drag = false
-    @Volatile private var dragShrink = 1.1f
+    @Volatile private var dragShrink = 1.24f
+    /** r65e drag curve (see fingerRect); r65ddrag = the linear r65d mapping. */
+    @Volatile private var r65dDrag = false
+    private const val DRAG_SAT_W = 0.55f
+    private const val DRAG_SAT_H = 0.2f
+    private const val DRAG_RISE = 0.25f
+    /** r65d: the card's bottom edge rises dyk x the finger's travel, its centre moves dxk x the finger's sideways travel. */
+    @Volatile private var dragBottomK = 0.75f
+    @Volatile private var dragSideK = 0.5f
     /**
      * r65 (owner: "when swiping home the animation should follow the finger and the icon should be flung with your finger rather
      * than shrinking down into the app icon like the ice universe video"). Pixel's swipe-up card hardly moves or shrinks with the
      * finger (s23/r: ~0.85 wide, bottom near the screen's while the finger was at ~0.68 H). Ice Universe's (s23 iceflick sheet)
      * shrinks with the finger's travel (~1 - 1.1 d / H wide), its bottom edge stays at the fingertip and it moves sideways with it.
-     * The drag card is now that: width SW (1 - dragShrink d / SH) (soft floor 0.30), bottom edge at the screen's bottom minus 0.95 d,
+     * The drag card is now that: width SW (1 - dragShrink d / SH) (soft floor 0.30), bottom edge at the screen's bottom minus dragBottomK d,
      * centre x following the finger's sideways travel. A mostly sideways swipe (quick switch: the incoming card sits next to
      * Pixel's) and the time after the finger lifts without a close (recents, back to the app) hand back to Pixel's card (150 ms).
      */
@@ -3386,9 +3394,26 @@ object AppMotionHooks {
         if (upK >= 1f) return null
         val d = (fDownY - fY).coerceAtLeast(0f); val dx = fX - fDownX
         val pm = com.omnipixel.shared.PillMotion
-        val wf = pm.softMax(1f - dragShrink * d / SH, 0.30f, 0.06f).coerceIn(0.05f, 1f)
-        val w = SW * wf; val h = w * pm.dragAspect(SW, SH)
-        val cy = SH - 0.95f * d - h / 2f; val cx = SW / 2f + dx
+        val w: Float; val h: Float; val cx: Float; val cy: Float
+        if (r65dDrag) {
+            val wf = pm.softMax(1f - dragShrink * d / SH, 0.30f, 0.06f).coerceIn(0.05f, 1f)
+            w = SW * wf; h = w * pm.dragAspect(SW, SH)
+            // r65d (frame by frame, ICE's flick at d ~0.37 H: .54 wide, .15-.74 H, centre x ~.5)
+            cy = SH - dragBottomK * d - h / 2f; cx = SW / 2f + dragSideK * dx
+        } else {
+            // r65e: one smooth saturating shrink, no limit to hit (ColorOS slow drag .93/.86/.78/.72/.65 at ~60..430 px, ~.55 at
+            // 1000 px; ICE .54 at .37 H: both fit 1 - 0.55 (1 - e^(-d / 0.2 H))), and the card is GRABBED: the spot under the finger
+            // at touch-down stays under it, sliding to ~75 % down the card as it shrinks (ColorOS: "the finger sits ~75 % down the
+            // card"; ICE the same), sideways 1:1. No jump at the first card (d = 0 is the full screen exactly).
+            val sat = 1f - kotlin.math.exp(-d / (DRAG_SAT_H * SH))
+            val wf = 1f - DRAG_SAT_W * sat
+            w = SW * wf; h = w * pm.dragAspect(SW, SH)
+            // (r65f: vertically the card rises steadily, a quarter of the finger's travel, shrinking about its middle: r65e's
+            // grab point sank the card ~90 px first, then lifted it: a change of direction, s23/tl/e_slow; ICE's top barely moves
+            // while its bottom rises. Sideways it is grabbed 1:1.)
+            cy = SH / 2f - DRAG_RISE * d
+            cx = fX - (fDownX / SW - 0.5f) * w
+        }
         val b = maxOf(upK, smooth01((kotlin.math.abs(dx) - d - 40f) / 160f))
         val ww = w + (px.width() - w) * b
         val ccx = cx + (px.centerX() - cx) * b; val ccy = cy + (px.centerY() - cy) * b
@@ -3752,7 +3777,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.1f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
