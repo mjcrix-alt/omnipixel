@@ -201,10 +201,11 @@ object LockScreen {
         if (kgChanged && keyguard) { formCalmAt = SystemClock.uptimeMillis(); NotifSpring.markAll(nsslRef?.get(), aodIconsRef?.get() as? ViewGroup) }
         // Back on the awake lock screen from an app shown over it (secure camera): the rows come in with a fade.
         if (kgChanged) { if (keyguard && !dozing) armReturnFade() else endReturnFade() }
-        if (kgChanged && keyguard) { if (leaving) endLeave() else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
+        if (kgChanged && keyguard) { if (leaving) endLeave() else if (shadeSleep) { away = 1f; setLeave(0f) } else if (leaveMain.floatValue != 1f || away != 0f) { away = 0f; setLeave(0f) } }
         if (keyguard || dozing) ensureAttached()
         overlay?.layer?.let { l ->
-            if (dozeChanged && !leaving) l.setDozing(dozing, animate = true)
+            // (From the unlocked shade nothing of ours showed before: straight to the AOD form, no lock -> AOD morph.)
+            if (dozeChanged && !leaving) l.setDozing(dozing, animate = !(dozing && shadeSleep))
             l.checkTime()
         }
         // (Dozing with the shade still fading: onTransition's UNDEFINED>AOD steps bring us in; the end resets.)
@@ -240,6 +241,7 @@ object LockScreen {
         // Any keyguard transition in flight holds the clock form (see [decideForm]).
         if (state == "STARTED" || state == "RUNNING") { transInFlight = true; transStepAt = SystemClock.uptimeMillis() }
         else { transInFlight = false; transEndAt = SystemClock.uptimeMillis() }
+        if (state == "STARTED" && !(from == "UNDEFINED" && (to == "AOD" || to == "DOZING"))) shadeSleep = false
         if (state == "FINISHED") lastTo = to
         if (state == "STARTED" && to != "LOCKSCREEN") lastTo = to
         if (SystemClock.uptimeMillis() < traceUntil) Hooks.log("lock: tr $transition kg=$keyguard doze=$dozing t=${SystemClock.uptimeMillis() % 100000}")
@@ -270,9 +272,15 @@ object LockScreen {
         // DOZING, an occluding app…): the lock screen comes back whole. Without this, away stayed 1 and
         // our clock, bar and discs were missing on the next AOD and lock screen until a later return.
         // Straight to AOD: we come in with the sleep transition (not at its first frame over the dimming shade).
+        // Screen off straight from the unlocked shade: the shade stays "open" for the whole ~1.2 s transition, so we
+        // were hidden throughout and then snapped in whole at its end (the clock popped in from black, in its lock-
+        // screen form, after stock's AOD had faded in). Now we're in the AOD form from the start and fade in with the
+        // transition (40-75 % of it, as stock's AOD clock), shade flag or not.
         if (from == "UNDEFINED" && (to == "AOD" || to == "DOZING")) when (state) {
-            "RUNNING" -> setAway(minOf(away, 1f - value))
-            "FINISHED", "CANCELED" -> { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
+            "STARTED" -> if (shadeOpen && !keyguard) { shadeSleep = true; setAway(1f) }
+            "RUNNING" -> setAway(minOf(away, 1f - if (shadeSleep) shadeSleepIn(value) else value))
+            // (The shade flag drops a frame after FINISHED: still scene-driven until then, no dip.)
+            "FINISHED", "CANCELED" -> { if (shadeSleep) sceneAt = SystemClock.uptimeMillis(); shadeSleep = false; setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
         } else if (from == "UNDEFINED" && to != "LOCKSCREEN" && to != "UNDEFINED" && to != "GONE" && state == "STARTED") { setAway(0f); awayBackAt = SystemClock.uptimeMillis() }
         // Safety: any transition that ends on the lock screen or AOD leaves nothing of a scene fade behind.
         if (state == "FINISHED" && (to == "LOCKSCREEN" || to == "AOD" || to == "DOZING") && away != 0f) setAway(0f)
@@ -377,6 +385,10 @@ object LockScreen {
         // (The stack / player fold owns the notifications' effect while it is folded.)
         if (notifBlur == 0f) notifContainerRef?.get()?.setRenderEffect(fx)
     }
+
+    /** Screen off from the unlocked shade (UNDEFINED>AOD with the shade open): we fade in with the transition. */
+    @Volatile private var shadeSleep = false
+    private fun shadeSleepIn(v: Float): Float { val u = ((v - 0.4f) / 0.35f).coerceIn(0f, 1f); return u * u * (3f - 2f * u) }
 
     /** Progress of a scene (shade, bouncer) taking over from the lock screen (0 = ours shows). */
     @Volatile var away = 0f; private set
@@ -1706,7 +1718,8 @@ object LockScreen {
         // The bouncer / shade flags hide us only when no scene transition does (Flexiglass drives both
         // through LOCKSCREEN<->UNDEFINED, see away): the bouncer flag drops only after the return has
         // finished, and waiting for it held the clock back for the whole slide (~500 ms).
-        val sceneDriven = away > 0f || SystemClock.uptimeMillis() - sceneAt < 1500L
+        // (Also the screen-off from the unlocked shade, whose shade flag stays up to the end: see shadeSleep.)
+        val sceneDriven = away > 0f || shadeSleep || SystemClock.uptimeMillis() - sceneAt < 1500L
         val show = active && (keyguard || dozing) && ((!bouncer && !shadeOpen) || sceneDriven)
         // Off the keyguard the whole overlay is gone (no drawing, no touches over apps).
         // Leaving (unlock): stays until its fade is over, even after the keyguard flag dropped.
