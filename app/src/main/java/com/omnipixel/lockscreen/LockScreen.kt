@@ -212,7 +212,10 @@ object LockScreen {
         // The stack only lives on the awake lock screen; the player also on AOD (its always-on form, pass 9).
         // Unlocking (leaving) it fades with the rest and is closed once the keyguard has gone.
         if ((!keyguard && !leaving) || bouncer || shadeOpen) { collapseStack(animate = false); LockPlayer.close(animate = false); gooFinish() }
-        else if (dozing) { collapseStack(animate = false); gooFinish(); LockPlayer.sleep() }
+        // (Only when the doze / keyguard flag changes: waking, the AOD>LOCKSCREEN transition starts the player's wake
+        // ~20 ms before the shade's dozing flag clears, and a shade update in between re-opened the player for the
+        // AOD and closed it again 6 ms later.)
+        else if (dozing) { collapseStack(animate = false); gooFinish(); if (dozeChanged || kgChanged) LockPlayer.sleep() }
         // (Not while unlocking: a fingerprint wake-and-unlock from the AOD player sprang the player back
         // open while everything faded — item 6. It fades out in its AOD form instead.)
         if (dozeChanged && !dozing && keyguard && !leaving) LockPlayer.wake()
