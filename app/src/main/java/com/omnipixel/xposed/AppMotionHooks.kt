@@ -1255,9 +1255,23 @@ object AppMotionHooks {
                 mainHandler.removeCallbacks(prepareFaceLater)
                 if (pf != null) { preparedFace = null; pf.second.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } } }
                 if (trace()) log("trace face not prepared: pf=${pf?.first} valid=${pf?.second?.sc?.isValid} target=$target last=$lastOpenIcon")
-                val n0 = System.nanoTime()
-                closeIcon(target) { st.icon = it }
-                if (trace()) log("trace closeIcon on ${Thread.currentThread().name}: ${(System.nanoTime() - n0) / 1000} us")
+                // r63b (s21/tbk a4, a13: back-release holds): this ran inside the main thread's first closeStep, i.e. under closeLock,
+                // and took 7-11 ms (home icon search, wallpaper colours): the close thread's bridge / first tick waited for the lock
+                // (7.7 ms) and missed the release vsync's commit ("-44 0 -84"). The face is made on its own thread anyway and is needed
+                // only at the tile turn (~150 ms on), so the lookup now runs on the main thread right after this step, off the lock.
+                // A/B: debug.omnipixel.motion=r62icon.
+                if (r62Icon) {
+                    val n0 = System.nanoTime()
+                    closeIcon(target) { st.icon = it }
+                    if (trace()) log("trace closeIcon on ${Thread.currentThread().name}: ${(System.nanoTime() - n0) / 1000} us")
+                } else {
+                    val tg = android.graphics.RectF(target)
+                    mainHandler.post {
+                        val n0 = System.nanoTime()
+                        if (st.icon == null && !st.ended) closeIcon(tg) { st.icon = it }
+                        if (trace()) log("trace closeIcon later: ${(System.nanoTime() - n0) / 1000} us")
+                    }
+                }
             }
         }
         val ic = st.icon
@@ -1711,6 +1725,12 @@ object AppMotionHooks {
                     if (st.appliedAt >= target - half) continue
                     val pNs = present + (target - now) * 1_000_000L
                     stepDesiredNs = if (noDesired) 0L else pNs
+                    // r63 (s20/tbk tb13, the back-release hold): the main thread, a vsync late at the release, had computed the close for
+                    // ITS frame time (one vsync ahead of this target) first; closeStep's cache ("stepAt >= now") then handed this earlier
+                    // vsync that later frame, so it showed a frame early and the next vsync showed it again (video "-16 0 -44", trace
+                    // "tick +0 tau=27, tick +11 tau=27"). The close is a function of time: an earlier vsync gets its own frame.
+                    // A/B: debug.omnipixel.motion=r62stale.
+                    if (!r62Stale && st.stepAt > target + half) { if (trace()) log("trace tick recompute +${target - st.t0} (cached +${st.stepAt - st.t0})"); st.stepAt = -1L }
                     val f = closeStep(o, target)
                     // r18: a back gesture's close has no leash of Pixel's yet for its first frames: the back leash is the same.
                     if (st.leash == null && !oldBack) backLeash?.takeIf { it.isValid && now - backLastT in 0L..400L }?.let { st.leash = it }
@@ -3551,6 +3571,10 @@ object AppMotionHooks {
     @Volatile private var r61Recents = false
     @Volatile private var r60Pick = false
     @Volatile private var r61Qs = false
+    /** r63 A/B: debug.omnipixel.motion=r62stale (a close tick for an earlier vsync reuses a later frame the main thread computed). */
+    @Volatile private var r62Stale = false
+    /** r63b A/B: debug.omnipixel.motion=r62icon (the close's home-icon lookup inside the first closeStep, under closeLock). */
+    @Volatile private var r62Icon = false
     /** r62e: a near-full throw's starting clock rate (hs<pct>). */
     @Volatile private var hardSlow = 0.75f
     private const val HARD_SLOW_MS = 180f
@@ -3577,7 +3601,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
