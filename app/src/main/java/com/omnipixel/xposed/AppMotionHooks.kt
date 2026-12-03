@@ -2131,16 +2131,34 @@ object AppMotionHooks {
             if (!dragWatchOn) return@runCatching
             val present = recordOffset(fd)
             val ft = fd.frameTimeNanos / 1_000_000L
+            if (trace()) { val lt = android.os.SystemClock.uptimeMillis() - ft; if (lt > 4L) log("trace watch late +${ft % 100000}: $lt ms") }
             // Watch ends with the close, or once the drag has gone quiet for a while.
             // The close has started: this thread draws its first frame now (the main thread's own first close frame
             // was the one lost after a bridge frame, r13c f2/f6), then the close tick carries on.
-            if (closeStartedAt > dragWatchFrom) { dragWatchOn = false; if (r58Tick) tickFrame(fd) else synchronized(closeLock) { tickFrame(fd) }; return@runCatching }
+            if (closeStartedAt > dragWatchFrom) {
+                dragWatchOn = false
+                val late = android.os.SystemClock.uptimeMillis() - ft; val n0 = System.nanoTime()
+                if (r58Tick) tickFrame(fd) else synchronized(closeLock) {
+                    val w = System.nanoTime() - n0
+                    if (trace() && (late > 3L || w > 1_000_000L)) log("trace first tick late +${ft % 100000}: ${late} ms after its vsync, lock wait ${"%.1f".format(w / 1e6)} ms")
+                    tickFrame(fd)
+                }
+                return@runCatching
+            }
             if (ft - maxOf(dragLastT, dragCardSince) > 400L) { dragWatchOn = false; return@runCatching }
             // r31: ~2 ms in, if the launcher's main thread has not even started this vsync's frame (it was ~25 ms late at
             // about half the back releases, s8l/ab4: its late frame applied after SurfaceFlinger's commit), draw it now.
             if (!lateBridge) closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present, early = true) }.onFailure { log("bridge: $it") } }, bridgeEarlyMs)
             closeHandler.postDelayed({ runCatching { bridgeFrame(ft, present) }.onFailure { log("bridge: $it") } }, 5L)
-            if (!noPre) closeHandler.postDelayed({ runCatching { if (r58Tick) preBridge(ft, present) else synchronized(closeLock) { preBridge(ft, present) } }.onFailure { log("pre bridge: $it") } }, (frameStepMs() * 0.6f).toLong())
+            val preAt = android.os.SystemClock.uptimeMillis() + (frameStepMs() * 0.6f).toLong()
+            if (!noPre) closeHandler.postDelayed({ runCatching {
+                val runAt = android.os.SystemClock.uptimeMillis(); val n0 = System.nanoTime()
+                if (r58Tick) preBridge(ft, present) else synchronized(closeLock) {
+                    val w = System.nanoTime() - n0
+                    if (trace() && (runAt - preAt > 2L || w > 1_000_000L)) log("trace pre late +${ft % 100000}: ran ${runAt - preAt} ms late, lock wait ${"%.1f".format(w / 1e6)} ms")
+                    preBridge(ft, present)
+                }
+            }.onFailure { log("pre bridge: $it") } }, (frameStepMs() * 0.6f).toLong())
             android.view.Choreographer.getInstance().postVsyncCallback(dragWatchCallback())
         }.onFailure { dragWatchOn = false; log("drag watch: $it") }
     }
