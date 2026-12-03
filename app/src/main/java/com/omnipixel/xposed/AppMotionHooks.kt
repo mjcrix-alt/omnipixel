@@ -648,7 +648,13 @@ object AppMotionHooks {
                     synchronized(closeLock) {
                         if (!g.task.isValid) return@before
                         g.finishSent = true
-                        gapTx(t, g.task, g.geo(android.os.SystemClock.uptimeMillis() + frameStepMs().toLong()))
+                        // r57: this finish is applied AS SOON AS POSSIBLE (~1.5 vsyncs to the glass), while our own pill frames are
+                        // stamped ~3 vsyncs ahead (desired present): the frame on screen when it lands has a frame time of about NOW
+                        // minus a frame. It took now + 1 frame: the cut jumped ~2 frames ahead (+111 px, s16/go: 5 of 6 runs, "a merged
+                        // frame") and then held while our queued frames caught up. A/B: debug.omnipixel.motion=r56cut.
+                        // (cf<ms> in debug.omnipixel.motion tunes the offset; s16/go: -1 frame gave hold-then-jump, so 0 by default)
+                        val fAt = android.os.SystemClock.uptimeMillis() + (if (r56Cut) frameStepMs().toLong() else cutOffsetMs)
+                        gapTx(t, g.task, g.geo(fAt))
                         // ... and WM's finish hides the home task and the wallpaper (the launch had sent them to the back): the pill
                         // showed on black for a frame (s7a/g7 1565) until the recents start showed them again.
                         launchHome?.takeIf { it.isValid }?.let { t.setVisibility(it, true); t.setAlpha(it, 1f) }
@@ -1731,7 +1737,8 @@ object AppMotionHooks {
                 val t = android.view.SurfaceControl.Transaction()
                 if (leash.isValid) { XposedHelpers.callMethod(t, "setMatrix", leash, android.graphics.Matrix(), FloatArray(9)); XposedHelpers.callMethod(t, "setCornerRadius", leash, 0f) }
                 rims[leash]?.forEach { if (it.isValid) t.setAlpha(it, 0f) }
-                gapTx(t, g.task, g.geo(now))
+                // r57: queued behind our timed frames (same apply token), it lands with the open's last (look-ahead) frame
+                gapTx(t, g.task, g.geo(if (r56Cut) now else maxOf(now, lt)))
                 t.apply()
             }.onFailure { log("gap start: $it") }
         }
@@ -3203,6 +3210,9 @@ object AppMotionHooks {
     @Volatile private var r56Anchor = false
     /** A/B (r57): r56hold = a tap during a landing raises the home blur / zoom to full before the launch (r20..r56). */
     @Volatile private var r56Hold = false
+    /** A/B (r57): r56cut = the cut open's pill in the launch finish is taken a frame AHEAD (r26..r56), not a frame behind. */
+    @Volatile private var r56Cut = false
+    @Volatile private var cutOffsetMs = 0L
     /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
     @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
@@ -3220,7 +3230,7 @@ object AppMotionHooks {
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
             lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; noPreGap = "nopregap" in s; keepBlur = "keepblur" in s; r55cRate = "r55crate" in s; rateCap = s.firstOrNull { it.startsWith("rc") }?.drop(2)?.toFloatOrNull()?.coerceIn(1.3f, 4.5f) ?: 1.8f; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
             com.omnipixel.shared.PillMotion.r55Shape = "r55shape" in s; r55Gap = "r55gap" in s; anySlot = "anyslot" in s; blackOk = "blackok" in s
-            r56Anchor = "r56anchor" in s; r56Hold = "r56hold" in s
+            r56Anchor = "r56anchor" in s; r56Hold = "r56hold" in s; r56Cut = "r56cut" in s; cutOffsetMs = s.firstOrNull { it.startsWith("cf") }?.drop(2)?.toLongOrNull()?.coerceIn(-40L, 40L) ?: 0L
             // r57 feel (see PillMotion.overshootK / softTail, pushScale)
             com.omnipixel.shared.PillMotion.overshootK = s.firstOrNull { it.startsWith("os") }?.drop(2)?.toFloatOrNull()?.let { it / 1000f }?.coerceIn(0f, 0.05f) ?: 0f
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s

@@ -107,9 +107,10 @@ object PillShell {
         if (!task.isValid) return
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
-        // The frame this goes out with is ~one vsync away.
+        // The start transaction goes out at once (~1.5 vsyncs to the glass) while the launcher's pill frames are stamped ~3 vsyncs
+        // ahead: r57 takes the pill at NOW (it took now + 8 ms: a jump ahead at the cut).
         val now = android.os.SystemClock.uptimeMillis()
-        val e = (now + 8L - pd.t0).toFloat()
+        val e = (now - pd.t0).toFloat()
         // (r56: before the open's last frame time - it was drawn a vsync ahead - the pill is extrapolated back, not held)
         val k = if (e < 0f) e else GAP_TAU * (1f - kotlin.math.exp(-e / GAP_TAU))
         val d = 1f - 0.16f * (e / 200f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
