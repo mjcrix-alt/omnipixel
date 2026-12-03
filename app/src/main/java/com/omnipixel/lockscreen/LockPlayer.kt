@@ -239,6 +239,7 @@ object LockPlayer {
         val a = (if (plan != null) islandActivity(plan.id) else null)
             ?: (LockScreen.items.value.getOrNull(LockScreen.barIndex.value) as? BarItem.Act)?.a ?: return false
         val island = plan != null && a.id == plan.id
+        Hooks.log("lock: player sleep: island plan=${plan?.id?.take(40) ?: "none (${AodFlight.last})"} -> ${if (island) "island mode" else "bar"}")
         // Music in the bar: only playing music. From the island: what it showed (paused too: it was on screen).
         if (!c.lockPlayer || a.media == null || (!island && a.media.playing != true) || !LockScreen.keyguard) return false
         LockScreen.collapseStack(animate = false)
@@ -272,22 +273,37 @@ object LockPlayer {
     /** The island going away for a lock while showing [a]: will the AOD player take it (AodFlight.accept)? */
     fun acceptIsland(a: LiveActivity): Boolean {
         var ok = false
+        acceptWhyNot = "error"
         LockScreen.guard("playerAcceptIsland") {
             val c = LockScreen.config
-            if (!LockScreen.active || !c.lockPlayer || a.media == null || art(a) == null || !aodEnabled()) return@guard
-            // Already open on the lock screen by hand (can't really happen from an unlocked phone): leave it.
-            if (open.value && !autoAod) return@guard
-            if (open.value && autoAod && !fromIsland.value) {
-                // The sleep came first and the art already started out of the bar: the island takes over
-                // while that has barely begun (else the bar's lift runs on and the island tucks as before).
-                if (mediaId != a.id || t.floatValue > 0.35f || dz.floatValue > 0.3f) return@guard
-                anim?.cancel(); setT(1f); fromIsland.value = true
-                Hooks.log("lock: player aod from the bar -> island flight")
+            acceptWhyNot = when {
+                !LockScreen.active -> "lock screen off"
+                !c.lockPlayer -> "lock player setting off"
+                a.media == null -> "not media"
+                art(a) == null -> "no album art"
+                !aodEnabled() -> "always-on display off"
+                // Already open on the lock screen by hand (can't really happen from an unlocked phone): leave it.
+                open.value && !autoAod -> "player already open by hand"
+                else -> null
+            } ?: run {
+                if (open.value && autoAod && !fromIsland.value) {
+                    // The sleep came first and the art already started out of the bar: the island takes over
+                    // while that has barely begun (else the bar's lift runs on and the island tucks as before).
+                    if (mediaId != a.id || t.floatValue > 0.35f || dz.floatValue > 0.3f)
+                        return@run "player already lifting from the bar (id=${mediaId == a.id} t=${"%.2f".format(t.floatValue)} dz=${"%.2f".format(dz.floatValue)})"
+                    anim?.cancel(); setT(1f); fromIsland.value = true
+                    Hooks.log("lock: player aod from the bar -> island flight")
+                }
+                null
             }
-            ok = true
+            ok = acceptWhyNot == null
         }
+        Hooks.log("lock: island offer ${a.id.take(40)}: ${if (ok) "accepted" else "declined: $acceptWhyNot"}")
         return ok
     }
+
+    /** Why the last [acceptIsland] said no (null = it accepted). */
+    @Volatile var acceptWhyNot: String? = null; private set
 
     private fun aodEnabled(): Boolean = runCatching {
         android.provider.Settings.Secure.getInt(LockScreen.context()?.contentResolver, "doze_always_on", 1) != 0

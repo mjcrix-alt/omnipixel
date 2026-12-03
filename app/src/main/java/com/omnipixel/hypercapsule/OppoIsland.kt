@@ -213,6 +213,78 @@ private class OState {
     var aroundBlack by mutableStateOf(false)
     /** Locking with music: the island flying into the AOD player's art circle (see [AodFlight]). */
     var flight by mutableStateOf<Flight?>(null)
+    /** Expanding / collapsing music: the one album art travelling between the pill and the media card. */
+    var morph by mutableStateOf<ArtMorph?>(null)
+}
+
+/**
+ * The pill's album art travelling into the expanded media card's art spot (or back): it leaves the
+ * pill's art circle, moves and grows to the card's art and rounds its corners into the card's (and
+ * the reverse on collapse). While it travels, neither the pill's art nor the card's is drawn, so there
+ * is one album art on screen at every frame.
+ */
+private class ArtMorph(
+    /** The media card it goes into / comes out of. */
+    val card: CardAnim,
+    val art: ImageBitmap,
+    /** True: pill -> card (expand); false: card -> pill (collapse). */
+    val toCard: Boolean,
+    /** Where it starts (screen px) and how card-like its corners are there (0 = circle, 1 = card art). */
+    val from: R4, val fromCard: Float,
+    /** Composed at the card art's size (px), so it is only ever scaled down. */
+    val d0: Float,
+) {
+    /** 0 = at [from], 1 = at the target (a spring: may pass 1 a little). */
+    val p = Animatable(0f)
+    /** Where it lands (live: the card's place can still move while it travels). */
+    var to: () -> R4? = { null }
+    /** The shape carrying it right now (and the margin to keep from its ends): the art is kept inside it. */
+    var within: () -> R4? = { null }
+    var margin = 0f
+
+    fun rect(): R4 {
+        val t = to() ?: return from
+        val r = lerpR(from, t, p.value)
+        val b = within() ?: return r
+        // Never outside the shape that carries it (a merging card narrows faster than the art travels).
+        val lo = b.l + margin; val hi = b.r - margin - r.w
+        val dx = if (hi < lo) (b.l + b.r) / 2 - (r.l + r.r) / 2 else if (r.l < lo) lo - r.l else if (r.l > hi) hi - r.l else 0f
+        return R4(r.l + dx, r.t, r.r + dx, r.b)
+    }
+
+    /** 0 = circle, 1 = the card art's rounded square. */
+    fun cardness(): Float {
+        val e = p.value.coerceIn(0f, 1f)
+        return lerpF(fromCard, if (toCard) 1f else 0f, e)
+    }
+}
+
+/** The media card's art at its resting place in [cd] right now (screen px). */
+private fun OGeo.cardArtRect(cd: CardAnim): R4 {
+    val x = cardLeft + ART_INSET_X.value * density
+    // The card layer moves by yOff + drag; the art trails a drag by 30 % (FlipArt's parallax).
+    val y = cd.finalTop + cd.yOff.value + cd.drag.value * 0.7f + ART_INSET_Y.value * density
+    val d = ART.value * density
+    return R4(x, y, x + d, y + d)
+}
+
+/**
+ * The art carried inside a shape [r] (a dropping / merging card, or the pill as it grows back): [pad] in
+ * from its left end and top, at most [maxD] across and never bigger than the shape, so the travelling
+ * art always sits inside the black / tinted shape that carries it.
+ */
+private fun anchorIn(r: R4, maxD: Float, pad: Float, minD: Float): R4 {
+    val d = min(maxD, min(r.h, r.w) - 2 * pad).coerceAtLeast(minD)
+    val l = r.l + pad
+    val t = r.t + min(pad, (r.h - d) / 2)
+    return R4(l, t, l + d, t + d)
+}
+
+/** The pill's art circle for a pill [w] wide (MediaRow: the camera hole's size, [inset] in from the left end). */
+private fun OGeo.pillArtRect(w: Float): R4 {
+    val inset = (h - hole) / 2
+    val l = cx - w / 2 + inset
+    return R4(l, cy - hole / 2, l + hole, cy + hole / 2)
 }
 
 /**
@@ -222,11 +294,13 @@ private class OState {
  */
 private class Flight(
     val from: R4, val fromCorner: Float, val fromColor: Color, val fromColor2: Color,
-    /** The pill's art circle (it is the flying art from frame 0); null = a card: the art fades in. */
+    /** The art's place at the start (the pill's art circle / the card's art): it is the flying art from frame 0. */
     val artFrom: R4?,
     val art: ImageBitmap,
     /** Diameter the art's layer is composed at (the AOD circle's), so it is only ever scaled down. */
     val d0: Float,
+    /** From the expanded media card (its colour turns black; its art starts as a rounded square). */
+    val fromCard: Boolean = false,
 ) {
     /** 0 = where it started, 1 = at the AOD circle (a spring: may pass 1 a little). */
     val move = Animatable(0f)
@@ -235,7 +309,7 @@ private class Flight(
     /** Art opacity (pill: 1 from the start; card: fades in as the card's own content goes). */
     val artIn = Animatable(if (artFrom != null) 1f else 0f)
     /** Card colour -> black. */
-    val black = Animatable(if (artFrom != null) 1f else 0f)
+    val black = Animatable(if (fromCard) 0f else 1f)
     /** Dissolve into the glow: 0 = sharp, 1 = gone. */
     val gone = Animatable(0f)
     /** The dissolve blooms out (into the glow) rather than just fading; an abort only fades. */
@@ -245,6 +319,8 @@ private class Flight(
     val sx get() = artFrom?.let { (it.l + it.r) / 2 } ?: ((from.l + from.r) / 2)
     val sy get() = artFrom?.let { (it.t + it.b) / 2 } ?: ((from.t + from.b) / 2)
     val sd get() = artFrom?.w ?: (min(from.w, from.h) * 0.5f)
+    /** The art's corner as a fraction of its size: the card art's rounded square -> a circle as it hugs. */
+    fun artCorner(): Float = if (!fromCard || artFrom == null) 0.5f else lerpF(ART_CORNER, 0.5f, hug.value.coerceIn(0f, 1f))
 
     /** The art circle now. */
     fun artRect(): R4 {
@@ -487,6 +563,9 @@ internal fun OppoSurface(c: IslandController) {
         // Cards.
         CardsLayer(c, st, geo)
 
+        // Expanding / collapsing music: the album art travelling between the pill and the card.
+        st.morph?.let { m -> key(m) { MorphArt(m) } }
+
         // Locking with music: the album art flying into the AOD player (over everything of ours).
         st.flight?.let { f -> key(f) { FlightArt(f) } }
     }
@@ -511,10 +590,34 @@ private fun FlightArt(f: Flight) {
                 val blur = g * 30f * f.d0 / 305f
                 renderEffect = if (blur > 0.5f) BlurEffect(blur, blur, TileMode.Decal) else null
                 clip = true
-                shape = CircleShape
+                val k = f.artCorner()
+                shape = if (k >= 0.5f) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(f.d0 * k)
             },
     ) {
         Image(f.art, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** The album art travelling between the pill and the media card (composed at the card art's size). */
+@Composable
+private fun MorphArt(m: ArtMorph) {
+    val d = LocalDensity.current
+    Box(
+        Modifier
+            .size(with(d) { m.d0.toDp() })
+            .graphicsLayer {
+                val a = m.rect()
+                transformOrigin = TransformOrigin(0f, 0f)
+                translationX = a.l; translationY = a.t
+                val s = a.w / m.d0
+                scaleX = s; scaleY = a.h / m.d0
+                // Corner in the layer's own px: half its size (a circle) -> the card art's corner.
+                val k = m.cardness().coerceIn(0f, 1f)
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(lerpF(m.d0 / 2, m.d0 * ART_CORNER, k))
+                clip = true
+            },
+    ) {
+        Image(m.art, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -624,6 +727,7 @@ private suspend fun OState.appear(c: IslandController, geo: OGeo) = coroutineSco
 
 private suspend fun OState.showPill(c: IslandController, geo: OGeo, t: Target.Pill) {
     untuck(c)
+    if (cards.none { it.shown }) morph = null
     if (cards.any { it.shown }) mergeCards(c, geo, toPill = true)
     else if (pill == null || pillW.value < 1f) appear(c, geo)
     else if (pill?.key != t.key) {
@@ -676,12 +780,20 @@ private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
     StatusBarBridge.setChargingChrome(false, false)
     val visible = pillW.value > 0.5f || cards.any { it.shown }
     // Locking with music in the island: it flies into the AOD player instead of into the camera.
-    val plan = if (fast) AodFlight.current() else null
+    // The offer is normally made as the system state changes (IslandController.offerAodFlight); if it
+    // wasn't (order of events differs between phones / releases), the hide offers what it shows itself.
+    val showing = if (visible) (cards.firstOrNull { it.shown && it.media }?.id ?: pill?.activityId?.takeIf { pillW.value >= 1f }) else null
+    val plan = if (!fast) null else AodFlight.current() ?: showing?.let { id ->
+        if (c.liveById(id)?.media == null) null
+        else { c.log("aod flight: hide found no plan for $id (${AodFlight.last}): offering now"); if (c.offerAtHide(id)) AodFlight.current() else null }
+    }
     if (plan != null) {
         // (Not consumed: the lock's sleep may come after this and reads it too; it goes stale by itself.)
         if (visible && flyToAod(c, geo, plan.id)) return
         AodFlight.failed = true
-        c.log("aod flight: not flown (visible=$visible pill=${pill?.activityId} cards=${cards.count { it.shown }})")
+        c.log("aod flight: not flown: ${if (!visible) "nothing on screen" else AodFlight.notFlown} (pill=${pill?.activityId} cards=${cards.count { it.shown }})")
+    } else if (fast && showing != null && c.liveById(showing)?.media != null) {
+        c.log("aod flight: not flying (no accepted plan: ${AodFlight.last}): tuck into the camera")
     }
     if (fast && visible) {
         // Shade / screen off: SystemUI's main thread is busy, so the shrink runs on the
@@ -718,23 +830,28 @@ private suspend fun OState.hide(c: IslandController, geo: OGeo, fast: Boolean) {
  */
 private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String): Boolean {
     val a = c.liveById(id) ?: (pill?.snapshot as? Display.Compact)?.activity?.takeIf { it.id == id }
-    val bmp = ((a?.leading ?: (pill?.snapshot as? Display.Compact)?.activity?.leading) as? Glyph.Picture)?.bitmap ?: return false
-    val tgt = AodFlight.target?.invoke() ?: return false
+    val bmp = ((a?.leading ?: (pill?.snapshot as? Display.Compact)?.activity?.leading) as? Glyph.Picture)?.bitmap
+        ?: run { AodFlight.notFlown = "no album art bitmap"; return false }
+    val tgt = AodFlight.target?.invoke() ?: run { AodFlight.notFlown = "no AOD target (lock screen layer missing)"; return false }
     val card = cards.firstOrNull { it.shown && it.id == id }
     val f: Flight
     if (card != null) {
         val r = card.rect(geo, kpW)
         val corner = if (card.media || geo.concentric) geo.cardCorner else geo.cardCorner * COMPACT_CORNER
-        f = Flight(r, min(corner, min(r.w, r.h) / 2), card.color, card.color2, null, bmp.asImageBitmap(), tgt[2])
+        // The card's own art is the flying one from frame 0 (the card's art is hidden: LocalArtHidden).
+        val art = morph?.takeIf { it.card === card }?.rect() ?: geo.cardArtRect(card)
+        f = Flight(r, min(corner, min(r.w, r.h) / 2), card.color, card.color2, art, bmp.asImageBitmap(), tgt[2], fromCard = true)
     } else {
-        if (pill?.activityId != id || pillW.value < 1f) return false
+        if (pill?.activityId != id || pillW.value < 1f) {
+            AodFlight.notFlown = "the pill shows ${pill?.activityId} (w=${pillW.value.roundToInt()}), not $id"; return false
+        }
         val pw = pillW.value; val ph = min(pillH.value, pw)
         val top = geo.cy + pillDy.value - ph / 2
         val r = R4(geo.cx - pw / 2, top, geo.cx + pw / 2, top + ph)
-        // MediaRow: the art circle (the camera hole's size) sits [inset] in from the pill's left end.
-        val inset = (geo.h - geo.hole) / 2
-        val artL = r.l + inset; val artCy = top + ph / 2
-        val art = R4(artL, artCy - geo.hole / 2, artL + geo.hole, artCy + geo.hole / 2)
+        // MediaRow: the art circle (the camera hole's size) sits in from the content's left end; the
+        // content is laid out at its measured width (the shape may be mid-overshoot / mid-landing).
+        val cw = pill?.key?.let { measured[it]?.toFloat() } ?: pw
+        val art = morph?.rect() ?: geo.pillArtRect(cw)
         f = Flight(r, ph / 2, Color.Black, Color.Black, art, bmp.asImageBitmap(), tgt[2])
     }
     f.tx = tgt[0]; f.ty = tgt[1]; f.td = tgt[2]
@@ -751,6 +868,8 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
         // The flight takes over from the pill / card in the same frame: their shapes stop drawing
         // (the flight draws the same shape at the same place), their content fades out on top.
         flight = f
+        // (Same frame: an art travelling between the pill and the card hands over to the flight.)
+        morph = null
         coroutineScope {
             if (card != null) {
                 cards.filter { it.shown }.forEach { cd ->
@@ -770,10 +889,7 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
                 }
             }
             launch { f.hug.animateTo(1f, tween(340, easing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f))) }
-            if (card != null) {
-                launch { delay(40); f.artIn.animateTo(1f, tween(260, easing = LinearOutSlowInEasing)) }
-                launch { f.black.animateTo(1f, tween(320, easing = LinearEasing)) }
-            }
+            if (card != null) launch { f.black.animateTo(1f, tween(320, easing = LinearEasing)) }
             // Travel: eased, slow to leave the camera (SystemUI's main thread is busiest in the first
             // ~100 ms of a screen-off: a spring's quick start showed as a jump there), quick through
             // the middle, a long soft landing in the circle.
@@ -821,6 +937,7 @@ private const val DISSOLVE_MS = 600
 private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
     pillW.snapTo(0f); pillH.snapTo(0f); content.snapTo(0f); landAlpha.snapTo(1f); pillDy.snapTo(0f)
     dragX.snapTo(0f); dragY.snapTo(0f)
+    morph = null
     cards.clear()
     pill = null
     measured.clear()
@@ -850,6 +967,27 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
     val order = t.ids.withIndex().associate { it.value to it.index }
     val sorted = cards.sortedBy { order[it.id] ?: -1 }
     if (sorted != cards.toList()) { cards.clear(); cards.addAll(sorted) }
+    // Music in the pill expanding into its card: its album art leaves the pill's art circle and travels
+    // into the card's art spot (ArtMorph). Taken over in this frame, so the pill's art never fades in place.
+    val pillId = pill?.activityId
+    val pillArt = pillId?.takeIf { fresh && pillW.value >= 1f && content.value > 0.5f && it in added }?.let { id ->
+        val a = c.liveById(id)
+        ((a?.leading as? Glyph.Picture)?.bitmap)?.takeIf { a.kind == ActivityKind.MEDIA }
+    }
+    val morphCard = pillArt?.let { cards.firstOrNull { cd -> cd.id == pillId && cd.shown } }
+    if (pillArt != null && morphCard != null) {
+        val w = pill?.key?.let { measured[it]?.toFloat() } ?: pillW.value
+        val artD = ART.value * geo.density
+        val pad = ART_INSET_X.value * geo.density
+        morph = ArtMorph(morphCard, pillArt.asImageBitmap(), toCard = true, from = geo.pillArtRect(w), fromCard = 0f, d0 = artD)
+            .also { m ->
+                // Carried by the card as it drops and grows (inside its shape), ending exactly on its art.
+                m.to = { if (morphCard.finalH > 0f) anchorIn(morphCard.rect(geo, kpW), artD, pad, geo.hole * 0.5f) else null }
+            }
+    } else morph?.let { m ->
+        // Caught mid-way (a re-run of the stack): keep going to the card it belongs to, else drop it.
+        if (!(m.toCard && m.card.shown && cards.contains(m.card))) morph = null
+    }
     // The pill squeezes a little and drains into the camera while the drops fall out (and any
     // pill left over from an interrupted expand drains too). Its content stays composed (only
     // faded) so collapsing back doesn't have to rebuild it.
@@ -871,6 +1009,15 @@ private suspend fun OState.showStack(c: IslandController, geo: OGeo, t: Target.S
         launch {
             delay(i * CASCADE_MS)
             cd.drop(fresh && !pillGone(), revealDelay = 120L + i * 35L) { if (i == 0 && userTap) c.haptic(Haptic.Pinch) }
+        }
+    }
+    // The travelling art: off with its card's drop (the drop's lobe first), lands as the card settles.
+    morph?.takeIf { it.toCard }?.let { m ->
+        launch {
+            val i = drops.reversed().indexOf(m.card).coerceAtLeast(0)
+            delay(i * CASCADE_MS + 40L)
+            m.p.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 360f))
+            if (morph === m) morph = null
         }
     }
     // Cards caught mid-merge (or mid-drop) grow back from wherever they are.
@@ -908,6 +1055,7 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     if (android.os.SystemClock.uptimeMillis() - c.launchAt < 600) {
         val going = cards.filter { it.shown }
         coroutineScope { going.forEach { cd -> launch { cd.fade.animateTo(0f, tween(110)) } } }
+        morph = null
         cards.removeAll(going)
         cards.removeAll { it.warm || it.leaving }
         if (toPill) { setPill(c); content.snapTo(0f) }
@@ -921,37 +1069,76 @@ private suspend fun OState.mergeCards(c: IslandController, geo: OGeo, toPill: Bo
     }
     kpW = restW * 0.78f
     val merging = cards.filter { it.shown }
+    // Collapsing into music in the pill: the card's album art travels back into the pill's art circle
+    // (ArtMorph) instead of fading out with the card while the pill fades its own in.
+    val prev = morph
+    val back = if (!toPill) null else pill?.activityId?.let { id ->
+        val cd = merging.firstOrNull { it.id == id } ?: return@let null
+        val a = c.liveById(id) ?: cd.last
+        val bmp = (a.leading as? Glyph.Picture)?.bitmap?.takeIf { a.kind == ActivityKind.MEDIA } ?: return@let null
+        val start = prev?.takeIf { it.card === cd }
+        val inset = (geo.h - geo.hole) / 2
+        val rest = geo.pillArtRect(restW)
+        ArtMorph(cd, bmp.asImageBitmap(), toCard = false, from = start?.rect() ?: geo.cardArtRect(cd),
+            fromCard = start?.cardness() ?: 1f, d0 = ART.value * geo.density).also { m ->
+            // Carried inside the merging card, then inside the pill as it grows back, ending on the
+            // pill's art circle (where the pill's own art is laid out).
+            fun carrier(): R4 = if (cards.contains(cd)) cd.rect(geo, kpW) else {
+                val pw = pillW.value; val ph = min(pillH.value, pw)
+                R4(geo.cx - pw / 2, geo.cy + pillDy.value - ph / 2, geo.cx + pw / 2, geo.cy + pillDy.value + ph / 2)
+            }
+            m.to = {
+                if (!cards.contains(cd) && pillW.value >= restW) rest
+                else anchorIn(carrier(), geo.hole, inset, geo.hole * 0.5f)
+            }
+            m.within = { if (!cards.contains(cd) && pillW.value >= restW) null else carrier() }
+            m.margin = inset
+        }
+    }
+    morph = back
     cards.removeAll { it.warm || it.leaving }
     merging.forEach { cd -> cd.from = cd.rect(geo, kpW); cd.mode = CardMode.Merge; cd.merge.snapTo(0f) }
+    // (One scope for the whole merge: the art lands while the pill grows back.)
     coroutineScope {
-        merging.forEachIndexed { i, cd ->
-            // Like ColorOS: content dims and the material turns back to black, top card first;
-            // then the cards narrow and rise into the island one after another and merge.
-            launch { delay(i * 15L); cd.content.animateTo(0f, tween(90)) }
-            launch { delay(i * 15L); cd.tint.animateTo(0f, tween(100, easing = LinearEasing)) }
+        // The art goes up as the cards rise and lands in the pill as it settles; it hands over to the
+        // pill's own art once the pill's content is in (so the art never dims in between).
+        back?.let { m ->
             launch {
-                delay(i * 18L)
-                cd.merge.animateTo(1f, tween(150, easing = LinearEasing))
-                cd.merge.animateTo(2f, tween(100, easing = LinearOutSlowInEasing))
+                m.p.animateTo(1f, spring(dampingRatio = 0.95f, stiffness = 520f))
+                withTimeoutOrNull(900) { snapshotFlow { content.value }.first { it >= 0.98f } }
+                if (morph === m) morph = null
             }
         }
-        // The dot comes back first (from whatever is left of the pill) and reaches for the card.
-        val dot = geo.dot
-        if (pillW.value < geo.hole * 0.7f) { pillW.snapTo(geo.hole * 0.7f); pillH.snapTo(geo.hole * 0.7f) }
-        launch { pillH.animateTo(dot, tween(40)) }
-        pillW.animateTo(dot, tween(40))
-        if (toPill) pillW.animateTo(geo.hole * 1.9f, tween(140, easing = FastOutSlowInEasing))
-    }
-    cards.removeAll(merging)
-    if (toPill) {
-        // The merged blob is exactly the pill's shape here (see CardAnim.rect), so swap them.
-        pillW.snapTo(kpW); pillH.snapTo(geo.h * 1.5f)
-        // Only when you closed it (not when it folds away on its own).
-        if (android.os.SystemClock.uptimeMillis() - c.userCollapseAt < 1500) c.haptic(Haptic.Merge)
-        c.footprint(geo, restW)
-        grow(c, geo, restW, landing = false)
-    } else {
-        pillW.snapTo(geo.hole * 1.2f); pillH.snapTo(geo.hole * 1.2f)
+        coroutineScope {
+            merging.forEachIndexed { i, cd ->
+                // Like ColorOS: content dims and the material turns back to black, top card first;
+                // then the cards narrow and rise into the island one after another and merge.
+                launch { delay(i * 15L); cd.content.animateTo(0f, tween(90)) }
+                launch { delay(i * 15L); cd.tint.animateTo(0f, tween(100, easing = LinearEasing)) }
+                launch {
+                    delay(i * 18L)
+                    cd.merge.animateTo(1f, tween(150, easing = LinearEasing))
+                    cd.merge.animateTo(2f, tween(100, easing = LinearOutSlowInEasing))
+                }
+            }
+            // The dot comes back first (from whatever is left of the pill) and reaches for the card.
+            val dot = geo.dot
+            if (pillW.value < geo.hole * 0.7f) { pillW.snapTo(geo.hole * 0.7f); pillH.snapTo(geo.hole * 0.7f) }
+            launch { pillH.animateTo(dot, tween(40)) }
+            pillW.animateTo(dot, tween(40))
+            if (toPill) pillW.animateTo(geo.hole * 1.9f, tween(140, easing = FastOutSlowInEasing))
+        }
+        cards.removeAll(merging)
+        if (toPill) {
+            // The merged blob is exactly the pill's shape here (see CardAnim.rect), so swap them.
+            pillW.snapTo(kpW); pillH.snapTo(geo.h * 1.5f)
+            // Only when you closed it (not when it folds away on its own).
+            if (android.os.SystemClock.uptimeMillis() - c.userCollapseAt < 1500) c.haptic(Haptic.Merge)
+            c.footprint(geo, restW)
+            grow(c, geo, restW, landing = false)
+        } else {
+            pillW.snapTo(geo.hole * 1.2f); pillH.snapTo(geo.hole * 1.2f)
+        }
     }
 }
 
@@ -1435,6 +1622,9 @@ private fun CardsLayer(c: IslandController, st: OState, geo: OGeo) {
                             LocalReveal provides { if (cd.warm) 0f else cd.content.value },
                             LocalCardDrag provides { cd.drag.value },
                             LocalCardAccent provides look.accent,
+                            // One album art: while the island's travelling art (expand / collapse / AOD
+                            // flight) stands in for this card's, the card doesn't draw its own.
+                            LocalArtHidden provides { st.morph?.card === cd || st.flight != null },
                         ) {
                             ExpandedCard(a, c, width = cardWdp, topPad = 20.dp, oppo = true)
                         }
@@ -1552,6 +1742,8 @@ private fun PillRow(c: IslandController, pc: PillContent, geo: OGeo, st: OState,
     val lead = Modifier.graphicsLayer {
         // Flying into the AOD player: the flight draws this art (same place at its first frame).
         if (st.flight != null) { alpha = 0f; return@graphicsLayer }
+        // Expanding / collapsing: the art is the travelling one (ArtMorph) until it has landed here.
+        if (st.morph != null && kind == ActivityKind.MEDIA) { alpha = 0f; return@graphicsLayer }
         val p = (st.content.value / 0.75f).coerceIn(0f, 1f)
         alpha = p; scaleX = 0.85f + 0.15f * p; scaleY = scaleX
     }

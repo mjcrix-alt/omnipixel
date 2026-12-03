@@ -263,7 +263,7 @@ fun Modifier.reveal(index: Int): Modifier {
 @Composable
 fun ExpandedCard(a: LiveActivity, c: IslandController, width: Dp, topPad: Dp, oppo: Boolean = false) {
     Column(
-        if (oppo && a.kind == ActivityKind.MEDIA) Modifier.width(width).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp)
+        if (oppo && a.kind == ActivityKind.MEDIA) Modifier.width(width).padding(start = ART_INSET_X, end = 18.dp, top = ART_INSET_Y, bottom = 12.dp)
         else if (oppo) Modifier.width(width).padding(start = 20.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)
         else Modifier.width(width).padding(start = 20.dp, end = 20.dp, top = topPad, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(if (oppo) 10.dp else 14.dp),
