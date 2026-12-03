@@ -650,6 +650,8 @@ class LockLayer(ctx: Context) : View(ctx) {
 
     /** Bottom of the clock block (date line included) in px, for placing the card stack under it. */
     fun clockBottom(): Float = lerp(930f * s, (310f + COMPACT_DY) * s, compactT.coerceIn(0f, 1f))
+    /** The clock sits in its compact form (not big, not morphing): the card stack lies just under [clockBottom]. */
+    fun clockCompactSettled(): Boolean = compactTo == 1f && compactT >= 0.999f
 
     @Volatile var clockState = "none"
     /** Debug (PING): our draws in total and while dozing (the AOD budget is ~1 a minute). */

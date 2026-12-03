@@ -30,9 +30,44 @@ internal object CardMaterial {
     private val rect = RectF()
     private val m = Matrix()
     private val loc = IntArray(2)
+    private val loc2 = IntArray(2)
     private var shader: BitmapShader? = null
     private var shaderBmp: android.graphics.Bitmap? = null
     private val idCache = HashMap<Int, String>()
+    /** Where each card was on screen (packed x, y) and its clip line when it last drew. */
+    private val drawnAt = java.util.WeakHashMap<View, Long>()
+    private val loc3 = IntArray(2)
+    private val inv = Matrix()
+    private val pts = FloatArray(2)
+    private fun pack(x: Int, y: Int, clip: Int) = (x.toLong() and 0xFFFFF) or ((y.toLong() and 0xFFFFF) shl 20) or ((clip.toLong() and 0xFFFFF) shl 40)
+    /** The clip line (screen y) under the compact clock now, or -1. */
+    private fun clipLine(): Int = LockScreen.layer()?.takeIf { it.isAttachedToWindow && it.height > 0 && it.clockCompactSettled() }?.let { l ->
+        l.getLocationOnScreen(loc2); (loc2[1] + l.clockBottom()).toInt()
+    } ?: -1
+
+    /**
+     * Per frame of the shade window (pre-draw): a card whose screen place or clip line changed since it drew is
+     * drawn again. Stock moves rows by translation (a heads-up placed at the top, rows sliding down for a new one)
+     * without redrawing their backgrounds, so the card kept the clip and the blur offset of where it last drew:
+     * the qa4 clip alone didn't stop a heads-up's empty card covering a band of the clock for ~6 frames (7a qa2
+     * w1/nh1 4.66 s), and a sliding card's blur slid with it instead of staying with the wallpaper.
+     */
+    fun recheck(nssl: android.view.ViewGroup?) {
+        if (nssl == null || drawnAt.isEmpty()) return
+        val clip = clipLine()
+        for (i in 0 until nssl.childCount) {
+            val row = nssl.getChildAt(i) as? android.view.ViewGroup ?: continue
+            if (row.visibility != View.VISIBLE) continue
+            for (j in 0 until row.childCount) {
+                val bg = row.getChildAt(j)
+                val was = drawnAt[bg] ?: continue
+                // (A row under the new-notification spring moves by its animation matrix every frame.)
+                if (row.animationMatrix != null) { bg.invalidate(); continue }
+                bg.getLocationOnScreen(loc3)
+                if (pack(loc3[0], loc3[1], clip) != was) bg.invalidate()
+            }
+        }
+    }
 
     fun draw(v: View, c: Canvas): Boolean {
         if (!NotifStyle.active || !LockScreen.cardMaterialOn()) return false
@@ -55,6 +90,27 @@ internal object CardMaterial {
         if (dozing || bmp == null) { c.drawPath(path, dark); return true }
         if (shaderBmp !== bmp) { shaderBmp = bmp; shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
         v.getLocationOnScreen(loc)
+        val line = clipLine()
+        drawnAt[v] = pack(loc[0], loc[1], line)
+        // Never over our clock: this material is opaque blurred wallpaper and the shade window sits above our
+        // layer, so a card passing through the clock (a new row's appear, a heads-up placed at the top before it
+        // joins the stack) erased a band of the digits and date for 3-9 frames. Clipped to below the clock block.
+        // (Compact clock at rest only: while it morphs from / to the big clock the stack's place changes with it.)
+        var clipTop = if (line >= 0) (line - loc[1]).toFloat() else null
+        // The new-notification spring (NotifSpring) moves the row by its animation matrix, which screen locations
+        // leave out: map the clip line through it (else the card was clipped up to ~70 px too low, over the weather).
+        val row = v.parent as? View
+        val am = row?.animationMatrix
+        if (clipTop != null && row != null && am != null && am.invert(inv)) {
+            row.getLocationOnScreen(loc3)
+            pts[0] = 0f; pts[1] = (line - loc3[1]).toFloat(); inv.mapPoints(pts)
+            clipTop = pts[1] - (loc[1] - loc3[1])
+        }
+        val clipped = clipTop != null && clipTop > rect.top
+        // LOCK_DEBUG trace: cards drawn near / over the clock (the heads-up band).
+        if (LockScreen.tracing() && (line < 0 || loc[1] + rect.top < line + 120)) com.omnipixel.xposed.Hooks.log(
+            "lock: tr card ${Integer.toHexString(System.identityHashCode(v))} y=${loc[1]} r=${rect.top.toInt()}..${rect.bottom.toInt()} line=$line clip=${clipTop?.toInt()} am=${am != null} t=${android.os.SystemClock.uptimeMillis() % 100000}")
+        if (clipped) { if (clipTop!! >= rect.bottom) return true; c.save(); c.clipRect(rect.left, clipTop, rect.right, rect.bottom) }
         val sw = v.resources.displayMetrics.widthPixels.toFloat()
         val sh = v.resources.displayMetrics.heightPixels.toFloat().let { if (it < 2000f) it else it }
         val scr = v.rootView.height.takeIf { it > 0 }?.toFloat() ?: sh
@@ -67,6 +123,7 @@ internal object CardMaterial {
         blur.alpha = (255 * k).toInt(); tint.alpha = (104 * k).toInt()
         c.drawPath(path, blur)
         c.drawPath(path, tint)
+        if (clipped) c.restore()
         return true
     }
 }

@@ -1261,6 +1261,7 @@ object LockScreen {
         }
         rowsTopNow = if (rows > 0) top else -1f
         returnFadeFrame(rows)
+        if (!dozing && NotifStyle.active) CardMaterial.recheck(nssl)
         rowsBottomNow = if (rows > 0) maxOf(bottom, if (shelf) shelfRect.bottom else bottom) else -1f
         val kids = notifKids(nssl)
         val stackLive = formCalm() && nssl != null && nssl.isShown && nssl.alpha > 0.5f
