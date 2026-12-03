@@ -384,16 +384,31 @@ class IslandWindow(private val ctx: Context, private val controller: IslandContr
         runCatching {
             val v = view ?: return
             val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
-            val old = lp.height
+            if (!v.isAttachedToWindow) return
             val full = v.resources.displayMetrics.heightPixels + 400
-            if (old >= full || !v.isAttachedToWindow) return
-            lp.height = full; wm.updateViewLayout(v, lp)
-            v.postDelayed({ runCatching {
-                val l2 = v.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
-                if (l2.height == full) { l2.height = old; wm.updateViewLayout(v, l2) }
-            } }, ms)
+            // One restore with a deadline: a second call while already full height (an AOD flight right after an
+            // island launch, or a second lock within 3.5 s) extends it. Before, it returned early and the first
+            // call's timer shrank the window mid-flight, cutting the flying art off at the top strip.
+            fullUntil = maxOf(fullUntil, android.os.SystemClock.uptimeMillis() + ms)
+            if (lp.height < full) { fullRestoreHeight = lp.height; lp.height = full; wm.updateViewLayout(v, lp) }
+            v.removeCallbacks(fullRestore)
+            v.postDelayed(fullRestore, fullUntil - android.os.SystemClock.uptimeMillis())
         }.onFailure { controller.log("fullHeightFor: $it") }
     }
+    private var fullUntil = 0L
+    private var fullRestoreHeight = -1
+    private val fullRestore = Runnable {
+        runCatching {
+            val v = view ?: return@runCatching
+            val left = fullUntil - android.os.SystemClock.uptimeMillis()
+            if (left > 0) { v.postDelayed(fullRestoreRef, left); return@runCatching }
+            val l2 = v.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
+            val full = v.resources.displayMetrics.heightPixels + 400
+            if (l2.height == full && fullRestoreHeight in 0 until full) { l2.height = fullRestoreHeight; wm.updateViewLayout(v, l2) }
+            fullRestoreHeight = -1
+        }
+    }
+    private val fullRestoreRef: Runnable get() = fullRestore
 
     /** Grow the window (never shrink) so a tall expanded card isn't cut off at the bottom. */
     fun ensureHeight(px: Int) {

@@ -98,6 +98,15 @@ object LockPlayer {
     val dz = mutableFloatStateOf(0f)
     /** The running / last [dz] change is a wake (the cover springs back) rather than a sleep. */
     @Volatile var waking = false; private set
+    /** [dz] when the running wake began (1 = from the settled AOD form; less = woken part-way into a sleep). */
+    @Volatile private var wakeFromD = 1f
+    /** Woken part-way into a sleep the player itself opened (the art was still lifting out of the bar). */
+    fun partialWake(): Boolean = waking && autoAodWake && wakeFromD < 0.999f
+    @Volatile private var autoAodWake = false
+    /** The sleep curve's value where the running wake began (see [aodK]). */
+    fun sleepKAtWake(sF: Float, sL: Float): Float = SLEEP_EASE.getInterpolation(phase(wakeFromD, sF, sL))
+    /** [t] when the running wake began. */
+    @Volatile var tAtWake = 1f; private set
     /** Bumped on each minute update while on AOD: the progress line is redrawn then (and only then). */
     val tick = mutableLongStateOf(0L)
     @Volatile private var mediaId: String? = null
@@ -334,14 +343,14 @@ object LockPlayer {
         if (autoAod && open.value) {
             // Back to the normal lock screen: the art sinks into the bar's thumbnail while the AOD form brightens.
             autoAod = false
-            waking = true
+            waking = true; wakeFromD = dz.floatValue.coerceIn(0.001f, 1f); autoAodWake = true; tAtWake = t.floatValue.coerceAtLeast(0.001f)
             animateDz(0f, WAKE_MS)
             close(animate = true)
             Hooks.log("lock: player aod -> bar (opened by the sleep)")
             return@guard
         }
         if (!open.value || dz.floatValue <= 0f || (waking && dzAnim?.isRunning == true)) return@guard
-        waking = true
+        waking = true; wakeFromD = dz.floatValue.coerceIn(0.001f, 1f); autoAodWake = false
         animateDz(0f, WAKE_MS)
         Hooks.log("lock: player aod -> screen on")
     }
@@ -386,8 +395,14 @@ object LockPlayer {
         val d = dz.floatValue
         if (d <= 0f) return 0f
         if (d >= 1f) return 1f
-        return if (!waking) SLEEP_EASE.getInterpolation(phase(d, sF, sL))
-        else { val p = phase(1f - d, wF, wL); 1f - (if (spring) SpringCurve.open(p) else WAKE_EASE.getInterpolation(p)) }
+        if (!waking) return SLEEP_EASE.getInterpolation(phase(d, sF, sL))
+        // Woken part-way into a sleep (dz < 1): the wake runs from where the sleep got to. It used to map the
+        // remaining dz straight onto the wake's curve, so every element jumped at the wake's first frame (a
+        // quick re-wake: the faded, shrunken cover popped back opaque and full size mid-screen, then sank).
+        val d0 = wakeFromD
+        val from = if (d0 >= 0.999f) 1f else SLEEP_EASE.getInterpolation(phase(d0, sF, sL))
+        val p = phase(1f - d / d0, wF, wL)
+        return from * (1f - (if (spring) SpringCurve.open(p) else WAKE_EASE.getInterpolation(p)))
     }
 
     /** Field (screen-on background) opacity over the wallpaper: fades in with the open, out with the close. */
@@ -597,7 +612,11 @@ fun PlayerLayer(c: IslandController) {
                     val s0 = thumb / artS
                     val s1 = lerp(s0, 1f, e)
                     // AOD: shrink about the centre toward the glow's centre.
-                    val k = LockPlayer.aodK(0f, 0.8f, 0f, 0.85f, spring = true)
+                    // Woken while the art was still lifting out of the bar for the sleep: it goes straight back into
+                    // the bar from where it is (its AOD shrink unwinds with the close). The wake's own spring back
+                    // to full size bloomed a full-size cover mid-screen for ~100 ms before it sank (rapid lock / wake).
+                    val k = if (LockPlayer.partialWake()) LockPlayer.sleepKAtWake(0f, 0.8f) * (tt / LockPlayer.tAtWake).coerceIn(0f, 1f)
+                        else LockPlayer.aodK(0f, 0.8f, 0f, 0.85f, spring = true)
                     val s2 = lerp(1f, 0.4f, k)
                     scaleX = s1 * s2; scaleY = s1 * s2
                     translationX = lerp(thumbX - artX, 0f, e) + artS / 2 * (1f - s2)

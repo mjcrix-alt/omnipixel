@@ -271,6 +271,8 @@ private fun FlipArt(bmp: Bitmap?, title: String, size: Dp, accent: Color) {
 @Composable
 internal fun GlyphButton(icon: ImageVector, size: Dp, enabled: Boolean = true, tint: Color = White, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
+    // (Latest onClick: the gesture loop outlives recompositions, e.g. a new media session's controls.)
+    val click by androidx.compose.runtime.rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else spring(dampingRatio = 0.5f, stiffness = 600f), label = "press")
     Box(
@@ -288,7 +290,7 @@ internal fun GlyphButton(icon: ImageVector, size: Dp, enabled: Boolean = true, t
                     if (ch.position.x !in 0f..this.size.width.toFloat() || ch.position.y !in 0f..this.size.height.toFloat()) break
                 }
                 pressed = false
-                if (up) { haptics(Haptic.Button); onClick() }
+                if (up) { haptics(Haptic.Button); click() }
             }
         },
         contentAlignment = Alignment.Center,
@@ -302,6 +304,10 @@ internal fun GlyphButton(icon: ImageVector, size: Dp, enabled: Boolean = true, t
 @Composable
 internal fun PlayPause(playing: Boolean, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
+    // The gesture loop below lives as long as the button (pointerInput(Unit)): it must call the latest
+    // onClick. It kept the first composition's, whose MediaState said "playing", so after a pause every
+    // tap paused again and music could never be resumed from the card.
+    val click by androidx.compose.runtime.rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val p by animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(60) else spring(dampingRatio = 0.5f, stiffness = 600f), label = "pp")
     val morph by animateFloatAsState(if (playing) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 500f), label = "morph")
@@ -317,7 +323,7 @@ internal fun PlayPause(playing: Boolean, onClick: () -> Unit) {
                         if (!ch.pressed) { ch.consume(); up = true; break }
                     }
                     pressed = false
-                    if (up) { haptics(Haptic.Button); onClick() }
+                    if (up) { haptics(Haptic.Button); click() }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -366,6 +372,8 @@ internal fun FlatSeek(m: MediaState, c: IslandController, visible: Boolean) {
         ((dragFrac?.let { it * m.durationMs }?.toLong() ?: position()) / 1000)
     } }
     val shownMs = shownSec * 1000
+    // (The drag loop outlives recompositions: seek with the current track's duration / controls.)
+    val mNow by androidx.compose.runtime.rememberUpdatedState(m)
     Column {
         Canvas(
             Modifier.fillMaxWidth().height(20.dp).pointerInput(m.seekTo != null && m.durationMs > 0) {
@@ -382,7 +390,7 @@ internal fun FlatSeek(m: MediaState, c: IslandController, visible: Boolean) {
                         if (!ch.pressed) break
                         dragFrac = (ch.position.x / size.width).coerceIn(0f, 1f)
                     }
-                    dragFrac?.let { f -> m.seekTo.invoke((f * m.durationMs).toLong()) }
+                    dragFrac?.let { f -> mNow.seekTo?.invoke((f * mNow.durationMs).toLong()) }
                     scope.launch { delay(350); dragFrac = null }
                 }
             },
