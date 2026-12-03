@@ -2159,6 +2159,13 @@ object AppMotionHooks {
         val c = mainChoreo ?: return -1L
         return runCatching { XposedHelpers.getLongField(c, "mLastFrameTimeNanos") / 1_000_000L }.getOrDefault(-1L)
     }
+    /**
+     * The card speed (px/ms) from which a missed vsync is bridged. r63e: the drag right after a swipe home during an open (the gap's
+     * pickup) moves at ~1-1.5 px/ms while the launcher's main thread is busiest (the launch finishing, the recents start): its missed
+     * vsyncs fell under 1.5 and showed the same card twice (s21/cut63d a5, a10: "-19 -12 0 -24"). There the follow filter keeps the
+     * card moving, so it is bridged from 0.6 like a back swipe's. A/B: debug.omnipixel.motion=r63cut.
+     */
+    private fun bridgeMinV(): Float = if (bridgeBack) 0.5f else if (!r63Cut && gap?.picked != null) 0.6f else 1.5f
     private fun bridgeFrame(ft: Long, present: Long, early: Boolean = false) {
         val lockT0 = System.nanoTime()
         synchronized(closeLock) {
@@ -2202,7 +2209,7 @@ object AppMotionHooks {
             val last = dragLastT
             if (ft - last < (frameStepMs() * 0.5f).toLong() || ft - last > (frameStepMs() * 1.6f).toLong()) return
             // (a back swipe's card moves slower: -1.4..-2.5 px/ms at release; at most 4 bridged frames in a row)
-            if (kotlin.math.abs(dragVel[0]) < (if (bridgeBack) 0.5f else 1.5f) || bridgeRun >= 4) return
+            if (kotlin.math.abs(dragVel[0]) < bridgeMinV() || bridgeRun >= 4) return
             val leash = dragLeash ?: return
             if (!leash.isValid) return
             val dm = android.content.res.Resources.getSystem().displayMetrics
@@ -2255,7 +2262,7 @@ object AppMotionHooks {
         if (bridgedT < ft - (step * 0.5f).toLong()) return
         val last = dragLastT
         if (last <= 0L || target - last < (step * 0.5f).toLong() || target - last > (step * 2.7f).toLong()) return
-        if (kotlin.math.abs(dragVel[0]) < (if (bridgeBack) 0.5f else 1.5f) || bridgeRun >= 4) return
+        if (kotlin.math.abs(dragVel[0]) < bridgeMinV() || bridgeRun >= 4) return
         val leash = dragLeash ?: return
         if (!leash.isValid) return
         val dm = android.content.res.Resources.getSystem().displayMetrics
@@ -3578,6 +3585,8 @@ object AppMotionHooks {
     @Volatile private var r62Stale = false
     /** r63b A/B: debug.omnipixel.motion=r62icon (the close's home-icon lookup inside the first closeStep, under closeLock). */
     @Volatile private var r62Icon = false
+    /** r63e A/B: debug.omnipixel.motion=r63cut (the pickup after a cut is bridged only from 1.5 px/ms, as before). */
+    @Volatile private var r63Cut = false
     /** r62e: a near-full throw's starting clock rate (hs<pct>). */
     @Volatile private var hardSlow = 0.75f
     private const val HARD_SLOW_MS = 180f
@@ -3604,7 +3613,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
