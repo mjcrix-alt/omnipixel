@@ -592,6 +592,15 @@ object AppMotionHooks {
                 if (trace()) log("trace end target $tgt blur=${homeBlurLayer != null} k=${"%.2f".format(homeBlurK)}")
                 if (tgt != "HOME" && !keepBlur && Motion.appMotion) mainHandler.post { startBlurFadeOut() }
                 if (tgt != "HOME") restoreSideCards()
+                // r63f (s21/st63e chain 10, s21/rep10: a hidden "OmniPixel pill icon" left after chains with quick switches): a quick switch
+                // to another app leaves the app just opened in the background; the face prepared for it (650 ms after its open) was kept,
+                // hidden, until some later close. It is dropped (and a pending prepare cancelled). A/B: debug.omnipixel.motion=r63face.
+                if (tgt == "NEW_TASK" && !r63Face) mainHandler.post { runCatching {
+                    mainHandler.removeCallbacks(prepareFaceLater)
+                    val pf = preparedFace; preparedFace = null
+                    pf?.second?.sc?.let { sc -> if (faces.values.none { it === sc }) { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+                    if (trace()) log("trace quick switch: prepared face dropped=${pf != null}")
+                }.onFailure { log("drop face: $it") } }
                 // r59: a swipe home: the recents cards beside the closing app stay laid out next to PIXEL's card (bigger than our pill)
                 // inside the launcher window, i.e. under our home blur: one showed as a big white blurred block beside the pill for the
                 // whole flight (s17/base/tif1 1562..1698). They are hidden until the close has landed. A/B: showside.
@@ -3587,6 +3596,8 @@ object AppMotionHooks {
     @Volatile private var r62Icon = false
     /** r63e A/B: debug.omnipixel.motion=r63cut (the pickup after a cut is bridged only from 1.5 px/ms, as before). */
     @Volatile private var r63Cut = false
+    /** r63f A/B: debug.omnipixel.motion=r63face (a face prepared for an app quick-switched away is kept). */
+    @Volatile private var r63Face = false
     /** r62e: a near-full throw's starting clock rate (hs<pct>). */
     @Volatile private var hardSlow = 0.75f
     private const val HARD_SLOW_MS = 180f
@@ -3613,7 +3624,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
