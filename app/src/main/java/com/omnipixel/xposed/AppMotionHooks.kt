@@ -2949,7 +2949,21 @@ object AppMotionHooks {
         preparedFace = null
         old?.second?.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
         if (trace()) log("trace prepareFace r=$r")
-        closeIcon(android.graphics.RectF(r)) { preparedFace = android.graphics.RectF(r) to it; if (trace()) log("trace face prepared sc=${it.sc != null}") }
+        val askedAt = android.os.SystemClock.uptimeMillis()
+        closeIcon(android.graphics.RectF(r)) { cf ->
+            // r63f (s21/rep4 r1): the face can arrive after a close already started without it (a flick 600 ms after the tap) or after
+            // a newer prepare; it was then kept, hidden, for good. Such a late face is released. A/B: r63face.
+            val cur = preparedFace
+            val dup = cur != null && cur.second !== cf && cur.second.sc?.isValid == true &&
+                kotlin.math.abs(cur.first.centerX() - r.centerX()) < 8f && kotlin.math.abs(cur.first.centerY() - r.centerY()) < 8f
+            if (!r63Face && (closeSeenAt >= askedAt || dup)) {
+                cf.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+                if (trace()) log("trace face prepared too late: released")
+                return@closeIcon
+            }
+            if (!r63Face && cur != null && cur.second !== cf) cur.second.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+            preparedFace = android.graphics.RectF(r) to cf; if (trace()) log("trace face prepared sc=${cf.sc != null}")
+        }
     }
     @Volatile private var iconFaceAt = 0L
 
