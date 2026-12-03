@@ -503,6 +503,30 @@ object PillMotion {
     /** On-screen corner radius while the card is wider than a pill, as a fraction of the screen width. */
     const val CARD_RADIUS = 0.085f
 
+    /**
+     * r56 (Session 15, owner: the open "turns into a pill too early"). Measured on Ice Universe's open at full resolution
+     * (s15/ice_pz*.jpg, from the pill's first frame; fractions of the screen width): corner radius .074 (w .194, radius / short
+     * side .38: a rounded tall icon), .10 @+17 (.47), .115 @+33 (.50: the only full-stadium moment), then the corners square up
+     * as it bursts wide: .065 @+50 (w .32, .20), .057 @+66 (w .44, .13), ~.055 from ~+100 to the end. Ours (CARD_RADIUS .085
+     * under a stadium cap) never reached the stadium early and stayed a rounded capsule much longer (.27 @+50, .21 @+66, .15
+     * @+100): it read as a pill through most of the open. Radius = min(q(el) w, rc(el)): q = the radius / width ratio (.38 ->
+     * .50 over the first 30 ms), rc = ICE's time course. A/B: debug.omnipixel.motion=r55shape.
+     */
+    @Volatile @JvmStatic var r55Shape = false
+    private val OPEN_RC = floatArrayOf(0f, 0.20f, 33f, 0.125f, 50f, 0.066f, 66f, 0.057f, 100f, 0.055f)
+    /** Open corner radius (screen width fractions) for a pill [w] wide (fraction) at [el] ms after its first frame. */
+    fun openCorner(w: Float, el: Float): Float {
+        val q = 0.38f + 0.12f * smooth((el / 30f).coerceIn(0f, 1f))
+        var rc = OPEN_RC[OPEN_RC.size - 1]
+        var i = 0
+        while (i + 3 < OPEN_RC.size) {
+            if (el <= OPEN_RC[i + 2]) { val f = ((el - OPEN_RC[i]) / (OPEN_RC[i + 2] - OPEN_RC[i])).coerceIn(0f, 1f); rc = OPEN_RC[i + 1] + (OPEN_RC[i + 3] - OPEN_RC[i + 1]) * smooth(f); break }
+            i += 2
+        }
+        return softMin(q * w, rc, 0.008f)
+    }
+    private fun smooth(x: Float) = x * x * (3f - 2f * x)
+
     /** The icon itself fades out over the first ms of the open (the window shows from the start). */
     const val ICON_FADE_MS = 70f
 

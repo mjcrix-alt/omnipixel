@@ -669,9 +669,32 @@ object AppMotionHooks {
             val cb = XposedHelpers.findClass("com.android.quickstep.RecentsAnimationCallbacks", cl)
             XposedBridge.hookAllMethods(cb, "onAnimationStart", before { p ->
                 val apps = p.args.getOrNull(1) as? Array<*>
-                if (trace()) log("trace recents start +${android.os.SystemClock.uptimeMillis() % 100000} apps=${apps?.size} gap=${gap != null}")
+                if (trace()) log("trace recents start +${android.os.SystemClock.uptimeMillis() % 100000} apps=${apps?.size} homes=${apps?.count { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(false) }} walls=${(p.args.getOrNull(2) as? Array<*>)?.size} gap=${gap != null}")
                 if (apps != null && Motion.appMotion) runCatching { gapToRecents(apps) }.onFailure { log("gap recents: $it") }
             }).also { check(it.isNotEmpty()) { "RecentsAnimationCallbacks.onAnimationStart not found" } }
+            // r56 (owner: "it can break when i swipe in and out of apps super fast"; s14 chain c3): a swipe right after a tap
+            // that cut a landing sometimes gets a recents transition with NO home and NO wallpaper target from WM: the whole
+            // screen behind the card is black, the card flies home over black, and the app comes back anyway. Such a gesture
+            // can't reach the home, so it is finished back to the app at once (no black screen; the next swipe works).
+            // A/B: debug.omnipixel.motion=blackok.
+            XposedBridge.hookAllMethods(cb, "onAnimationStart", after { p ->
+                if (!Motion.appMotion || blackOk) return@after
+                val apps = p.args.getOrNull(1) as? Array<*> ?: return@after
+                val walls = p.args.getOrNull(2) as? Array<*>
+                if (!walls.isNullOrEmpty() || apps.isEmpty()) return@after
+                val homes = apps.count { a -> runCatching { (XposedHelpers.callMethod(XposedHelpers.getObjectField(a, "windowConfiguration"), "getActivityType") as Int) == 2 }.getOrDefault(true) }
+                if (homes > 0) return@after
+                val cbs = p.thisObject
+                log("recents start with no home and no wallpaper (apps=${apps.size}): finishing back to the app")
+                mainHandler.post {
+                    runCatching {
+                        val ctl = XposedHelpers.getObjectField(cbs, "mController") ?: return@runCatching
+                        val cs = XposedHelpers.newInstance(XposedHelpers.findClass("com.android.quickstep.util.ActiveGestureLog\$CompoundString", cl), "OmniPixel: no home target", arrayOf<Any>())
+                        XposedHelpers.callMethod(ctl, "finishAnimationToApp", cs)
+                        removeHomeBlur()
+                    }.onFailure { log("no-home finish: $it") }
+                }
+            })
         }
         safely("appOpenHomeBlur") {
             // ColorOS blurs the home (icons and all) within ~40 ms of the launch, with the growing icon
@@ -1347,13 +1370,21 @@ object AppMotionHooks {
      * tick and Pixel's onUpdate comes first applies the frame (closeLock, Traj.appliedAt); never an older one.
      */
     /** r19: hides the home icon the close lands on (the face flies in on its own) until the close ends (or 900 ms). */
+    @Volatile private var anySlot = false
+    @Volatile private var blackOk = false
     private fun hideSlot(st: Traj, target: android.graphics.RectF) {
         val tgt = android.graphics.RectF(target)
         mainHandler.post {
             runCatching {
-                homeIcons().minByOrNull { v -> val loc = IntArray(2); v.getLocationOnScreen(loc)
-                    val dx = loc[0] - v.translationX + v.width / 2f - tgt.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - tgt.centerY(); dx * dx + dy * dy }
+                fun d2(v: android.view.View): Float { val loc = IntArray(2); v.getLocationOnScreen(loc)
+                    val dx = loc[0] - v.translationX + v.width / 2f - tgt.centerX(); val dy = loc[1] - v.translationY + v.height / 2f - tgt.centerY(); return dx * dx + dy * dy }
+                // r56: only the icon the face really lands on. With no icon at the target (app not on this home page, drawer-only,
+                // in a folder: Pixel lands on a fallback rect) the NEAREST icon anywhere was hidden for up to 900 ms: a
+                // neighbour or dock icon blinked out while the face landed elsewhere. A/B: debug.omnipixel.motion=anyslot.
+                homeIcons().minByOrNull { d2(it) }
+                    ?.takeIf { v -> anySlot || d2(v) <= (0.6f * maxOf(v.width, v.height, 1)).let { it * it } }
                     ?.let { v -> v.alpha = 0f; st.slot = java.lang.ref.WeakReference(v) }
+                    ?: run { if (trace()) log("trace hide slot: no icon at the target ${tgt.toShortString()}") }
             }.onFailure { log("hide slot: $it") }
             mainHandler.postDelayed({ st.slot?.get()?.alpha = 1f }, 900L)
         }
@@ -1617,14 +1648,25 @@ object AppMotionHooks {
         var applied = -1L
         /** w, h, cx, cy, rScreen at frame time [t]: the open's last frame, coasting to rest. */
         fun geo(t: Long): FloatArray {
-            val e = (t - t0).toFloat().coerceAtLeast(0f)
-            val k = GAP_TAU * (1f - kotlin.math.exp(-e / GAP_TAU))
-            val w = g0[0] + v[0] * k
-            return floatArrayOf(w, g0[1] + v[1] * k, g0[2] + v[2] * k, g0[3] + v[3] * k, g0[4] * w / g0[0].coerceAtLeast(1f))
+            // r56: the open's last frame was drawn a vsync AHEAD (open tick look-ahead), so a frame before t0 is extrapolated
+            // back along v; holding g0 there showed the next frame early (s15/go: +80 px step at the cut, then ~0 0).
+            val e = if (r55Gap) (t - t0).toFloat().coerceAtLeast(0f) else (t - t0).toFloat()
+            val tau = if (r55Gap) 30f else GAP_TAU
+            val k = if (e < 0f) e else tau * (1f - kotlin.math.exp(-e / tau))
+            // r56: after the open's coast the pill starts to give way to the finger (shrinks a little, eased in) instead of
+            // sitting still until Pixel's first drag card moves (s14 go150: ~90 ms with no motion). A/B: r55gap.
+            val d = 1f - gapDrift(e)
+            val w = (g0[0] + v[0] * k) * d
+            return floatArrayOf(w, (g0[1] + v[1] * k) * d, g0[2] + v[2] * k, g0[3] + v[3] * k, g0[4] * w / g0[0].coerceAtLeast(1f))
         }
     }
-    private const val GAP_TAU = 30f
+    /** r56: 18 (was 30; PillShell's copy too): the open's growth coasts ~70 px instead of ~120 before the drift takes over. */
+    private const val GAP_TAU = 18f
     private const val PICK_TAU = 45f
+    @Volatile private var r55Gap = false
+    /** r56: the share a cut open's pill has shrunk by [e] ms after the cut while no drag card moves it (eased in, up to 16%;
+     *  PillShell uses the same curve for the recents start frame). Steps ~ +32 +14 +4 -2 -5 -8 -10 px per frame. */
+    private fun gapDrift(e: Float): Float = if (r55Gap) 0f else 0.16f * smooth01(e / 200f)
     @Volatile private var gap: Gap? = null
     @Volatile private var gapOpen: java.lang.ref.WeakReference<Any>? = null
     /** Launch leash -> (a handle on the task surface it wraps, task id), from the last wrapApps. */
@@ -1803,7 +1845,9 @@ object AppMotionHooks {
         val s = smooth01((c0 - r.width()) / (c0 - 0.4f * SW).coerceAtLeast(1f))
         val e = (now - g.pickedAt).toFloat().coerceAtLeast(0f)
         if (s >= 0.999f && e > 300f) { if (gap === g) gap = null; return null }
-        val rw = o[4] / c0; val rh = o[5] / o[1].coerceAtLeast(1f)
+        // r56: the gap's drift goes on (fading as the card takes over) while Pixel's card is still near full.
+        val dr = (1f - gapDrift((now - g.t0).toFloat())) / (1f - gapDrift((g.pickedAt - g.t0).toFloat())).coerceAtLeast(0.5f)
+        val rw = o[4] / c0 * dr; val rh = o[5] / o[1].coerceAtLeast(1f) * dr
         val w = r.width(); val h = w * asp
         return floatArrayOf(w * (rw + (1f - rw) * s) - w, h * (rh + (1f - rh) * s) - h, (o[6] - o[2]) * (1f - s), (o[7] - o[3]) * (1f - s),
             g.blurK * kotlin.math.exp(-e / 150f))
@@ -2767,13 +2811,15 @@ object AppMotionHooks {
         // r54: the corners let go over the last stretch of the size progress (0.90 -> 0.995), not on a clock of their own.
         val k = if (pm.r50Open) ((el - pm.CORNER_HOLD_MS) / pm.CORNER_FADE_MS).coerceIn(0f, 1f) else ((pm.openProgress(el) - 0.90f) / 0.095f).coerceIn(0f, 1f)
         // Soft minimum (stadium -> card corners): a hard min kinked the corner's speed where they cross.
-        val rs0 = com.omnipixel.shared.PillMotion.softMin(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)), 0.03f * W)
+        // r56: Ice Universe's corner course (a brief stadium at ~+30 ms, then the corners square up as it widens); A/B r55shape.
+        val rs0 = if (pm.r55Shape) com.omnipixel.shared.PillMotion.softMin(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)), 0.03f * W)
+            else { val rc = W * pm.openCorner(w / W, el); minOf(w / 2f, rc + (endR - rc) * (k * k * (3 - 2 * k))) }
         // (a reopen starts with the face's own corners: its rounded square, not a stadium)
         val rs = if (ro != null) rs0 + (ro.rFrac * w - rs0) * faceD else rs0
         val rLayer = (rs / sx).coerceAtMost(minOf(W, H) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
         val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        if (trace()) log("trace pill${if (onTick) "t" else ""} +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()}")
+        if (trace()) log("trace pill${if (onTick) "t" else ""} +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()} r=${rs.toInt()} endR=${endR.toInt()}")
         val face = if (ro != null && faceK > 0.001f && !ro.faceGone) ro.ic else null
         return PillFrame(leash, m, android.graphics.Rect(0, 0, win.width(), win.height()), rLayer, sx, sy, rim, face, faceK, pr, rs)
     }
@@ -3139,6 +3185,7 @@ object AppMotionHooks {
             faceBlurPx = s.firstOrNull { it.startsWith("fb") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 200) ?: FACE_BLUR_PX
             faceRgbOverride = s.firstOrNull { it.startsWith("fc") && it.length == 8 }?.drop(2)?.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
             lateBridge = "latebridge" in s; syncRim = "syncrim" in s; bdMain = "bdmain" in s; noBridgeAhead = "nobridgeahead" in s; keepBack = "keepback" in s; proxyS = "proxys" in s; staleHold = "stalehold" in s; oldPrio = "oldprio" in s; noPre = "nopre" in s; oldWallRamp = "oldwallramp" in s; lateFace = "lateface" in s; r50Path = "r50path" in s; r54Close = "r54close" in s; noPreGap = "nopregap" in s; keepBlur = "keepblur" in s; r55cRate = "r55crate" in s; rateCap = s.firstOrNull { it.startsWith("rc") }?.drop(2)?.toFloatOrNull()?.coerceIn(1.3f, 4.5f) ?: 1.8f; com.omnipixel.shared.PillMotion.extendFull = !r54Close; flingK = s.firstOrNull { it.startsWith("fk") }?.drop(2)?.toFloatOrNull() ?: 1f; com.omnipixel.shared.PillMotion.r50Open = "r50open" in s; noShellWall = "noshellwall" in s; Motion.r50Blur = "r50blur" in s; com.omnipixel.shared.PillMotion.r50Land = "r50land" in s; bridgeEarlyMs = s.firstOrNull { it.startsWith("bd") }?.drop(2)?.toLongOrNull()?.coerceIn(1L, 4L) ?: 2L
+            com.omnipixel.shared.PillMotion.r55Shape = "r55shape" in s; r55Gap = "r55gap" in s; anySlot = "anyslot" in s; blackOk = "blackok" in s
         }
         return traceOn
     }

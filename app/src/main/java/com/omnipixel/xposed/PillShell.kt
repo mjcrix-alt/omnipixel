@@ -34,7 +34,7 @@ object PillShell {
     @Volatile private var recentsFinishT: SurfaceControl.Transaction? = null
     @Volatile private var recentsWall: SurfaceControl? = null
     /** The launcher's coasting constant for the cut open's pill (AppMotionHooks GAP_TAU). */
-    private const val GAP_TAU = 30f
+    private const val GAP_TAU = 18f
 
     private class Pending(val task: Int, val at: Long, val t0: Long, val g: FloatArray, val v: FloatArray)
     @Volatile private var pending: Pending? = null
@@ -109,9 +109,11 @@ object PillShell {
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         // The frame this goes out with is ~one vsync away.
         val now = android.os.SystemClock.uptimeMillis()
-        val e = (now + 8L - pd.t0).toFloat().coerceAtLeast(0f)
-        val k = GAP_TAU * (1f - kotlin.math.exp(-e / GAP_TAU))
-        val w = pd.g[0] + pd.v[0] * k; val h = pd.g[1] + pd.v[1] * k
+        val e = (now + 8L - pd.t0).toFloat()
+        // (r56: before the open's last frame time - it was drawn a vsync ahead - the pill is extrapolated back, not held)
+        val k = if (e < 0f) e else GAP_TAU * (1f - kotlin.math.exp(-e / GAP_TAU))
+        val d = 1f - 0.16f * (e / 200f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val w = (pd.g[0] + pd.v[0] * k) * d; val h = (pd.g[1] + pd.v[1] * k) * d
         val cx = pd.g[2] + pd.v[2] * k; val cy = pd.g[3] + pd.v[3] * k
         val r = pd.g[4] * w / pd.g[0].coerceAtLeast(1f)
         val sx = w / SW
