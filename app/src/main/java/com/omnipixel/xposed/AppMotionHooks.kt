@@ -212,9 +212,24 @@ object AppMotionHooks {
                             closeSizeRatio = 10f; closeHeldK = 1f
                             closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
                         }
-                        val now = frameMs()
+                        var now = frameMs()
                         val lockT0 = System.nanoTime(); var inT0 = 0L
-                        val f = synchronized(closeLock) { inT0 = System.nanoTime(); stepDesiredNs = desiredNsForMainFrame(); closeStep(o, now) }
+                        val f = synchronized(closeLock) {
+                            inT0 = System.nanoTime(); stepDesiredNs = desiredNsForMainFrame()
+                            // r63i (s21/tbk63h b17, "-21 0 -64"): the main thread's FIRST close step came ~10 ms late for the release vsync,
+                            // which the bridge had already drawn, with the pre card queued for the next one. Its frame for the old vsync
+                            // (el 0: the bridge card again) landed with the next commit, after the pre card: the bridge card showed twice.
+                            // A first step for a vsync already bridged, with a pre card queued, is now taken for the pre card's vsync (the
+                            // close's frame there replaces the pre card, one step on). OFF by default: untraced s21/ubk63i + ubk63i2 (48 + 47
+                            // backs) held 3 releases with it vs 1 without (noise either way, no gain shown). On: debug.omnipixel.motion=r63i.
+                            val pc = preCardT; val half = (frameStepMs() * 0.5f).toLong()
+                            if (r63Pre && closeTraj[o] == null && pc > now + half && kotlin.math.abs(bridgedT - now) <= half && pc - now < 3L * half) {
+                                if (stepDesiredNs > 0L) stepDesiredNs += (pc - now) * 1_000_000L
+                                if (trace()) log("trace mainStep first for a bridged vsync +${now % 100000}: taken at the pre card's +${pc % 100000}")
+                                now = pc
+                            }
+                            closeStep(o, now)
+                        }
                         // (s20: a back release held a frame when the close thread's bridge waited on this lock; timings for the trace)
                         if (trace()) { val t1 = System.nanoTime(); if (t1 - lockT0 > 3_000_000L) log("trace mainStep slow +${now % 100000} wait=${"%.1f".format((inT0 - lockT0) / 1e6)} step=${"%.1f".format((t1 - inT0) / 1e6)} ms") }
                         if (f == null) return
@@ -3630,6 +3645,8 @@ object AppMotionHooks {
     @Volatile private var r63Cut = false
     /** r63f A/B: debug.omnipixel.motion=r63face (a face prepared for an app quick-switched away is kept). */
     @Volatile private var r63Face = false
+    /** r63i, off by default: debug.omnipixel.motion=r63i takes a late first main close step at the pre card's vsync. */
+    @Volatile private var r63Pre = false
     /** r62e: a near-full throw's starting clock rate (hs<pct>). */
     @Volatile private var hardSlow = 0.75f
     private const val HARD_SLOW_MS = 180f
@@ -3656,7 +3673,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
