@@ -1041,7 +1041,20 @@ class IslandController(val ctx: Context) {
                 try {
                     when (intent.action) {
                         Ipc.ACTION_CONFIG_CHANGED, Intent.ACTION_USER_UNLOCKED -> loadConfig()
-                        Intent.ACTION_SCREEN_ON -> { screenOn = true; refreshFootprint() }
+                        Intent.ACTION_SCREEN_ON -> {
+                            screenOn = true
+                            // Woken before the AOD player took the flight (locking from an app: the player's sleep
+                            // only comes with the dozing flag, ~0.5 s in): nothing else stops it, so the art went on
+                            // flying over the awake lock screen and bloomed in the clock. (Waiting at an open
+                            // player's circle: the player's wake hands it back in place.)
+                            val interactive = runCatching { ctx.getSystemService(android.os.PowerManager::class.java)?.isInteractive != false }.getOrDefault(true)
+                            // (Only while still awake: a late SCREEN_ON from a quick wake must not stop the next sleep's flight.)
+                            if (interactive && ((AodFlight.flying && !(AodFlight.holding && AodFlight.playerOpen?.invoke() == true)) || (!AodFlight.flying && AodFlight.current() != null))) {
+                                log("aod flight: screen on (${AodFlight.debug()}): aborting")
+                                AodFlight.abort("screen on")
+                            }
+                            refreshFootprint()
+                        }
                         Intent.ACTION_SCREEN_OFF -> {
                             val before = if (systemAllows) display else null
                             screenOn = false
