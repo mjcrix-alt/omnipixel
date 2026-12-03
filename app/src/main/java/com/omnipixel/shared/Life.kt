@@ -40,11 +40,29 @@ object Life {
         val dip: Float,
         /** tilt in degrees per (screen width / s) of sideways speed, capped at 4 deg (0 = off unless the "tilt" flag) */
         val tilt: Float,
+        /**
+         * r66y relaxed timing (owner on r66x lively: "the animations need to be more relaxed even when my finger is fast"):
+         * [closeScale] / [openScale] stretch the close's and the open's clocks (rate 1 at the lift / first frame, easing to
+         * 1 / scale over ~50 / 90 ms, so nothing brakes at the hand-off); [rateA] saturates the close clock's boost from the
+         * finger (1 + A (1 - e^(-(r - 1) / A)), 0 = r65f's linear cap); [throwB] saturates a hard flick's throw speed at
+         * (1 + B) x the curve's top speed; [flingVs] squashes the thrown centre's velocity with Vs tanh(v / Vs) (px/ms, 0 = off);
+         * [flingT] lengthens the throw's carry and its centre spring (flingTp / flingTv).
+         */
+        val closeScale: Float = 1f, val openScale: Float = 1f, val rateA: Float = 0f, val throwB: Float = 0f,
+        val flingVs: Float = 0f, val flingT: Float = 1f,
+        /** ripple period / decay scale (1 = 300 / 130 ms) */
+        val rippleT: Float = 1f,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
-    val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f)
-    val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
-    val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f)
+    /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
+    val LIVELY66 = P("lively66", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
+    val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f,
+        closeScale = 1.22f, openScale = 1.16f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.35f, rippleT = 1.2f)
+    /** Relaxed lively (default): release -> settled ~450-550 ms even on a hard flick, open ~480 ms with a soft tail. */
+    val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.22f, openScale = 1.16f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.35f, rippleT = 1.2f)
+    val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f,
+        closeScale = 1.18f, openScale = 1.12f, rateA = 0.35f, throwB = 0.5f, flingVs = 3.2f, flingT = 1.3f, rippleT = 1.2f)
 
     @Volatile @JvmStatic var p: P = LIVELY
     @Volatile @JvmStatic var tiltOn = false
@@ -63,11 +81,37 @@ object Life {
             "r65f" in s || "nolife" in s -> OFF
             "soft" in s -> SOFT
             "bouncy" in s -> BOUNCY
+            "lively66" in s -> LIVELY66
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
         noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s
     }
+
+    /** Relaxed clock: [el] real ms -> curve ms, rate 1 at 0 easing to 1 / [scale] with time constant [t]. */
+    @JvmStatic fun warp(el: Float, scale: Float, t: Float): Float {
+        if (scale <= 1.0001f || el <= 0f) return el
+        val k = 1f / scale
+        return el * k + (1f - k) * t * (1f - exp(-el / t))
+    }
+    /** Inverse of [warp] for large times (the real time a curve end [c] ms is reached). */
+    @JvmStatic fun unwarp(c: Float, scale: Float, t: Float): Float = if (scale <= 1.0001f) c else scale * (c - (1f - 1f / scale) * t)
+    const val CLOSE_WARP_T = 50f
+    const val OPEN_WARP_T = 90f
+    @JvmStatic fun closeEl(el: Float): Float = if (on) warp(el, p.closeScale, CLOSE_WARP_T) else el
+    @JvmStatic fun openEl(el: Float): Float = if (on) warp(el, p.openScale, OPEN_WARP_T) else el
+    /** The open's real end (ms) for the curve's end [c]. */
+    @JvmStatic fun openEnd(c: Float): Float = if (on) unwarp(c, p.openScale, OPEN_WARP_T) else c
+    /** The close clock's boost from the finger, saturated (1 = none). */
+    @JvmStatic fun rate(r: Float): Float { val a = p.rateA; return if (!on || a <= 0f || r <= 1f) r else 1f + a * (1f - exp(-(r - 1f) / a)) }
+    /** A hard flick's throw speed [v] against the curve's top speed [sp], saturated. */
+    @JvmStatic fun throwV(v: Float, sp: Float): Float { val b = p.throwB; if (!on || b <= 0f || sp <= 0f || v <= sp) return v
+        return sp * (1f + b * (1f - exp(-(v / sp - 1f) / b))) }
+    /** The thrown centre's velocity, squashed (writes [v] in place: x, y px/ms). */
+    @JvmStatic fun flingV(v: FloatArray) { val vs = p.flingVs; if (!on || vs <= 0f) return
+        val m = sqrt(v[0] * v[0] + v[1] * v[1]); if (m < 1e-4f) return
+        val k = (vs * kotlin.math.tanh((m / vs).toDouble()).toFloat()) / m; v[0] *= k; v[1] *= k }
+    @JvmStatic fun flingT(): Float = if (on) p.flingT else 1f
 
     private fun sm(x: Float): Float { val k = x.coerceIn(0f, 1f); return k * k * (3f - 2f * k) }
 
@@ -106,7 +150,7 @@ object Life {
     /** Neighbour ripple envelope (0..~1 peak, small negative lobe) at [t] ms after the landing reached them. */
     @JvmStatic fun rippleAt(t: Float): Float {
         if (t <= 0f) return 0f
-        val per = 300f; val d = 130f
+        val per = 300f * p.rippleT; val d = 130f * p.rippleT
         val peak = sin(PI.toFloat() / 2f) * exp(-per / 4f / d)
         return sin(2f * PI.toFloat() * t / per) * exp(-t / d) / peak
     }

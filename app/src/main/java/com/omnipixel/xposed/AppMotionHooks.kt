@@ -56,7 +56,7 @@ object AppMotionHooks {
                     val l = p.args[0] ?: return@after
                     if (l !in openListeners) return@after
                     val a = p.thisObject as android.animation.ValueAnimator
-                    if (!a.isStarted) a.duration = com.omnipixel.shared.PillMotion.OPEN_MS
+                    if (!a.isStarted) { trace(); a.duration = com.omnipixel.shared.Life.openEnd(com.omnipixel.shared.PillMotion.OPEN_MS.toFloat()).toLong().coerceAtLeast(com.omnipixel.shared.PillMotion.OPEN_MS) }
                     // r20: a swipe home cancels the launch (StateManager.cancelAnimation from prepareRecentsUI; the launch then
                     // reports itself finished and the app's task goes back to full screen until the recents transition starts).
                     a.addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -820,9 +820,11 @@ object AppMotionHooks {
                     dl.removeCallbacks(prepareFaceLater); dl.postDelayed(prepareFaceLater, 500L)
                     return@after
                 }
-                val r = Motion.openHomeBlur(frameMs() - t0) *
+                // (r66y: on the card's own relaxed clock, Life.openEl, so the home's blur and zoom keep pace with the card)
+                val elB = com.omnipixel.shared.Life.openEl((frameMs() - t0).toFloat()).toLong()
+                val r = Motion.openHomeBlur(elB) *
                     Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
-                setOpenBlur(dl, fv, r, Motion.openHomeZoom(frameMs() - t0))
+                setOpenBlur(dl, fv, r, Motion.openHomeZoom(elB))
             })
         }
         safely("dragFollow") {
@@ -1021,8 +1023,9 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(oc, "onMotionEvent", before { p ->
                 val e = p.args.firstOrNull() as? android.view.MotionEvent ?: return@before
                 when (e.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> { fDownX = e.rawX; fDownY = e.rawY; fX = e.rawX; fY = e.rawY; fIsDown = true }
-                    android.view.MotionEvent.ACTION_MOVE -> { fX = e.rawX; fY = e.rawY }
+                    android.view.MotionEvent.ACTION_DOWN -> { fDownX = e.rawX; fDownY = e.rawY; fX = e.rawX; fY = e.rawY; fIsDown = true
+                        fT = e.eventTime; fPX = fX; fPY = fY; fPT = fT - 8L }
+                    android.view.MotionEvent.ACTION_MOVE -> { if (e.eventTime > fT) { fPX = fX; fPY = fY; fPT = fT }; fX = e.rawX; fY = e.rawY; fT = e.eventTime }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { fX = e.rawX; fY = e.rawY; if (fIsDown) fUpAt = android.os.SystemClock.uptimeMillis(); fIsDown = false }
                 }
             })
@@ -1133,7 +1136,16 @@ object AppMotionHooks {
         val rPx = android.graphics.RectF(crop); m.mapRect(rPx)
         val pm = com.omnipixel.shared.PillMotion
         // r65: the card follows the finger (fingerRect), not Pixel's own card
-        val r = fingerRect(rPx, SW, SH) ?: rPx
+        val r0 = fingerRect(rPx, SW, SH)
+        // r66y (Life): the first card only shows ~60-80 ms into a swipe (Pixel's recents transition hands the leash over late); by
+        // then a medium flick's finger has gone ~500 px and the finger-tied card jumped from full screen to ~0.5 wide in ONE frame
+        // (s24/r fmd: 0.996 -> 0.470; l66md 0.996 -> 0.633). It now eases from full screen onto the finger's card over ~3 frames
+        // (first-order, tau 34 ms, half a frame of it in the first card: .16 / .39 / .53 / .64 / .74 ...; s24/r2 at tau 30: hard flick still .996 -> .885). A/B: nocatch.
+        val r = if (r0 != null && com.omnipixel.shared.Life.on && !noCatch && dragCardSince > 0L && inFrame) {
+            val e = (frameMs() - dragCardSince).toFloat().coerceAtLeast(0f)
+            val k = 1f - kotlin.math.exp(-(e + 6f) / 34f)
+            if (k >= 0.995f) r0 else android.graphics.RectF(r0.left * k, r0.top * k, SW + (r0.right - SW) * k, SH + (r0.bottom - SH) * k)
+        } else r0 ?: rPx
         // r20: an open cut short by this swipe: the card picks the pill up where the open left it (Gap), the offset fading out.
         val pk = pickupFor(r, SW, SH, if (inFrame) frameMs() else android.os.SystemClock.uptimeMillis())
         if (rPx.width() >= SW * 0.995f && pk == null) return
@@ -1277,7 +1289,9 @@ object AppMotionHooks {
     }
     private fun closeStep0(o: Any, st: Traj, now: Long): PillFrame? {
         val pm = com.omnipixel.shared.PillMotion
-        val el = (now - st.t0).toFloat()
+        // r66y (Life, relaxed): the close's clock eases from 1x at the lift to 1 / closeScale (~0.82x) within ~50 ms: the same
+        // path, unhurried (release -> settled ~450-550 ms even for a hard flick), with no brake at the hand-off.
+        val el = com.omnipixel.shared.Life.closeEl((now - st.t0).toFloat())
         val dm = android.content.res.Resources.getSystem().displayMetrics
         val SW = dm.widthPixels.toFloat().coerceAtLeast(1f); val SH = dm.heightPixels.toFloat().coerceAtLeast(1f)
         val target = XposedHelpers.getObjectField(o, "mTargetRect") as android.graphics.RectF
@@ -1373,6 +1387,8 @@ object AppMotionHooks {
                 // r55d (owner: "snaps home too quick when i hard swipe"): the carried rate eases to at most ~1.8x the curve (was 4.5x:
                 // a hard flick reached the tile ~78 ms after the lift at ~200 px a frame); a faster card is braked onto it in ~20 ms.
                 st.rb = if (r55cRate) maxOf(st.r0, adjustRate(rf)) else boostCap(maxOf(st.r0, rf))
+                // r66y (Life): a fast finger adds a little more pace than a medium one, not a lot more (saturating)
+                st.rb = com.omnipixel.shared.Life.rate(st.rb)
                 val gainMax = ((if (r55cRate) 0.7f else 0.45f) * (PATH_END_TAU - it)).coerceAtLeast(0f)
                 // (slower lifts relax more slowly too: a card let go of gently drifts before it is pulled home; T 62 -> 124 ms at
                 // a quarter of the curve's speed. Hard flicks: at least 30 ms of throw before the brake, 12 braked ~200 -> 10 px per
@@ -1393,6 +1409,8 @@ object AppMotionHooks {
                     val fv = closeFlingV?.takeIf { android.os.SystemClock.uptimeMillis() - closeFlingAt < 150L }
                     fun pick(card: Float, finger: Float?): Float { val f = (finger ?: 0f) * FLING_SHARE; return if (kotlin.math.abs(f) > kotlin.math.abs(card)) f else card }
                     st.fvx = softCap(pick(dragVel[1], fv?.x), 5f, 10f); st.fvy = softCap(pick(dragVel[2], fv?.y), 5f, 10f)
+                    // r66y (Life): the thrown centre's speed squashed (Vs tanh(v / Vs)): momentum grows less and less with the finger
+                    floatArrayOf(st.fvx, st.fvy).also { com.omnipixel.shared.Life.flingV(it); st.fvx = it[0]; st.fvy = it[1] }
                     if (trace()) log("trace fling v=${"%.2f".format(st.fvx)},${"%.2f".format(st.fvy)} card=${"%.2f".format(dragVel[1])},${"%.2f".format(dragVel[2])} finger=${fv?.x},${fv?.y}")
                 }
                 // r58 (hard flicks): Pixel often builds only one drag card before a hard flick's lift (s17 thd1: dragV 0), and the curve
@@ -1409,7 +1427,7 @@ object AppMotionHooks {
                     while (tt < 150f) { val s = (pm.closeWidth(tt, SW, tile) - pm.closeWidth(tt + 2f, SW, tile)) / 2f; if (s > sp) { sp = s; tauP = tt }; tt += 2f }
                     val card0 = if (fresh) maxOf(-dragVel[0], 0f) else 0f
                     val vf = maxOf(rf * -cw, card0)
-                    val v0 = if (vf <= THROW_V) vf else THROW_V + (THROW_VMAX - THROW_V) * (1f - kotlin.math.exp(-(vf - THROW_V) / (THROW_VMAX - THROW_V)))
+                    val v0 = com.omnipixel.shared.Life.throwV(if (vf <= THROW_V) vf else THROW_V + (THROW_VMAX - THROW_V) * (1f - kotlin.math.exp(-(vf - THROW_V) / (THROW_VMAX - THROW_V))), sp)
                     if (v0 > sp * 1.08f && tauP - it > 12f) {
                         // r58e: a card that reads still at a hard flick's lift was still only because Pixel had built no moving card yet
                         // (s17/r58d cold1/cold2: "-24 0 0 -28 -68": from 0 the first frame barely moved): start at least half way to the throw.
@@ -1494,9 +1512,9 @@ object AppMotionHooks {
             // way to the tile, so it leads), plus the throw: the release velocity decaying in real time (v el e^(-el / flingTv)): the
             // card carries on along the finger, curves round and dives for the slot while still big; it joins the width-tied path
             // over the last third of the shrink so it lands in the slot exactly as before (the hover / landing are unchanged).
-            val sP = (tau - tau0).coerceAtLeast(0f) / flingTp
+            val sP = (tau - tau0).coerceAtLeast(0f) / (flingTp * com.omnipixel.shared.Life.flingT())
             val cp = 1f - (1f + sP) * kotlin.math.exp(-sP)
-            val mv = el.coerceAtLeast(0f) * kotlin.math.exp(-el.coerceAtLeast(0f) / flingTv)
+            val mv = el.coerceAtLeast(0f) * kotlin.math.exp(-el.coerceAtLeast(0f) / (flingTv * com.omnipixel.shared.Life.flingT()))
             val fx = st.cx + (target.centerX() - st.cx) * com.omnipixel.shared.Life.arcX(cp, false) + st.fvx * mv
             val fy = st.cy + (target.centerY() - st.cy) * com.omnipixel.shared.Life.arcY(cp, false) + st.fvy * mv
             val g = smooth01((tp - 0.6f) / 0.4f)
@@ -1888,7 +1906,7 @@ object AppMotionHooks {
             val now = fd.frameTimeNanos / 1_000_000L
             val t0 = openTickT0
             // Past the curve's end (and a frame): Pixel's own end state takes over.
-            if (now - t0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() + 12L) { if (trace()) log("trace open tick end +${now - t0}"); return@runCatching }
+            if (now - t0 > com.omnipixel.shared.Life.openEnd(com.omnipixel.shared.PillMotion.openEndMs).toLong() + 12L) { if (trace()) log("trace open tick end +${now - t0}"); return@runCatching }
             // A swipe or a close took the app over mid-open: hands off.
             if (dragCardSince > t0 || closeStartedAt > openTickFrom || gapOpen?.get() === l) { if (trace()) log("trace open tick off: drag=${dragCardSince > t0} close=${closeStartedAt > openTickFrom} gap=${gapOpen?.get() === l}"); return@runCatching }
             again = true
@@ -2004,7 +2022,7 @@ object AppMotionHooks {
         // r55d: cut before the open's first pill frame: the gap starts from that first frame's geometry, at rest.
         val pd = pendOpen?.takeIf { !noPreGap && now - it.at < 400L && it.l.get() != null && it.l.get() !== openTickL?.get() && it.leash.isValid }
         val l = pd?.l?.get() ?: openTickL?.get() ?: return
-        if (pd == null && now - openTickT0 > com.omnipixel.shared.PillMotion.openEndMs.toLong() - 20L) return
+        if (pd == null && now - openTickT0 > com.omnipixel.shared.Life.openEnd(com.omnipixel.shared.PillMotion.openEndMs).toLong() - 20L) return
         val last = pd?.g ?: openLast ?: return
         val lt = if (pd != null) now else openLastT
         if (now - lt > 60L) return
@@ -2568,8 +2586,9 @@ object AppMotionHooks {
             }
             if (rippleViews.isEmpty()) return
             val amp = lp.p.ripple
-            rippleAnim = android.animation.ValueAnimator.ofFloat(0f, 700f).apply {
-                duration = 700L; interpolator = null
+            val rd = (700f * lp.p.rippleT).toLong()
+            rippleAnim = android.animation.ValueAnimator.ofFloat(0f, rd.toFloat()).apply {
+                duration = rd; interpolator = null
                 addUpdateListener { a ->
                     val t = a.animatedValue as Float
                     for ((v, r) in rippleViews) {
@@ -3265,7 +3284,8 @@ object AppMotionHooks {
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
         // that frame gradually over the first ~120 ms (a jump of a whole frame at once read as a stutter).
-        val el = (now - t0).toFloat().let { e -> val k = (e / 120f).coerceIn(0f, 1f); e + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS * k * k * (3f - 2f * k) }
+        // (r66y, Life relaxed: the curve's clock eases from 1x to 1 / openScale over ~90 ms: a quick start, a longer soft tail)
+        val el = com.omnipixel.shared.Life.openEl((now - t0).toFloat()).let { e -> val k = (e / 120f).coerceIn(0f, 1f); e + com.omnipixel.shared.PillMotion.OPEN_LEAD_MS * k * k * (3f - 2f * k) }
         val u = (el / com.omnipixel.shared.PillMotion.openEndMs).coerceIn(0f, 1f)
         val pm = com.omnipixel.shared.PillMotion
         val W = win.width().toFloat(); val H = win.height().toFloat()
@@ -3472,6 +3492,8 @@ object AppMotionHooks {
     @Volatile private var closeFlingV: android.graphics.PointF? = null
     @Volatile private var fDownX = 0f; @Volatile private var fDownY = 0f; @Volatile private var fX = 0f; @Volatile private var fY = 0f
     @Volatile private var fIsDown = false; @Volatile private var fUpAt = 0L
+    /** r66y: the finger's last event time and the previous sample (for resampling at the frame time, fingerRect). */
+    @Volatile private var fT = 0L; @Volatile private var fPX = 0f; @Volatile private var fPY = 0f; @Volatile private var fPT = 0L
     /** r65: off with r64drag (Pixel's card); dsh<pct> = how fast the card shrinks with the finger's travel (x the screen height). */
     @Volatile private var r64Drag = false
     @Volatile private var dragShrink = 1.24f
@@ -3496,7 +3518,16 @@ object AppMotionHooks {
         if (r64Drag || fUpAt == 0L && !fIsDown) return null
         val upK = if (fIsDown) 0f else smooth01((android.os.SystemClock.uptimeMillis() - fUpAt) / 150f)
         if (upK >= 1f) return null
-        val d = (fDownY - fY).coerceAtLeast(0f); val dx = fX - fDownX
+        // r66y (Life): the finger resampled at the frame's time (like Android's own input resampling: 4 ms before the vsync,
+        // extrapolated at most 8 ms from the last two samples): a 120 Hz finger on a 90 Hz screen gave the card uneven steps
+        // (s24/r2 slow drag: 16 / 8 / 0 / 16 px a frame).
+        var fYr = fY; var fXr = fX
+        if (fIsDown && com.omnipixel.shared.Life.on && !noCatch && fT > fPT) {
+            val tq = frameMs() - 4L; val dt = (fT - fPT).toFloat().coerceAtLeast(2f)
+            val a = ((tq - fT).toFloat() / dt).coerceIn(-1f, 8f / dt)
+            fYr = fY + (fY - fPY) * a; fXr = fX + (fX - fPX) * a
+        }
+        val d = (fDownY - fYr).coerceAtLeast(0f); val dx = fXr - fDownX
         val pm = com.omnipixel.shared.PillMotion
         val w: Float; val h: Float; val cx: Float; val cy: Float
         if (r65dDrag) {
@@ -3516,7 +3547,7 @@ object AppMotionHooks {
             // grab point sank the card ~90 px first, then lifted it: a change of direction, s23/tl/e_slow; ICE's top barely moves
             // while its bottom rises. Sideways it is grabbed 1:1.)
             cy = SH / 2f - DRAG_RISE * d
-            cx = fX - (fDownX / SW - 0.5f) * w
+            cx = fXr - (fDownX / SW - 0.5f) * w
         }
         val b = maxOf(upK, smooth01((kotlin.math.abs(dx) - d - 40f) / 160f))
         val ww = w + (px.width() - w) * b
@@ -3526,6 +3557,8 @@ object AppMotionHooks {
     }
     /** r65 thrown close (closeStep0): off with r64close; ctp<tau> = the centre spring's time (size-clock ms), ctv<ms> = the throw's decay. */
     @Volatile private var r64Close = false
+    /** r66y A/B: nocatch = the first drag card jumps straight to the finger's card (as r65f). */
+    @Volatile private var noCatch = false
     @Volatile private var flingTp = 30f
     @Volatile private var flingTv = 50f
     private const val FLING_SHARE = 0.6f
@@ -3899,7 +3932,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s)
+            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
