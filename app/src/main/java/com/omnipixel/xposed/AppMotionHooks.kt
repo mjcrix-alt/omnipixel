@@ -213,7 +213,11 @@ object AppMotionHooks {
                             closeStartDepth = depthCtl?.let { runCatching { XposedHelpers.getFloatField(it, "mDepth") }.getOrNull() } ?: 0f
                         }
                         val now = frameMs()
-                        val f = synchronized(closeLock) { stepDesiredNs = desiredNsForMainFrame(); closeStep(o, now) } ?: return
+                        val lockT0 = System.nanoTime(); var inT0 = 0L
+                        val f = synchronized(closeLock) { inT0 = System.nanoTime(); stepDesiredNs = desiredNsForMainFrame(); closeStep(o, now) }
+                        // (s20: a back release held a frame when the close thread's bridge waited on this lock; timings for the trace)
+                        if (trace()) { val t1 = System.nanoTime(); if (t1 - lockT0 > 3_000_000L) log("trace mainStep slow +${now % 100000} wait=${"%.1f".format((inT0 - lockT0) / 1e6)} step=${"%.1f".format((t1 - inT0) / 1e6)} ms") }
+                        if (f == null) return
                         val st = closeTraj[o] ?: return
                         closeFrame = f
                         XposedHelpers.setFloatField(o, "mCurrentScaleProgress", st.tp)
@@ -1362,7 +1366,14 @@ object AppMotionHooks {
         }
         val thr = st.throwTau
         val tau = if (thr != null) {
-            val e = el.toFloat().coerceAtLeast(0f); val n = thr.size - 1
+            // r62e (owner: a hard flick "snaps home too quick"; s20 traces: a card let go ~0.9 wide reached the tile 167 ms after the
+            // lift, ~185 ms after leaving full, vs ~220 for an ICE-matched flick and ~240 for ICE's own): a throw from near full size
+            // runs its clock down to [hardSlow] mid-flight (rate 1 - (1 - hardSlow) 4x(1 - x), x = el / HARD_SLOW_MS: 1x at the lift, so no
+            // dip there, and 1x again by the turn; adds (1 - hardSlow) x 120 ms; the landing hover is untouched). A/B: debug.omnipixel.motion=hs100 (off), hs<pct>.
+            val elR = el.toFloat().coerceAtLeast(0f)
+            val e = if (tau0 < 30f && hardSlow < 0.999f) { val x = (elR / HARD_SLOW_MS).coerceIn(0f, 1f)
+                elR - (1f - hardSlow) * HARD_SLOW_MS * (2f * x * x - 4f * x * x * x / 3f) } else elR
+            val n = thr.size - 1
             if (e >= n) thr[n] + (e - n) else { val i = e.toInt(); thr[i] + (thr[minOf(i + 1, n)] - thr[i]) * (e - i) }
         } else if (r54Close) tau0 + el + st.dvw * 45f * (1f - kotlin.math.exp(-el / 45f))
             // (a lift slower than the curve: first-order, so the card pulls away at once; the critically damped form starts with
@@ -2126,7 +2137,10 @@ object AppMotionHooks {
         return runCatching { XposedHelpers.getLongField(c, "mLastFrameTimeNanos") / 1_000_000L }.getOrDefault(-1L)
     }
     private fun bridgeFrame(ft: Long, present: Long, early: Boolean = false) {
+        val lockT0 = System.nanoTime()
         synchronized(closeLock) {
+            val waited = System.nanoTime() - lockT0
+            if (waited > 2_000_000L && trace()) log("trace bridge lock wait +${ft % 100000} ${"%.1f".format(waited / 1e6)} ms")
             if (!dragWatchOn) return
             // r31 early check: only when the main thread has not started a frame for this vsync (a healthy one starts
             // ~0.3 ms after it); otherwise the +5 ms check below decides as before.
@@ -3537,6 +3551,9 @@ object AppMotionHooks {
     @Volatile private var r61Recents = false
     @Volatile private var r60Pick = false
     @Volatile private var r61Qs = false
+    /** r62e: a near-full throw's starting clock rate (hs<pct>). */
+    @Volatile private var hardSlow = 0.75f
+    private const val HARD_SLOW_MS = 180f
     /** r57: pk<pct> scales how far the home icons give way around the opening pill (pushIcons; pk0 = none, pk200 = double). */
     @Volatile private var pushScale = 1f
     private fun trace(): Boolean {
@@ -3560,7 +3577,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s
+            com.omnipixel.shared.PillMotion.setContentFlags(s); r61Qs = "r61qs" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
         return traceOn
