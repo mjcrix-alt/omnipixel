@@ -9,7 +9,13 @@ KernelSU-format root module. Features:
 - **Photo Signatures** — Leica Vibrant, DirtyArse Leica, Kodachrome Fuji and Sony T200 signatures,
   chosen in Pixel Camera's own Photo settings sheet, applied to the finished photo after HDR+ (Ultra HDR
   kept), plus an optional date stamp (Digicam / Modern). See [Photo Signatures](#photo-signatures).
-- Coming next: ColorOS-style motion (app open/close, unlock, shade and Quick Settings).
+- **App motion** — ColorOS-inspired app open and close animations for Pixel Launcher. The app flies
+  out of its icon on a curved, spring-driven path before filling the screen. Swiping home follows your
+  finger, and the card is thrown back to its icon with your release speed. It lands with a small
+  bounce, and the neighbouring icons ripple. See [App motion](#app-motion).
+- **Lock screen and always-on display** — a music player on the lock screen, with the album art
+  travelling between the island, the media card and the always-on display.
+- Coming next: unlock, shade and Quick Settings motion.
 
 The rest of this section describes HyperCapsule.
 
@@ -99,6 +105,22 @@ Settings → Photo Signatures switches the feature (the app writes the global se
   colour transform fitted to the signature's LUT plus its vignette (no copy, no added latency). Video mode: off.
 - **Custom signatures:** `<id>.cube` (65³) / `<id>.json` in `/sdcard/OmniPixel/PhotoSignatures/`, then switch the
   feature off and on in OmniPixel (copied into Pixel Camera's own files dir). Tools: `tools/photo-signatures/`.
+
+## App motion
+
+Pixel Launcher must be ticked in OmniPixel's LSPosed/Vector scope. The animation runs on a SurfaceControl
+"pill" laid over the app's own window, so the app's rendering is untouched.
+
+- **Open:** the app's centre leads its size, so it visibly flies out of the icon and then fills the screen
+  in one continuous arc. The home screen blurs in gradually behind it.
+- **Close:** the card follows your finger. On release it's thrown home with your speed, compressed so even
+  a hard flick stays relaxed. It slows steadily into its icon and lands with a bounce scaled to its momentum.
+- **Recents:** holding mid-swipe keeps the card shrinking gently, with the background blurred.
+- **Styles:** `lively` (default), `coloros` (the card turns into a solid icon tile early, in the icon's
+  colour), `soft` and `bouncy`. Switch live, without a restart:
+  `adb shell setprop debug.omnipixel.motion coloros` (clear the prop to go back to `lively`).
+
+Developed and tuned on a Pixel 7a; tuning notes are in the commit history.
 
 ## Building
 
