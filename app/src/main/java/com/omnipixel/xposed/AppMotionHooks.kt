@@ -1161,7 +1161,11 @@ object AppMotionHooks {
         // still full screen and skipped below: s24/r3 lmd then caught nothing, full -> 0.84 in a frame. Not for a pick-up of a cut
         // open's pill (gap): that card starts from the pill.)
         val catching = r0 != null && com.omnipixel.shared.Life.on && !noCatch && inFrame && gap == null
-        if (catching && catchT0 == 0L && rPx.width() < SW * 0.995f) catchT0 = frameMs()
+        if (catching && catchT0 == 0L && rPx.width() < SW * 0.995f) { catchT0 = frameMs()
+            // (r67i tried starting from Pixel's card rPx, for s25/a9 h6dg where a 1046 px card of Pixel's showed first: "-32 -12 -80".
+            // But rPx is usually already well under what is on screen (full), so the first frame jumped instead: s25/a10 "-80 -64 -76"
+            // in 4 of 6 diagonal flicks. Full screen it stays; cfpx = from rPx.)
+            catchFrom.set(if (catchFromPx) rPx else android.graphics.RectF(0f, 0f, SW, SH)) }
         catchNext = null
         val r = if (catching && catchT0 > 0L) {
             val e = (frameMs() - catchT0).toFloat().coerceAtLeast(0f)
@@ -1169,11 +1173,12 @@ object AppMotionHooks {
             // r67: the catch's own next step (finger held where it is), for the first card's carry-on speed (bridge / pre card):
             // Pixel's old follow model guessed -12 px/ms there, and a bridged first frame overshot the next real card (s25/a1 n1md:
             // bridge 893 px for a real 932).
+            val F = catchFrom
+            fun at(q: Float) = android.graphics.RectF(F.left + (r0.left - F.left) * q, F.top + (r0.top - F.top) * q, F.right + (r0.right - F.right) * q, F.bottom + (r0.bottom - F.bottom) * q)
             if (k < 0.995f && !r66Lift && kotlin.math.abs(fX - fDownX) < (fDownY - fY)) { val iv = frameStepMs(); val kN = 1f - kotlin.math.exp(-(e + iv + 6f) / 34f)
-                val wN = SW + (r0.width() - SW) * kN; val cxN = (r0.left * kN + SW + (r0.right - SW) * kN) / 2f; val cyN = (r0.top * kN + SH + (r0.bottom - SH) * kN) / 2f
-                val wK = SW + (r0.width() - SW) * k; val cxK = (r0.left * k + SW + (r0.right - SW) * k) / 2f; val cyK = (r0.top * k + SH + (r0.bottom - SH) * k) / 2f
-                catchNext = floatArrayOf((wN - wK) / iv, (cxN - cxK) / iv, (cyN - cyK) / iv) }
-            if (k >= 0.995f) r0 else android.graphics.RectF(r0.left * k, r0.top * k, SW + (r0.right - SW) * k, SH + (r0.bottom - SH) * k)
+                val a = at(k); val b = at(kN)
+                catchNext = floatArrayOf((b.width() - a.width()) / iv, (b.centerX() - a.centerX()) / iv, (b.centerY() - a.centerY()) / iv) }
+            if (k >= 0.995f) r0 else at(k)
         } else r0 ?: rPx
         // r20: an open cut short by this swipe: the card picks the pill up where the open left it (Gap), the offset fading out.
         val pk = pickupFor(r, SW, SH, if (inFrame) frameMs() else android.os.SystemClock.uptimeMillis())
@@ -3562,6 +3567,9 @@ object AppMotionHooks {
     @Volatile private var dsmMs = 16f
     /** r67: the first-card catch's next step (w, cx, cy px/ms), see dragCard. */
     private var catchNext: FloatArray? = null
+    /** r67: the card the first-card catch starts from (Pixel's card when it was first seen moving). */
+    private val catchFrom = android.graphics.RectF()
+    @Volatile private var catchFromPx = false
     /** r65: off with r64drag (Pixel's card); dsh<pct> = how fast the card shrinks with the finger's travel (x the screen height). */
     @Volatile private var r64Drag = false
     @Volatile private var dragShrink = 1.24f
@@ -4013,7 +4021,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; r66Lift = "r66lift" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
+            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
