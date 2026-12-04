@@ -1,28 +1,37 @@
 # OmniPixel
 
-A suite of mods for a rooted Pixel: an LSPosed/Vector module (the OmniPixel app) plus a
-KernelSU-format root module. Features:
+ColorOS-inspired mods for a rooted Pixel, in one LSPosed/Vector module (the OmniPixel app) plus a
+KernelSU-format root module for safety nets.
 
-- **HyperCapsule** — a dynamic island for Pixel SystemUI in two styles: OPPO (ColorOS 16
-  "Fluid Cloud" motion) or Classic (Hyper Island–style), with Material You colours. It runs inside SystemUI, so unlike an accessibility overlay the status
-  bar actually makes room for it, and it can replace the stock charging animation.
-- **Photo Signatures** — Leica Vibrant, DirtyArse Leica, Kodachrome Fuji and Sony T200 signatures,
-  chosen in Pixel Camera's own Photo settings sheet, applied to the finished photo after HDR+ (Ultra HDR
-  kept), plus an optional date stamp (Digicam / Modern). See [Photo Signatures](#photo-signatures).
-- **App motion** — ColorOS-inspired app open and close animations for Pixel Launcher. The app flies
-  out of its icon on a curved, spring-driven path before filling the screen. Swiping home follows your
-  finger, and the card is thrown back to its icon with your release speed. It lands with a small
-  bounce, and the neighbouring icons ripple. See [App motion](#app-motion).
-- **Lock screen and always-on display** — a music player on the lock screen, with the album art
-  travelling between the island, the media card and the always-on display.
-- Coming next: unlock, shade and Quick Settings motion.
+> **Status: work in progress.** The dynamic island and the lock screen are in daily use. The app
+> animations and Photo Signatures are **very much unfinished**: expect rough edges, frequent changes
+> and the occasional bug. Developed on a Pixel 10 Pro and a Pixel 7a; other Pixels and Android
+> builds are untested and may lose features whose hooks don't match.
 
-The rest of this section describes HyperCapsule.
+## Features
 
-Built for a rooted **Pixel 10 Pro on Android 17** (build DP11.261002.005). See
-[docs/HOOKS.md](docs/HOOKS.md) for exactly what is hooked.
+- **Dynamic island (HyperCapsule).** A dynamic island inside Pixel SystemUI, in two styles: OPPO
+  (ColorOS 16 "Fluid Cloud" motion) or Classic (Hyper Island style), with Material You colours.
+  Because it runs inside SystemUI, the status bar really makes room for it. Calls, music, timers,
+  Live Updates, screen recording, charging and quick system pop-ups. See [Dynamic island](#dynamic-island).
+- **Lock screen and always-on display.** A ColorOS-style lock screen. See [Lock screen](#lock-screen).
+  - A custom clock, plus date, weather and the next alarm.
+  - A "Now Bar" for the current activity, with a full music player.
+  - Notifications on one blurred sheet. New ones spring in on the lock screen and always-on display.
+  - The album art travels between the island, the lock screen player and the always-on display.
+- **Unlock animation.** When you unlock, the lock screen blurs away and every home screen icon
+  flies in from around the centre, blurred at first and staggered by distance.
+- **App animations** *(unfinished)*. ColorOS-inspired app open and close for Pixel Launcher: the app
+  flies out of its icon and fills the screen, and swiping home throws the card back into its icon
+  with your finger's momentum. See [App animations](#app-animations).
+- **Photo Signatures** *(unfinished)*. Film and Leica-style looks (Leica Vibrant, DirtyArse Leica,
+  Kodachrome Fuji, Sony T200) and an optional date stamp, chosen in Pixel Camera's own settings and
+  applied after HDR+. See [Photo Signatures](#photo-signatures).
+- **System font.** Optionally, Google Sans Flex as the system font, through the root module.
 
-## What it shows
+See [docs/HOOKS.md](docs/HOOKS.md) for exactly what is hooked.
+
+## Dynamic island
 
 **Live activities** (stay while happening, priority is reorderable): calls (incoming calls
 auto-expand with Answer/Decline), screen recording (replaces the status bar chip, with Stop), timers & stopwatch, Live Updates & progress (Maps, Play Store,
@@ -56,12 +65,33 @@ No ordinary notifications, by design.
   collapse · swipe down to expand · up to three activities at once: tap a bubble to expand it,
   drag it onto the pill to make it the main one; the expanded island collapses on its own.
 
+## Lock screen
+
+OmniPixel → Lock screen. Every part has its own switch.
+
+- **Clock:** a custom clock with glass digits, the date and a live weather icon (rain falls, clouds
+  drift, the sun breathes). Your next alarm joins the date line.
+- **Bottom bar ("Now Bar"):** the top activity sits in a capsule at the bottom. Tap it to inflate the
+  cards for all activities. Swipe sideways to hand over to the next one with a liquid "goo" bud. It
+  shows a plug-in charging animation with live wattage and the time to full.
+- **Music:** touch and hold the bar for the full player, coloured by the album art. Songs Pixel's
+  Now Playing recognises show in the bar too, also dimmed on the always-on display. On lock, the
+  album art flies from the island into the always-on display's player circle.
+- **Notifications:** lock screen notifications sit on one blurred sheet as borderless rows. A new
+  notification springs in from slightly smaller and higher with a soft overshoot. On the always-on
+  display, its icon pops in.
+- **Unlock:** Oppo-style. The lock screen content fades and blurs away, and the home screen icons fly
+  in from around the centre, blurred at first and staggered by their distance from it (Pixel Launcher).
+- **Also:** blurred torch and camera buttons, a hidden fingerprint icon (the sensor still works),
+  double-tap to sleep, and light haptic ticks.
+
 ## Install
 
 1. Download `OmniPixel-x.y-root.zip` from the latest release and flash it in your root manager
    (KernelSU / Magisk / APatch). It installs the OmniPixel app too. (Or install
    `OmniPixel-x.y.apk` on its own, without the root module's safety net.)
-2. In LSPosed, enable **OmniPixel** with **System UI**, **Pixel Launcher** and **Clock** in scope.
+2. In LSPosed, enable **OmniPixel** with **System UI**, **Pixel Launcher**, **Clock** and (for
+   Photo Signatures) **Pixel Camera** in scope.
 3. Open OmniPixel and tap **Restart SystemUI** (needs root), or reboot.
 4. The status card should list every hook as `ok`. Use the preview buttons to fine-tune the
    fit around the camera.
@@ -85,6 +115,9 @@ settings on first launch (with root); then uninstall HyperCapsule.
 
 ## Photo Signatures
 
+> **Very much unfinished.** The looks and the grading pipeline are still changing. Motion Photos and
+> Portrait shots are not graded yet.
+
 Pixel Camera (`com.google.android.GoogleCamera`) must be ticked in OmniPixel's LSPosed/Vector scope.
 Settings → Photo Signatures switches the feature (the app writes the global setting
 `omnipixel_photo_signatures` with root, because Pixel Camera can't see OmniPixel's provider).
@@ -106,21 +139,23 @@ Settings → Photo Signatures switches the feature (the app writes the global se
 - **Custom signatures:** `<id>.cube` (65³) / `<id>.json` in `/sdcard/OmniPixel/PhotoSignatures/`, then switch the
   feature off and on in OmniPixel (copied into Pixel Camera's own files dir). Tools: `tools/photo-signatures/`.
 
-## App motion
+## App animations
 
-Pixel Launcher must be ticked in OmniPixel's LSPosed/Vector scope. The animation runs on a SurfaceControl
-"pill" laid over the app's own window, so the app's rendering is untouched.
+> **Very much unfinished.** The motion is being retuned several times a day, so the feel changes
+> between releases. Turn it off under OmniPixel → App animations if it bothers you.
 
-- **Open:** the app's centre leads its size, so it visibly flies out of the icon and then fills the screen
-  in one continuous arc. The home screen blurs in gradually behind it.
-- **Close:** the card follows your finger. On release it's thrown home with your speed, compressed so even
-  a hard flick stays relaxed. It slows steadily into its icon and lands with a bounce scaled to its momentum.
+Pixel Launcher must be in OmniPixel's LSPosed/Vector scope. The animation runs on a SurfaceControl
+layer over the app's own window, so the app's rendering is untouched.
+
+- **Open:** the app flies out of its icon and grows into a full-screen panel, with the home screen
+  blurring in gradually behind it.
+- **Close:** the card follows your finger. On release it's thrown with your flick's momentum,
+  shrinks as it flies, and sinks into its icon with a small landing bounce. Neighbouring icons ripple.
 - **Recents:** holding mid-swipe keeps the card shrinking gently, with the background blurred.
-- **Styles:** `lively` (default), `coloros` (the card turns into a solid icon tile early, in the icon's
-  colour), `soft` and `bouncy`. Switch live, without a restart:
-  `adb shell setprop debug.omnipixel.motion coloros` (clear the prop to go back to `lively`).
+- **Swiping into the island:** swiping home from an app that has an island activity (music, a call)
+  shrinks the app into the camera, and the island grows back out.
 
-Developed and tuned on a Pixel 7a; tuning notes are in the commit history.
+Tuned on a Pixel 7a against ColorOS 16 recordings.
 
 ## Building
 
