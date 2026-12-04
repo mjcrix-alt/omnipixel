@@ -1209,7 +1209,10 @@ object AppMotionHooks {
         // r22: the zoom peaks just off full screen and settles back to ~.65 as the card shrinks (Motion.dragZoom).
         val dz = if (Motion.r19Look || tauFadeOff) dk else Motion.dragZoom(w / SW)
         // (r55d: not while the blur fades out after a non-home end: Pixel keeps building the card as it flies to recents / the app)
-        if (blurFadeOutAt == 0L || gestureEndAt < dragCardSince) { blurFadeOutAt = 0L; openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L, maxOf(dz, pk?.get(4) ?: 0f)) }
+        // r67: and never once the gesture has ended anywhere but HOME: after the end-target fade-out had finished, Pixel's later
+        // cards (flying to recents) put the full home blur back over everything, recents card included, until the 1.5 s
+        // watchdog (s25/a7 g1rc: the whole screen blurred for ~1.4 s after letting go into recents). A/B: r66lift.
+        if ((blurFadeOutAt == 0L || gestureEndAt < dragCardSince) && !(endNotHome && !r66Lift)) { blurFadeOutAt = 0L; openBlurOn = false; homeBlur(maxOf(dk, pk?.get(4) ?: 0f), if (inFrame) desiredNsForMainFrame() else 0L, maxOf(dz, pk?.get(4) ?: 0f)) }
         // The card's motion, so the close can carry on at the same speed when the finger lets go: one
         // sample per frame (Pixel builds the card 2-3 times a frame), velocity over the last ~3 frames.
         // Only frame-aligned builds count (finger-up's out-of-frame builds are dropped, see onBuildTargetParams).
