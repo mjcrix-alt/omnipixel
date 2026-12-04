@@ -181,6 +181,7 @@ object LockPlayer {
     private fun finish() {
         mediaId = null; act.value = null; kept = false; autoAod = false
         islandWake = false
+        resetGlowOut()
         if (fromIsland.value) { fromIsland.value = false; AodFlight.abort("player closed") }
         // dz stays where it is (an AOD revert ends at 1): resetting it here let the cover draw opaque at the
         // bar's thumbnail for the last frame before the layer went. tryOpen resets it.
@@ -420,7 +421,54 @@ object LockPlayer {
     fun fieldDark(): Float = aodK(0f, 0.85f, 0f, 0.6f).coerceIn(0f, 1f)
 
     /** AOD glow opacity (0..1 of its own peak): in with the sleep, out with the wake / revert. */
-    fun glowAlpha(): Float = aodK(0.15f, 0.85f, 0f, 0.5f) * phase(t.floatValue, 0.3f, 0.6f) * glowGate
+    fun glowAlpha(): Float = aodK(0.15f, 0.85f, 0f, 0.5f) * phase(t.floatValue, 0.3f, 0.6f) * glowGate * glowOut
+
+    /**
+     * Wake (qa3, owner 10 Pro: "with the music player circle on the aod it flickers when the animation for waking the
+     * screen starts"). The display leaves doze (panel LP_DOZE -> NBM, brightness up) ~50-100 ms after the power key,
+     * before the AOD>LOCKSCREEN transition starts our wake: the dim glow sat on screen through that switch, stepped
+     * (the low-power mode maps dim colours differently, see [glowGate]) and only then faded. It is now let go at the
+     * earliest wake signal ([earlyWake]), so it is gone before the panel switches. Driven by the wake signal, not
+     * by frames, so the same at 60, 90 or 120 Hz.
+     */
+    @Volatile var glowOut = 1f; private set
+    private var glowOutAnim: ValueAnimator? = null
+    private fun resetGlowOut() { glowOutAnim?.cancel(); glowOutAnim = null; glowOut = 1f; gateHandler.removeCallbacks(glowOutUndo) }
+    /** A started wake that never reached the lock screen (still dozing 1.5 s later): the glow comes back. */
+    private val glowOutUndo = Runnable {
+        LockScreen.guard("glowOutUndo") {
+            if (!LockScreen.dozing || waking || glowOut >= 1f) return@guard
+            Hooks.log("lock: player early wake undone (still dozing)")
+            glowOutAnim?.cancel()
+            glowOutAnim = ValueAnimator.ofFloat(glowOut, 1f).apply {
+                duration = 400L
+                addUpdateListener { v -> LockScreen.guard("glowOutAnim") { glowOut = v.animatedValue as Float; LockScreen.layer()?.invalidate() } }
+                start()
+            }
+        }
+    }
+
+    /** The earliest wake signal (LockScreen.onStartedWakingUp), before the display leaves doze: the glow goes. */
+    fun earlyWake(src: String): Unit = LockScreen.guard("playerEarlyWake") {
+        if (!open.value || dz.floatValue <= 0f || waking || glowOut < 1f) return@guard
+        val g = glowAlpha()
+        // At once, not faded: the display sits in DOZE_SUSPEND (frames are not shown) until it leaves doze 20-70 ms
+        // later, so the first frame it shows awake has no glow, however soon that comes (7a: ON 19 ms after this).
+        glowOutAnim?.cancel(); glowOutAnim = null
+        glowOut = 0f
+        LockScreen.layer()?.invalidate()
+        gateHandler.removeCallbacks(glowOutUndo); gateHandler.postDelayed(glowOutUndo, 1500L)
+        Hooks.log("lock: player early wake ($src): glow ${"%.2f".format(g)} -> 0")
+    }
+
+    /**
+     * A fresh lock leaves the panel's LP_DOZE switch at stock's ~4 s (LockHooks): while it is still to come and the
+     * glow is held back for it, when it is due (uptime ms), else 0. The island's flying art is gone by then.
+     */
+    fun panelSwitchPendingAt(): Long {
+        val at = LockScreen.panelSwitchAt
+        return if (glowGate < 1f && gateAnim == null && at > SystemClock.uptimeMillis() && at > gateStartedAt) at else 0L
+    }
 
     /**
      * Panel doze-mode gate (pass 11, owner: the bubble "flickers" as the screen goes to AOD). ~4 s after the
@@ -435,14 +483,19 @@ object LockPlayer {
     private const val GATE_ON = true
     private var gateAnim: ValueAnimator? = null
     private var gateUntil = 0L
+    @Volatile private var gateStartedAt = 0L
     private val gatePoll = object : Runnable {
         override fun run() {
             LockScreen.guard("glowGate") {
                 if (!LockScreen.dozing && !LockScreen.dozeLook()) return@guard
                 val st = runCatching { (LockScreen.context()?.getSystemService(android.hardware.display.DisplayManager::class.java))?.getDisplay(0)?.state }.getOrNull()
                 val dozeMode = st == android.view.Display.STATE_DOZE || st == android.view.Display.STATE_DOZE_SUSPEND
-                if (dozeMode || SystemClock.uptimeMillis() > gateUntil) {
-                    Hooks.log("lock: player glow gate -> panel ${if (dozeMode) "doze ($st)" else "timeout"}")
+                // A fresh lock (from home / an app, e.g. the island's AOD flight) keeps stock's ~4 s panel switch: the
+                // glow waits for it too (qa3: it came in at the 1.5 s timeout, so the switch stepped it on screen).
+                val sw = LockScreen.panelSwitchAt.takeIf { it > gateStartedAt } ?: 0L
+                val until = maxOf(gateUntil, if (sw > 0L) sw + 1_000L else 0L)
+                if (dozeMode || SystemClock.uptimeMillis() > until) {
+                    Hooks.log("lock: player glow gate -> panel ${if (dozeMode) "doze ($st)" else "timeout"} ${SystemClock.uptimeMillis() - gateStartedAt} ms after the sleep${if (sw > 0L) " (switch due at +${sw - gateStartedAt} ms)" else ""}")
                     gateAnim?.cancel()
                     gateAnim = ValueAnimator.ofFloat(glowGate, 1f).apply {
                         startDelay = if (dozeMode) 120L else 0L
@@ -456,7 +509,9 @@ object LockPlayer {
     }
     private val gateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private fun startGlowGate() {
-        gateAnim?.cancel(); gateHandler.removeCallbacks(gatePoll)
+        gateAnim?.cancel(); gateAnim = null; gateHandler.removeCallbacks(gatePoll)
+        resetGlowOut()
+        gateStartedAt = SystemClock.uptimeMillis()
         // Owner (2026-12-01): a 30 % bubble that brightened ~4 s later read as a bug, and switching the
         // panel mode mid-fade flickered half the screen. Now the screen goes fully black first, the
         // panel switches to LP_DOZE ~0.65 s in (LockHooks.DOZE_ENTER_MS), and only then does the glow
@@ -626,6 +681,8 @@ fun PlayerLayer(c: IslandController) {
                     val ka = LockPlayer.aodK(0.05f, 0.6f, 0f, 0.4f)
                     // Locked from the island: the island's own art flies into the circle instead.
                     val iw = LockPlayer.islandWake && LockPlayer.waking
+                    // (This block runs in the frame the cover draws: the island lets its waiting art go after it.)
+                    if (iw) AodFlight.coverDrawnAt = SystemClock.uptimeMillis()
                     // Woken while the island's art was still flying (not yet waiting at the circle): that art fades
                     // out where it is, so the cover (never shown in this sleep) stays hidden and the bar's thumbnail
                     // takes the music back. It used to spring out of the circle as a second art beside the fading one.

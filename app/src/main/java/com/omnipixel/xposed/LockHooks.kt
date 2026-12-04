@@ -105,6 +105,24 @@ object LockHooks {
             }).size
             check(n > 0) { "emitTransition not found" }
         }
+        hook("lockWakeEarly", report) {
+            // The earliest wake signal (power key / tap): it comes ~50-100 ms before the display leaves doze and
+            // before the AOD>LOCKSCREEN transition. The AOD player's glow is let go here, so it isn't on screen when
+            // the panel leaves its low-power mode and the brightness comes up (qa3: a flicker as the wake started).
+            // (Beta 4: the keyguard service's binder stub, an anonymous KeyguardService$N, is called straight from
+            // the window manager on a binder thread; the mediator / lifecycle observers follow on the main thread.)
+            val targets = (1..6).map { "com.android.systemui.keyguard.KeyguardService\$$it" to "onStartedWakingUp" } + listOf(
+                "com.android.systemui.keyguard.KeyguardViewMediator" to "handleNotifyStartedWakingUp",
+                "com.android.systemui.statusbar.phone.UnlockedScreenOffAnimationController" to "onStartedWakingUp",
+                "com.android.systemui.keyguard.WakefulnessLifecycle" to "dispatchStartedWakingUp",
+            )
+            var n = 0
+            for ((c, m) in targets) {
+                val cls = XposedHelpers.findClassIfExists(c, cl) ?: continue
+                n += XposedBridge.hookAllMethods(cls, m, before { LockScreen.onStartedWakingUp(c.substringAfterLast('.')) }).size
+            }
+            check(n > 0) { "no started-waking-up method found" }
+        }
         hook("lockBioUnlock", report) {
             // Fingerprint / face unlock without the bouncer: wake-and-unlock (from AOD / screen off) or
             // unlock-collapsing (awake lock screen). Our layers leave in step with the keyguard.
@@ -206,7 +224,14 @@ object LockHooks {
                 // keep it there; the player's glow already waits for the switch (glow gate).
                 val sinceLock = android.os.SystemClock.uptimeMillis() - LockScreen.lockedAt
                 if (sinceLock < 2500L) {
-                    if (dozeStockLogs++ < 5) Hooks.log("lock: doze display state left stock (locked ${sinceLock} ms ago)")
+                    // When stock's switch is due: the AOD glow (and the island's flying art) must not be on screen
+                    // then (qa3: the island -> AOD flight let the glow in at ~1.6 s, so the 4 s switch stepped it).
+                    val due = runCatching {
+                        val h = XposedHelpers.getObjectField(o, "mHandler") as android.os.Handler
+                        dueIn(h, XposedHelpers.getObjectField(o, "mApplyPendingScreenState") as Runnable)
+                    }.getOrNull()
+                    LockScreen.notePanelSwitch(android.os.SystemClock.uptimeMillis() + (due ?: 4000L))
+                    if (dozeStockLogs++ < 5) Hooks.log("lock: doze display state left stock (locked ${sinceLock} ms ago, switch in ${due ?: "~4000"} ms)")
                     return@after
                 }
                 val pending = runCatching { XposedHelpers.getByteField(o, "mPendingScreenState").toInt() }.getOrDefault(0)
@@ -219,6 +244,7 @@ object LockHooks {
                 if (due != null && due < 1000L) return@after
                 h.removeCallbacks(r)
                 h.postDelayed(r, DOZE_ENTER_MS)
+                LockScreen.notePanelSwitch(android.os.SystemClock.uptimeMillis() + DOZE_ENTER_MS)
                 dozeRequestAt = android.os.SystemClock.uptimeMillis(); dozeDeferring = true
                 deferRunnable = r; deferHandler = h
                 hookPendingRun(r)

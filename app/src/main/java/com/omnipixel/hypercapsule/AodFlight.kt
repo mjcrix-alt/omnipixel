@@ -34,6 +34,12 @@ object AodFlight {
     @Volatile var glow: (() -> Float)? = null
     /** Lock side: the AOD player is open for the flight's activity (else the art doesn't wait for a glow). */
     @Volatile var playerOpen: (() -> Boolean)? = null
+    /**
+     * Lock side: when the panel's switch into its low-power doze mode is still to come and the glow waits for it
+     * (uptime ms, 0 = none). Locking from home / an app that is stock's ~4 s: the art must be gone before it
+     * (a picture on screen through that switch steps, qa3), and the glow only comes in after it.
+     */
+    @Volatile var panelSwitchAt: (() -> Long)? = null
 
     @Volatile var plan: Plan? = null; private set
     /** The island is drawing a flight (the AOD panel switch counts it as motion). */
@@ -46,6 +52,8 @@ object AodFlight {
     @Volatile var handBack = false
     /** A plan was accepted but the island couldn't fly (nothing of it on screen): the lock side shows its own cover. */
     @Volatile var failed = false
+    /** Lock side: uptime when the player's cover last drew as the circle taking over from the art (wake while holding). */
+    @Volatile var coverDrawnAt = 0L
     /** Uptime of the flight's first frame (0 = none yet). */
     @Volatile var startedAt = 0L
     @Volatile var last = "none"

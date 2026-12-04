@@ -175,6 +175,7 @@ object LockScreen {
             com.omnipixel.hypercapsule.AodFlight.target = { runCatching { LockPlayer.aodArtTarget() }.getOrNull() }
             com.omnipixel.hypercapsule.AodFlight.glow = { runCatching { LockPlayer.glowAlpha() }.getOrDefault(0f) }
             com.omnipixel.hypercapsule.AodFlight.playerOpen = { LockPlayer.open.value && LockPlayer.fromIsland.value }
+            com.omnipixel.hypercapsule.AodFlight.panelSwitchAt = { runCatching { LockPlayer.panelSwitchPendingAt() }.getOrDefault(0L) }
             WallBlur.addListener { overlay?.layer?.invalidate() }
         }
     }
@@ -230,6 +231,27 @@ object LockScreen {
     /** When the keyguard last came up (uptime ms): a lock from home / an app, not a re-sleep on the lock screen. */
     @Volatile var lockedAt = 0L
         private set
+
+    /**
+     * When the display's pending doze state (the panel's NBM -> LP_DOZE switch) is due (uptime ms; 0 = none known).
+     * Locking from home / an app it stays at stock's ~4 s (LockHooks): nothing dim may be on screen then.
+     */
+    @Volatile var panelSwitchAt = 0L
+        private set
+    fun notePanelSwitch(at: Long) { panelSwitchAt = at }
+
+    /** The earliest wake signal (LockHooks lockWakeEarly), any thread: the AOD player lets its glow go now. */
+    fun onStartedWakingUp(src: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - earlyWakeAt < 300L) return
+        earlyWakeAt = now
+        // (panelSwitchAt is left alone: it is only read while it is still ahead, and the island's art holding for it
+        // must keep holding until the wake proper hands it to the player's cover.)
+        if (tracing()) Hooks.log("lock: tr early wake ($src) t=${now % 100000}")
+        val r = Runnable { guard("earlyWake") { if (active && dozing) LockPlayer.earlyWake(src) } }
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run() else main.postAtFrontOfQueue(r)
+    }
+    @Volatile private var earlyWakeAt = 0L
 
     /** LOCK_DEBUG trace: log every keyguard transition step (and our state) until then. */
     @Volatile private var traceUntil = 0L

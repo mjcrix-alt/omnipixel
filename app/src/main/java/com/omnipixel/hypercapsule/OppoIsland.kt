@@ -863,7 +863,9 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
     AodFlight.last = "flying ${if (card != null) "card" else "pill"} from ${f.from.l.roundToInt()},${f.from.t.roundToInt()} " +
         "${f.from.w.roundToInt()}x${f.from.h.roundToInt()} to ${f.tx.roundToInt()},${f.ty.roundToInt()} d${f.td.roundToInt()}"
     c.log("aod flight: ${AodFlight.last}")
-    c.windowRef.boostFrameRate(3000)
+    // Top refresh rate for the travel only (qa3): a 3 s vote ran out while the art / glow sat still on the dozing
+    // screen, and a refresh-rate change there is a visible step on a dim picture (10 Pro, 120 Hz).
+    c.windowRef.boostFrameRate(TRAVEL_MS + 100L)
     try {
         // The flight takes over from the pill / card in the same frame: their shapes stop drawing
         // (the flight draws the same shape at the same place), their content fades out on top.
@@ -895,14 +897,23 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
             // the middle, a long soft landing in the circle.
             val travel = launch { f.move.animateTo(1f, tween(TRAVEL_MS, easing = CubicBezierEasing(0.5f, 0f, 0.12f, 1f))) }
             // Hold at the circle until the player's glow comes in (its gate waits for the panel's
-            // doze mode, at most ~1.5 s), then dissolve into it; no player / a wake: go sooner.
+            // doze mode), then dissolve into it; no player / a wake: go sooner.
+            // A fresh lock leaves the panel's LP_DOZE switch at stock's ~4 s and the glow waits for it (qa3, owner
+            // 10 Pro: the glow / art on screen through that switch flickered): the art holds, then dissolves so it
+            // is gone DISSOLVE_MS + SWITCH_CLEAR_MS before the switch; the glow comes in after it.
+            var lastTall = 0L
             while (true) {
-                val now = android.os.SystemClock.uptimeMillis() - t0
+                val up = android.os.SystemClock.uptimeMillis()
+                val now = up - t0
                 AodFlight.holding = now > TRAVEL_MS && f.hug.value >= 1f
                 if (AodFlight.aborted) break
                 val open = AodFlight.playerOpen?.invoke() == true
                 val g = AodFlight.glow?.invoke() ?: 0f
-                if (now > 420 && (g > 0.04f || (!open && now > 700) || now > HOLD_MAX_MS)) break
+                val sw = AodFlight.panelSwitchAt?.invoke() ?: 0L
+                val holdMax = if (sw > 0L) (sw - t0 - DISSOLVE_MS - SWITCH_CLEAR_MS).coerceIn(TRAVEL_MS + 60L, HOLD_FRESH_MAX_MS) else HOLD_MAX_MS
+                if (now > 420 && (g > 0.04f || (!open && now > 700) || now > holdMax)) break
+                // The window stays tall for as long as the art is out (the offer's 3.5 s may not cover a long hold).
+                if (up - lastTall > 500L) { lastTall = up; c.windowRef.fullHeightFor(1500) }
                 delay(16)
             }
             val aborted = AodFlight.aborted
@@ -911,7 +922,16 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
             c.log("aod flight: ${AodFlight.last}")
             AodFlight.holding = false
             // Woken while it waited at the circle: the player's cover is drawn over it in its place now.
-            if (aborted && AodFlight.handBack) f.gone.snapTo(1f)
+            // (Only once the cover has drawn, plus a frame: the cover is the lock screen window's, which showed its
+            // first frame one frame after this one, so snapping at once left no art at all for that frame (qa3
+            // w2c/fw_2.5 3.08 s); a fixed two-frame wait and fade left two arts as the cover moved off (w3e/fw_2.2).
+            // A wake during the hold is likely now that a fresh lock holds the art for ~2.5 s.)
+            if (aborted && AodFlight.handBack) {
+                val tw = android.os.SystemClock.uptimeMillis()
+                while (AodFlight.coverDrawnAt < tw - 30L && android.os.SystemClock.uptimeMillis() - tw < 150L) withFrameNanos { }
+                withFrameNanos { }
+                f.gone.snapTo(1f)
+            }
             else if (aborted) f.gone.animateTo(1f, tween(160, easing = LinearEasing))
             else f.gone.animateTo(1f, tween(DISSOLVE_MS, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)))
             travel.cancel(); follow.cancel()
@@ -932,6 +952,10 @@ private const val TRAVEL_MS = 640
 private const val HOLD_MAX_MS = 2200L
 /** Flight: the art dissolving into the glow (the glow's own fade-in is 600 ms). */
 private const val DISSOLVE_MS = 600
+/** Flight, fresh lock: the art is fully gone this long before the panel's doze-mode switch. */
+private const val SWITCH_CLEAR_MS = 250L
+/** Flight, fresh lock: the longest hold at the circle while the glow waits for the panel's switch. */
+private const val HOLD_FRESH_MAX_MS = 4200L
 
 /** Nothing on screen: make the state say so too. */
 private suspend fun OState.clearAll(c: IslandController, geo: OGeo) {
