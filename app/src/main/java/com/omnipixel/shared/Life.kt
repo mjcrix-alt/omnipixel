@@ -93,6 +93,22 @@ object Life {
         val opaqueTile: Boolean = false,
         /** r71 (Session 29): the flying tile's speed only ever falls from its fastest point to the landing (AppMotionHooks.monoHull). */
         val mono: Boolean = false,
+        /**
+         * r72 (Session 30, ColorOS recents_hold / recents_tap): a swipe up that pauses (recents) keeps the home blurred and the held card
+         * keeps shrinking slowly while the finger rests; letting go into recents leaves the wallpaper blurred behind the cards
+         * (AppMotionHooks recentsHold). Flags rhold / norhold.
+         */
+        val recentsHold: Boolean = false,
+        /** r72: the opaque icon tile's colour from the slot icon's drawable (its dominant tile colour), not the wallpaper. icol / noicol. */
+        val iconCol: Boolean = false,
+        /**
+         * r72 (Session 30, s30/md_size.jpg + wt30: ColorOS's card is still ~620 px wide 100 ms after it leaves full screen, r71's ~340): the
+         * finger's travel goes through a one-pole smoother of this time constant (ms) before it shapes the drag card (r67: 16), so a fast
+         * finger no longer snaps the card small before the lift ("more relaxed even when my finger is fast"); dsm<ms> overrides.
+         */
+        val dragSmooth: Float = 16f,
+        // (r72: lively / coloros also relax the open's clock to 1 / 1.55 (was 1.18): ColorOS's open (open_dock_messages) reaches near full
+        //  ~200 ms after its onset with a long soft tail, r71's in ~130 ms; s30/od_osc.jpg. osc<pct> overrides.)
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
@@ -106,12 +122,20 @@ object Life {
      * grows 65 % in width (50 % of that in height) and the close clock relaxes to 1 / 1.55 (was 0.4 / 0.35 / 1.35): +350 ms.
      */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
-        closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
-        bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true)
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.85f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 50f, bigTileT = 160f)
     /**
      * r70 (Session 28): lively's motion, plus ColorOS's early icon tile on the way home (see [P.iconXf]) and on the open ([P.openFace]).
      */
     val COLOROS = P("coloros", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.9f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 140f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 50f)
+    /** r71's lively and coloros exactly (Session 29's last), kept for comparison. */
+    val LIVELY71 = P("lively71", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true)
+    val COLOROS71 = P("coloros71", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.7f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
         iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 140f, opaqueTile = true, mono = true)
@@ -155,11 +179,13 @@ object Life {
             "lively67" in s -> LIVELY67
             "lively68" in s -> LIVELY68
             "coloros70" in s -> COLOROS70
+            "coloros71" in s -> COLOROS71
+            "lively71" in s -> LIVELY71
             "coloros" in s -> COLOROS
             // (r71: lively70 = r70's lively: the same preset; AppMotionHooks turns the r71 hand-off blend off for it)
-            "lively70" in s -> LIVELY
+            "lively70" in s -> LIVELY71
             // (r70: lively69 = r69's lively, which is still the default: kept as a name for side-by-sides)
-            "lively69" in s -> LIVELY
+            "lively69" in s -> LIVELY71
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
@@ -169,6 +195,7 @@ object Life {
         backShareO = pct("bkk")?.let { it / 100f }?.coerceIn(0f, 1f)
         backSmoothO = pct("bks")?.coerceIn(0f, 150f)
         bigTileHO = pct("tbh")?.let { it / 100f }?.coerceIn(0f, 1f)
+        openScaleO = pct("osc")?.let { it / 100f }?.coerceIn(1f, 2.5f)
         closeScaleO = pct("csc")?.let { it / 100f }?.coerceIn(1f, 2.5f)
         iconXfO = s.firstOrNull { it.startsWith("ixf") && !it.startsWith("ixfd") }?.drop(3)?.toFloatOrNull()
         iconXfDurO = pct("ixfd")?.coerceIn(10f, 300f)
@@ -179,6 +206,8 @@ object Life {
         openFaceO = if ("oface" in s) true else if ("nooface" in s) false else null
         opaqueTileO = if ("otile" in s) true else if ("nootile" in s) false else null
         monoO = if ("mono" in s) true else if ("nomono" in s) false else null
+        recentsHoldO = if ("rhold" in s) true else if ("norhold" in s) false else null
+        iconColO = if ("icol" in s) true else if ("noicol" in s) false else null
     }
     /** r70 A/B: ixf<ms> (early icon tile start after the lift; ixf-1 = off), ixfd<ms> (its length), tasp<pct> (tile h/w cap, 0 = none),
      *  tcorner / notcorner (icon corners on the tile), oface / nooface (icon tile on the open). Any preset. */
@@ -198,6 +227,11 @@ object Life {
     /** r71 A/B: mono / nomono (monotone flight). */
     @Volatile @JvmStatic var monoO: Boolean? = null
     @JvmStatic fun mono(): Boolean = on && (monoO ?: p.mono)
+    /** r72 A/B: rhold / norhold (recents hold), icol / noicol (tile colour from the icon drawable). */
+    @Volatile @JvmStatic var recentsHoldO: Boolean? = null
+    @JvmStatic fun recentsHold(): Boolean = on && (recentsHoldO ?: p.recentsHold)
+    @Volatile @JvmStatic var iconColO: Boolean? = null
+    @JvmStatic fun iconCol(): Boolean = on && (iconColO ?: p.iconCol)
     /**
      * r70: the app under its face stays opaque until the face is this far in (0.35 before). With the early tile (coloros) the
      * cross-fade happens over a big tile on the blurred home and at 0.35 its middle frames read see-through (s28/d1 md: the app
@@ -253,9 +287,11 @@ object Life {
     const val CLOSE_WARP_T = 100f
     const val OPEN_WARP_T = 90f
     @JvmStatic fun closeEl(el: Float): Float = if (on) warp(el, closeScaleO ?: p.closeScale, CLOSE_WARP_T) else el
-    @JvmStatic fun openEl(el: Float): Float = if (on) warp(el, p.openScale, OPEN_WARP_T) else el
+    @JvmStatic fun openEl(el: Float): Float = if (on) warp(el, openScaleO ?: p.openScale, OPEN_WARP_T) else el
     /** The open's real end (ms) for the curve's end [c]. */
-    @JvmStatic fun openEnd(c: Float): Float = if (on) unwarp(c, p.openScale, OPEN_WARP_T) else c
+    @JvmStatic fun openEnd(c: Float): Float = if (on) unwarp(c, openScaleO ?: p.openScale, OPEN_WARP_T) else c
+    /** r72 A/B: osc<pct> = the open clock's relaxed scale (lively 118). */
+    @Volatile @JvmStatic var openScaleO: Float? = null
     /** The close clock's boost from the finger, saturated (1 = none). */
     @JvmStatic fun rate(r: Float): Float { val a = p.rateA; return if (!on || a <= 0f || r <= 1f) r else 1f + a * (1f - exp(-(r - 1f) / a)) }
     /** A hard flick's throw speed [v] against the curve's top speed [sp], saturated. */
