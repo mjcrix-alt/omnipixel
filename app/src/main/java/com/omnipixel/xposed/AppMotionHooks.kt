@@ -612,7 +612,7 @@ object AppMotionHooks {
             val gs = XposedHelpers.findClass("com.android.quickstep.GestureState", cl)
             XposedBridge.hookAllMethods(gs, "setEndTarget", after { p ->
                 val tgt = p.args.firstOrNull()?.toString() ?: return@after
-                gestureEndAt = android.os.SystemClock.uptimeMillis()
+                gestureEndAt = android.os.SystemClock.uptimeMillis(); endNotHome = tgt != "HOME"
                 if (trace()) log("trace end target $tgt blur=${homeBlurLayer != null} k=${"%.2f".format(homeBlurK)}")
                 if (tgt != "HOME" && !keepBlur && Motion.appMotion) mainHandler.post { startBlurFadeOut() }
                 if (tgt != "HOME") restoreSideCards()
@@ -1032,7 +1032,7 @@ object AppMotionHooks {
             XposedBridge.hookAllMethods(oc, "onMotionEvent", before { p ->
                 val e = p.args.firstOrNull() as? android.view.MotionEvent ?: return@before
                 when (e.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> { fDownX = e.rawX; fDownY = e.rawY; fX = e.rawX; fY = e.rawY; fIsDown = true; fDownT = e.eventTime
+                    android.view.MotionEvent.ACTION_DOWN -> { fDownX = e.rawX; fDownY = e.rawY; fX = e.rawX; fY = e.rawY; fIsDown = true; fDownT = e.eventTime; endNotHome = false
                         fT = e.eventTime; fPX = fX; fPY = fY; fPT = fT - 8L; fVx = 0f; fVy = 0f }
                     android.view.MotionEvent.ACTION_MOVE -> { if (e.eventTime > fT) { val dt = (e.eventTime - fT).toFloat()
                             if (dt <= 40f) { fVx = 0.4f * fVx + 0.6f * (e.rawX - fX) / dt; fVy = 0.4f * fVy + 0.6f * (e.rawY - fY) / dt }
@@ -1146,6 +1146,11 @@ object AppMotionHooks {
         val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
         val rPx = android.graphics.RectF(crop); m.mapRect(rPx)
         val pm = com.omnipixel.shared.PillMotion
+        // r67 (Life): a quick switch (mostly sideways from the start, or already ended elsewhere) before any card of ours was shown:
+        // Pixel's own card, untouched. Pixel slides the full-size card sideways itself, and our first card (the catch's
+        // "full screen" start, centred) pulled it back ~450 px for a frame, then Pixel's switch went on (s25/a5 f3qs).
+        if (inFrame && com.omnipixel.shared.Life.on && !r66Lift && !cardShown() && gap == null &&
+            (endNotHome || kotlin.math.abs(fX - fDownX) > (fDownY - fY) + 40f)) { if (sideHideOn) restoreSideCards(); if (trace()) log("trace dragcard sideways: Pixel's card"); return }
         // r65: the card follows the finger (fingerRect), not Pixel's own card
         val r0 = fingerRect(rPx, SW, SH)
         // r66y (Life): the first card only shows ~60-80 ms into a swipe (Pixel's recents transition hands the leash over late); by
@@ -1164,7 +1169,7 @@ object AppMotionHooks {
             // r67: the catch's own next step (finger held where it is), for the first card's carry-on speed (bridge / pre card):
             // Pixel's old follow model guessed -12 px/ms there, and a bridged first frame overshot the next real card (s25/a1 n1md:
             // bridge 893 px for a real 932).
-            if (k < 0.995f && !r66Lift) { val iv = frameStepMs(); val kN = 1f - kotlin.math.exp(-(e + iv + 6f) / 34f)
+            if (k < 0.995f && !r66Lift && kotlin.math.abs(fX - fDownX) < (fDownY - fY)) { val iv = frameStepMs(); val kN = 1f - kotlin.math.exp(-(e + iv + 6f) / 34f)
                 val wN = SW + (r0.width() - SW) * kN; val cxN = (r0.left * kN + SW + (r0.right - SW) * kN) / 2f; val cyN = (r0.top * kN + SH + (r0.bottom - SH) * kN) / 2f
                 val wK = SW + (r0.width() - SW) * k; val cxK = (r0.left * k + SW + (r0.right - SW) * k) / 2f; val cyK = (r0.top * k + SH + (r0.bottom - SH) * k) / 2f
                 catchNext = floatArrayOf((wN - wK) / iv, (cxN - cxK) / iv, (cyN - cyK) / iv) }
@@ -2297,6 +2302,7 @@ object AppMotionHooks {
     private fun startDragWatch() {
         if (!Motion.appMotion || !directOn() || noThread || noBridge) return
         dragWatchFrom = android.os.SystemClock.uptimeMillis()
+        endNotHome = false
         mainChoreo = android.view.Choreographer.getInstance()
         // r32: URGENT_DISPLAY (nice -8): at DISPLAY (-4) the close thread sat runnable ~1-3 ms behind ordinary (nice 0)
         // threads right at release (s9b/tb2: the bridge woke on time, ran 0.9 ms late, then waited 3 ms after its apply).
@@ -2369,6 +2375,7 @@ object AppMotionHooks {
             // (frame times of the same vsync differ by ~2 ms between the main thread's Choreographer and this one: r15c t1
             // bridged a vsync whose card was already up; anything within half a frame is the same vsync)
             val last = dragLastT
+            if (endNotHome && !r66Lift) return
             if (ft - last < (frameStepMs() * 0.5f).toLong() || ft - last > (frameStepMs() * 1.6f).toLong()) return
             // (a back swipe's card moves slower: -1.4..-2.5 px/ms at release; at most 4 bridged frames in a row)
             if (kotlin.math.abs(dragVel[0]) < bridgeMinV() || bridgeRun >= 4) return
@@ -2422,6 +2429,7 @@ object AppMotionHooks {
         // the main thread keeps up, Pixel builds a card only when the finger moved, and an extrapolated card in a vsync
         // without one overshot the next real card (s12/ab49 aflick1 at the pick-up: -92 then 0).
         if (bridgedT < ft - (step * 0.5f).toLong()) return
+        if (endNotHome && !r66Lift) return
         val last = dragLastT
         if (last <= 0L || target - last < (step * 0.5f).toLong() || target - last > (step * 2.7f).toLong()) return
         if (kotlin.math.abs(dragVel[0]) < bridgeMinV() || bridgeRun >= 4) return
@@ -2805,6 +2813,13 @@ object AppMotionHooks {
 
     @Volatile private var keepBlur = false
     @Volatile private var gestureEndAt = 0L
+    /**
+     * r67: the last end target was not HOME (quick switch, recents, back to the app). The release bridge / pre card (drag cards
+     * carried on at their speed) then stay off: Pixel animates the card to its end itself, and a quick switch's first card read as
+     * moving 14 px/ms sideways: 4 bridged cards flew right while Pixel's put it back, every other vsync (s25/a3 d1qs: the Phone card
+     * flickering between two places for ~100 ms; s25/t1 l1qs on r66z8 the same). A/B: r66lift.
+     */
+    @Volatile private var endNotHome = false
     @Volatile private var homeBlurAt = 0L
     @Volatile private var blurFadeOutAt = 0L
     private var blurFadeFrom = 0f; private var blurFadeZ = 0f
