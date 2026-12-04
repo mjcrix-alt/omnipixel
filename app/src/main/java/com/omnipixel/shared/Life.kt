@@ -96,7 +96,7 @@ object Life {
     }
     /** Inverse of [warp] for large times (the real time a curve end [c] ms is reached). */
     @JvmStatic fun unwarp(c: Float, scale: Float, t: Float): Float = if (scale <= 1.0001f) c else scale * (c - (1f - 1f / scale) * t)
-    const val CLOSE_WARP_T = 50f
+    const val CLOSE_WARP_T = 100f
     const val OPEN_WARP_T = 90f
     @JvmStatic fun closeEl(el: Float): Float = if (on) warp(el, p.closeScale, CLOSE_WARP_T) else el
     @JvmStatic fun openEl(el: Float): Float = if (on) warp(el, p.openScale, OPEN_WARP_T) else el
@@ -174,7 +174,9 @@ object Life {
             if (!lx.isNaN() && now > lt) {
                 val dt = (now - lt).toFloat().coerceIn(4f, 50f)
                 val ix = (cx - lx) / dt; val iy = (cy - ly) / dt
-                val a = (dt / 20f).coerceIn(0.3f, 1f)
+                // (r66z8: a ~35 ms time constant: the stretch eases in and out instead of following each frame's speed;
+                // at ~20 ms it changed the card's width by up to ~7 px a frame at the lift, s24/r7 lmd "-80 -105")
+                val a = 1f - exp(-dt / 35f)
                 vx += (ix - vx) * a; vy += (iy - vy) * a
             }
             if (lx.isNaN() || now > lt) { lx = cx; ly = cy; lt = now }
