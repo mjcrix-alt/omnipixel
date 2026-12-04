@@ -3129,15 +3129,23 @@ object AppMotionHooks {
         val prim = runCatching { android.app.WallpaperManager.getInstance(ctx).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() }.getOrNull()
         val rgb = if (prim == null) 0xFF7CB3FF.toInt() else {
             val hsv = FloatArray(3); android.graphics.Color.colorToHSV(prim, hsv)
-            hsv[1] = if (hsv[1] < 0.08f) hsv[1] else FACE_TILE_SAT; hsv[2] = 1f
+            // r68 (Session 26, s26/life1d dark grid: the landed face read (85,137,206) over a slot icon of (22,70,164) in dark mode, then
+            // darkened into it over ~100 ms): in dark mode Pixel's glass tile is darker and more saturated (fill ~ (31,63,190) for this
+            // wallpaper). A/B: r67tile.
+            val night = !r67Tile && (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            hsv[1] = if (hsv[1] < 0.08f) hsv[1] else if (night) FACE_TILE_SAT_NIGHT else FACE_TILE_SAT; hsv[2] = if (night) FACE_TILE_VAL_NIGHT else 1f
             android.graphics.Color.HSVToColor(hsv)
         }
-        if (!loggedPal) { loggedPal = true; log("face tile: wallpaper primary ${prim?.let { Integer.toHexString(it) }} -> ${Integer.toHexString(rgb)}") }
+        if (!loggedPal || trace()) { loggedPal = true; log("face tile: wallpaper primary ${prim?.let { Integer.toHexString(it) }} -> ${Integer.toHexString(rgb)}") }
         return rgb
     }
     private var loggedPal = false
     @Volatile private var faceRgbOverride: Int? = null
     private const val FACE_TILE_SAT = 0.5f
+    private const val FACE_TILE_SAT_NIGHT = 0.84f
+    private const val FACE_TILE_VAL_NIGHT = 0.74f
+    /** r68 A/B: r67tile = the light-mode face tile in dark mode too. */
+    @Volatile private var r67Tile = false
 
     private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int): CloseIcon? {
         val hw = android.graphics.Bitmap.createBitmap(pic, b, b, android.graphics.Bitmap.Config.ARGB_8888)
@@ -4066,7 +4074,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
+            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
