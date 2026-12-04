@@ -58,14 +58,32 @@ object Life {
          * width's per-frame steps on a medium flick (s25/a2: bump 13 with it, 3.5 without). 0 for the smooth presets.
          */
         val closeStretch: Float = 1f,
+        /**
+         * r68 (Session 26): the flying tile stays bigger mid-flight, like ColorOS's (its card is ~1.5x ours at ~100-200 ms after it
+         * leaves full screen, s26/sh/md_r67j_sheet.jpg): the drawn size (not the clock or the path) is scaled by 1 + [bigTile] x a hump
+         * up over 240 ms of real time from the lift, back to 1 over the close's tau 175..262 (before the landing pulse); see [bigTileK]. 0 = r67.
+         */
+        val bigTile: Float = 0f,
+        /**
+         * r68: the back gesture's preview card (Pixel's LauncherBackAnimationController rect) moves only [backShare] of its way
+         * towards Pixel's rect, through a [backSmooth] ms follower, so the finger slowing before the lift no longer reads as a dip
+         * between the preview's shrink and the close's: the close then gathers speed from a nearly still card (ColorOS: the window
+         * holds still during the back swipe, then shrinks). 1 / 0 = Pixel's preview as before.
+         */
+        val backShare: Float = 1f, val backSmooth: Float = 0f,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
     val LIVELY66 = P("lively66", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
     val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f,
-        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f)
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.3f, backShare = 0.25f, backSmooth = 60f)
     /** Relaxed lively (default): lands with ColorOS / ICE (~450-500 ms after the card leaves full, s24/v hdg), open ~490 ms, soft tail. */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.4f, backShare = 0.25f, backSmooth = 60f)
+    /** r67j's lively exactly (Session 25's last), kept for comparison. */
+    val LIVELY67 = P("lively67", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f)
     val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f,
         closeScale = 1.28f, openScale = 1.15f, rateA = 0.35f, throwB = 0.5f, flingVs = 3.2f, flingT = 1.3f, rippleT = 1.2f)
@@ -92,10 +110,40 @@ object Life {
             "soft" in s -> SOFT
             "bouncy" in s -> BOUNCY
             "lively66" in s -> LIVELY66
+            "lively67" in s -> LIVELY67
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
         noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s; cStretch = "cstretch" in s
+        fun pct(pre: String) = s.firstOrNull { it.startsWith(pre) }?.drop(pre.length)?.toFloatOrNull()
+        bigTileO = s.firstOrNull { it.startsWith("tb") && !it.startsWith("tbh") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f)
+        backShareO = pct("bkk")?.let { it / 100f }?.coerceIn(0f, 1f)
+        backSmoothO = pct("bks")?.coerceIn(0f, 150f)
+        bigTileHO = pct("tbh")?.let { it / 100f }?.coerceIn(0f, 1f)
+    }
+    /**
+     * r68b: share of the big tile's growth that goes into its height (ColorOS's tile is wider, not taller: h/w ~1.4 mid-flight
+     * where ours was a ~1.9 capsule, s26/sh/a1_md_mid.jpg). tbh<pct>.
+     */
+    @Volatile @JvmStatic var bigTileHO: Float? = null
+    @JvmStatic fun bigTileH(k: Float): Float = 1f + (k - 1f) * (bigTileHO ?: 0.35f)
+    /** r68 A/B overrides: tb<pct> (big tile), bkk<pct> (back preview share), bks<ms> (its follower). */
+    @Volatile @JvmStatic var bigTileO: Float? = null
+    @Volatile @JvmStatic var backShareO: Float? = null
+    @Volatile @JvmStatic var backSmoothO: Float? = null
+    @JvmStatic fun backShare(): Float = if (!on) 1f else backShareO ?: p.backShare
+    @JvmStatic fun backSmooth(): Float = if (!on) 0f else backSmoothO ?: p.backSmooth
+    /**
+     * r68: the flying tile's size factor at close curve time [tau], [el] ms after the lift, for a lift at [r0] x the curve's speed
+     * (see [P.bigTile]). The growth runs on real time (over 240 ms), not on the close's clock: on the clock a hard flick's throw (2-3
+     * curve ms a ms) squeezed it into ~3 frames and braked the card from -70 to -30 px a frame (s26/a3 r68c dg). It is given back over
+     * the clock's 175..262 (into the landing). Lifts slower than the curve get little of it (a slow release barely shrinks at first: any
+     * growth showed, s26/a2 bsl "+6 +2"); 1 from the lift (no step).
+     */
+    @JvmStatic fun bigTileK(tau: Float, el: Float, r0: Float): Float {
+        val b = if (!on) 0f else bigTileO ?: p.bigTile
+        if (b <= 0f) return 1f
+        return 1f + b * sm((r0 - 0.3f) / 0.7f) * sm(el / 240f) * (1f - sm((tau - 175f) / 87f))
     }
 
     /** Relaxed clock: [el] real ms -> curve ms, rate 1 at 0 easing to 1 / [scale] with time constant [t]. */

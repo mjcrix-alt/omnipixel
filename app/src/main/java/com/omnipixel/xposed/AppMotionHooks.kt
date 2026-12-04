@@ -114,6 +114,24 @@ object AppMotionHooks {
                     p.result = null
                     p.setObjectExtra("dropped", true)
                     if (trace()) log("trace backcard dropped +${now % 100000} closing=$closing bridged=+${dragLastT % 100000}")
+                    return@before
+                }
+                // r68 (Life, Session 26: the back to home "dips as the finger slows, then eases into the close"): the preview card moves
+                // only Life.backShare() of the way from full screen to Pixel's rect, through a Life.backSmooth() ms follower, so the
+                // close gathers speed from a nearly still card in one rise (ColorOS holds the window still during the swipe). A/B: bkk100,bks0.
+                val k = com.omnipixel.shared.Life.backShare(); val ts = com.omnipixel.shared.Life.backSmooth()
+                val r = p.args.getOrNull(0) as? android.graphics.RectF
+                if (!r66Lift && r != null && !r.isEmpty && (k < 0.999f || ts > 0f)) {
+                    val dm = android.content.res.Resources.getSystem().displayMetrics
+                    val SW = dm.widthPixels.toFloat(); val SH = dm.heightPixels.toFloat()
+                    val tl = r.left * k; val tt = r.top * k; val tr = SW + (r.right - SW) * k; val tb = SH + (r.bottom - SH) * k
+                    if (backSmT == 0L || now - backSmT > 150L) backSm.set(0f, 0f, SW, SH)
+                    val a = if (ts <= 0f) 1f else if (now > backSmT) 1f - kotlin.math.exp(-(now - backSmT) / ts) else 0f
+                    if (backSmT == 0L || now - backSmT > 150L || now > backSmT) {
+                        backSm.set(backSm.left + (tl - backSm.left) * a, backSm.top + (tt - backSm.top) * a, backSm.right + (tr - backSm.right) * a, backSm.bottom + (tb - backSm.bottom) * a)
+                        backSmT = now
+                    }
+                    p.args[0] = android.graphics.RectF(backSm)
                 }
             })
             XposedBridge.hookAllMethods(bc, "applyTransform", after { p ->
@@ -1149,7 +1167,10 @@ object AppMotionHooks {
         // r67 (Life): a quick switch (mostly sideways from the start, or already ended elsewhere) before any card of ours was shown:
         // Pixel's own card, untouched. Pixel slides the full-size card sideways itself, and our first card (the catch's
         // "full screen" start, centred) pulled it back ~450 px for a frame, then Pixel's switch went on (s25/a5 f3qs).
-        if (inFrame && com.omnipixel.shared.Life.on && !r66Lift && !cardShown() && gap == null &&
+        // r68 (Session 26, s26/a4/q q4qs: the Phone card back at full screen for 1-2 frames mid-switch, ~1 switch in 3): the finger-up's
+        // out-of-frame build went past this check to r59's "kept full screen" below. Now any build of a sideways swipe keeps Pixel's card.
+        // A/B: r67qs.
+        if ((inFrame || !r67Qs) && com.omnipixel.shared.Life.on && !r66Lift && !cardShown() && gap == null &&
             (endNotHome || kotlin.math.abs(fX - fDownX) > (fDownY - fY) + 40f)) { if (sideHideOn) restoreSideCards(); if (trace()) log("trace dragcard sideways: Pixel's card"); return }
         // r65: the card follows the finger (fingerRect), not Pixel's own card
         val r0 = fingerRect(rPx, SW, SH)
@@ -1592,7 +1613,10 @@ object AppMotionHooks {
         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
-        var wF = wD * hs; var hF = hD * hs
+        // r68 (Life): the flying tile stays bigger mid-flight (ColorOS); drawn size only, the clock and the path are unchanged
+        val bigK = com.omnipixel.shared.Life.bigTileK(tau, el, if (st.throwTau != null) 1.5f else st.r0)
+        val bigH = com.omnipixel.shared.Life.bigTileH(bigK)
+        var wF = wD * hs * bigK; var hF = hD * hs * bigH
         // r66 (Life): the card / icon stretches along its travel with speed and relaxes as it slows; the landing icon docks
         // 1.0 -> ~1.06 -> ~0.98 -> 1.0 (the slot icon under it does the same, see below); optional tilt with sideways speed.
         var tiltDeg = 0f; var landK = 1f
@@ -1606,8 +1630,8 @@ object AppMotionHooks {
         val xf = pm.winXf(wF, hF, cxF, cyF, SW, SH, if (st.backA) pm.contentA * smooth01(el / 150f) else pm.contentA)
         if (tiltDeg != 0f) xf.m.postRotate(tiltDeg, cxF, cyF)
         val frame = PillFrame(o, xf.m,
-            xf.crop, (rScreen * hs / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f), xf.sx, xf.sy, rimK,
-            ic, iconKNow, android.graphics.RectF(cxF - wF / 2, cyF - hF / 2, cxF + wF / 2, cyF + hF / 2), rScreen * hs)
+            xf.crop, (rScreen * hs * minOf(bigK, bigH) / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f), xf.sx, xf.sy, rimK,
+            ic, iconKNow, android.graphics.RectF(cxF - wF / 2, cyF - hF / 2, cxF + wF / 2, cyF + hF / 2), rScreen * hs * minOf(bigK, bigH))
         closeHD = hD
         // r25: the landing. The face sat still in the slot for ~100 ms, was removed, and the slot icon (hidden since the early
         // end, re-shown in the same step) took ~3 frames to be drawn again: bright tile -> empty slot -> the glass icon
@@ -1675,6 +1699,7 @@ object AppMotionHooks {
         }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
             st.ended = true; flyingClose = false; wallCapTarget = 1f
+            if (eWake) { mainHandler.removeCallbacks(eWakeEnd); mainHandler.postDelayed(eWakeEnd, 250L + LAND_TAIL) }
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(rims) { rims.keys.toList() }.forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.let { v -> v.alpha = 1f; if (st.slotK != 1f) settleSlot(v); labelIn(v) } }, if (oldLand) 60L else 60L + LAND_TAIL)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching { if (!(XposedHelpers.callMethod(o, "isEnded") as Boolean)) XposedHelpers.callMethod(o, "end") }
@@ -2306,11 +2331,26 @@ object AppMotionHooks {
     }
     private fun dragWatchCallback(): android.view.Choreographer.VsyncCallback = dragWatchCb
     @Volatile private var dragWatchFrom = 0L
+    /**
+     * r68 A/B (Session 26, the rare held frame mid-flight): ewake asks SurfaceFlinger for its early wake-up offsets (more time to
+     * composite the blurred home) from a swipe's first card until shortly after the close ends.
+     */
+    @Volatile private var eWake = false
+    private var eWakeOn = false
+    private val eWakeEnd = Runnable { setEarlyWake(false) }
+    private fun setEarlyWake(on: Boolean) {
+        if (on == eWakeOn) return
+        eWakeOn = on
+        runCatching { val t = android.view.SurfaceControl.Transaction(); XposedHelpers.callMethod(t, if (on) "setEarlyWakeupStart" else "setEarlyWakeupEnd"); t.apply() }
+            .onFailure { log("early wake: $it") }
+        if (trace()) log("trace early wake $on")
+    }
     /** On the main thread, when a swipe's first card is built. */
     private fun startDragWatch() {
         if (!Motion.appMotion || !directOn() || noThread || noBridge) return
         dragWatchFrom = android.os.SystemClock.uptimeMillis()
         endNotHome = false
+        if (eWake) { setEarlyWake(true); mainHandler.removeCallbacks(eWakeEnd); mainHandler.postDelayed(eWakeEnd, 1500L) }
         mainChoreo = android.view.Choreographer.getInstance()
         // r32: URGENT_DISPLAY (nice -8): at DISPLAY (-4) the close thread sat runnable ~1-3 ms behind ordinary (nice 0)
         // threads right at release (s9b/tb2: the bridge woke on time, ran 0.9 ms late, then waited 3 ms after its apply).
@@ -2533,6 +2573,9 @@ object AppMotionHooks {
     @Volatile private var backLeash: android.view.SurfaceControl? = null
     /** The bridge is carrying a back swipe's card (else a swipe-up's); bridged frames in a row; Pixel's last back card radius. */
     @Volatile private var bridgeBack = false
+    /** r68: the back preview's follower state (see the backCard hook). */
+    private val backSm = android.graphics.RectF()
+    @Volatile private var backSmT = 0L
     @Volatile private var bridgeRun = 0
     /** The last vsync whose card the bridge drew (the main thread missed it). */
     @Volatile private var bridgedT = 0L
@@ -2828,6 +2871,8 @@ object AppMotionHooks {
      * flickering between two places for ~100 ms; s25/t1 l1qs on r66z8 the same). A/B: r66lift.
      */
     @Volatile private var endNotHome = false
+    /** r68 A/B: r67qs = the finger-up's out-of-frame build of a quick switch goes to r59's full-screen card again. */
+    @Volatile private var r67Qs = false
     @Volatile private var homeBlurAt = 0L
     @Volatile private var blurFadeOutAt = 0L
     private var blurFadeFrom = 0f; private var blurFadeZ = 0f
@@ -4021,7 +4066,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
+            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
