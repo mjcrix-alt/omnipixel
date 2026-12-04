@@ -213,7 +213,14 @@ object Motion {
     private val BLUR_A3 = TableCurve(listOf(0f to 1f, 155f to 1f, 169f to 0.98f, 187f to 0.93f, 204f to 0.85f, 222f to 0.76f,
         238f to 0.62f, 252f to 0.52f, 270f to 0.34f, 286f to 0.18f, 296f to 0.08f, 304f to 0.02f, 310f to 0f, 370f to 0f), TAU2_MS)
     /** Blur opacity (1 = the full wash, 0 = the sharp home) of the close's home at [tau]. */
-    fun closeBlurA(tau: Float): Float = BLUR_A3.getInterpolation((tau / TAU2_MS).coerceIn(0f, 1f))
+    fun closeBlurA(tau: Float): Float = (if (Life.earlyClear()) BLUR_A_EARLY else BLUR_A3).getInterpolation((tau / TAU2_MS).coerceIn(0f, 1f))
+    /**
+     * r74 (Session 32, ColorOS open_notes_flick frame by frame, s32/m/close_clear_md.jpg): ColorOS's home starts to clear ~+150-165 ms
+     * after the card leaves full screen and is sharp by ~+300; r73 (BLUR_A3) stayed fully washed to ~+200 and cleared over ~+200..265.
+     * The same end (tau 310), the cross-fade starting at the cFade threshold (tau 150) and running evenly. Life.P.earlyClear; ecl / noecl.
+     */
+    private val BLUR_A_EARLY = TableCurve(listOf(0f to 1f, 150f to 1f, 162f to 0.96f, 176f to 0.88f, 192f to 0.77f, 208f to 0.65f,
+        224f to 0.53f, 240f to 0.42f, 256f to 0.31f, 272f to 0.2f, 288f to 0.1f, 300f to 0.04f, 310f to 0f, 370f to 0f), TAU2_MS)
     private val FADE_R = TableCurve(listOf(0f to 0.2f, 0.18f to 0.22f, 0.34f to 0.24f, 0.52f to 0.26f, 0.62f to 0.31f, 0.76f to 0.37f,
         0.85f to 0.43f, 0.93f to 0.57f, 0.98f to 0.71f, 1f to 1f), 1f)
     /** The radius (share of the full) drawn under a blur opacity [a] (ICE: icon shapes come back a little ahead of the detail). */

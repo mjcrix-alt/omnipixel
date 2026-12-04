@@ -114,6 +114,8 @@ object Life {
         val softOpenBlur: Boolean = false,
         /** r73 (Session 31): the opaque tile of a themed glass grid icon takes the icon's on-screen colour (AppMotionHooks.sampleScreen). iscr / noiscr. */
         val screenCol: Boolean = false,
+        /** r74 (Session 32): the close's home starts to clear earlier (Motion.BLUR_A_EARLY: ColorOS ~+150 ms after leaving full). ecl / noecl. */
+        val earlyClear: Boolean = false,
         // (r72: lively / coloros also relax the open's clock to 1 / 1.55 (was 1.18): ColorOS's open (open_dock_messages) reaches near full
         //  ~200 ms after its onset with a long soft tail, r71's in ~130 ms; s30/od_osc.jpg. osc<pct> overrides.)
     )
@@ -130,11 +132,27 @@ object Life {
      */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
-        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 80f, bigTileT = 110f, softOpenBlur = true)
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 80f, bigTileT = 110f, softOpenBlur = true, earlyClear = true)
     /**
      * r70 (Session 28): lively's motion, plus ColorOS's early icon tile on the way home (see [P.iconXf]) and on the open ([P.openFace]).
      */
     val COLOROS = P("coloros", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 110f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 80f, softOpenBlur = true, screenCol = true, earlyClear = true)
+    /**
+     * r74 (Session 32): lively with a later, softer icon cross-fade than coloros (a middle ground: lively's app capsule stays until ~+60 ms
+     * after the lift, then turns into the opaque icon tile over ~110 ms; coloros turns at +15 over 50). The open is lively's. Name: livelymid.
+     */
+    val LIVELY_MID = P("livelymid", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 60f, iconXfDur = 110f, tileAspect = 1.7f, tileCorner = true, bigTileT = 110f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 80f, softOpenBlur = true, screenCol = true, earlyClear = true)
+    /** r73's lively and coloros exactly (Session 31's last), kept for comparison. */
+    val LIVELY73 = P("lively73", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 80f, bigTileT = 110f, softOpenBlur = true)
+    val COLOROS73 = P("coloros73", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
         iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 110f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 80f, softOpenBlur = true, screenCol = true)
@@ -201,6 +219,9 @@ object Life {
             "lively71" in s -> LIVELY71
             "lively72" in s -> LIVELY72
             "coloros72" in s -> COLOROS72
+            "lively73" in s -> LIVELY73
+            "coloros73" in s -> COLOROS73
+            "livelymid" in s -> LIVELY_MID
             "coloros" in s -> COLOROS
             // (r71: lively70 = r70's lively: the same preset; AppMotionHooks turns the r71 hand-off blend off for it)
             "lively70" in s -> LIVELY71
@@ -233,6 +254,7 @@ object Life {
         softZoomO = if ("sobz" in s) true else if ("nosobz" in s) false else null
         softBlurKO = pct("sbk")?.let { it / 100f }?.coerceIn(0.2f, 3f)
         softBlurTO = pct("sbt")?.let { it / 100f }?.coerceIn(0.4f, 3f)
+        earlyClearO = if ("ecl" in s) true else if ("noecl" in s) false else null
     }
     /** r70 A/B: ixf<ms> (early icon tile start after the lift; ixf-1 = off), ixfd<ms> (its length), tasp<pct> (tile h/w cap, 0 = none),
      *  tcorner / notcorner (icon corners on the tile), oface / nooface (icon tile on the open). Any preset. */
@@ -264,6 +286,9 @@ object Life {
     @Volatile @JvmStatic var softBlurTO: Float? = null
     @Volatile @JvmStatic var screenColO: Boolean? = null
     @JvmStatic fun screenCol(): Boolean = on && opaqueTile() && (screenColO ?: p.screenCol)
+    /** r74 A/B: ecl / noecl (the close's home clears earlier). */
+    @Volatile @JvmStatic var earlyClearO: Boolean? = null
+    @JvmStatic fun earlyClear(): Boolean = on && (earlyClearO ?: p.earlyClear)
     @JvmStatic fun softOpenBlur(): Boolean = on && (softBlurO ?: p.softOpenBlur)
     @JvmStatic fun softOpenZoom(): Boolean = on && (softZoomO ?: softOpenBlur())
     @JvmStatic fun softBlurK(): Float = softBlurKO ?: 1f
