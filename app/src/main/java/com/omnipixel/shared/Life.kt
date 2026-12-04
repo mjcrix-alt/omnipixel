@@ -57,12 +57,12 @@ object Life {
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
     val LIVELY66 = P("lively66", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
     val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f,
-        closeScale = 1.22f, openScale = 1.16f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.35f, rippleT = 1.2f)
-    /** Relaxed lively (default): release -> settled ~450-550 ms even on a hard flick, open ~480 ms with a soft tail. */
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f)
+    /** Relaxed lively (default): lands with ColorOS / ICE (~450-500 ms after the card leaves full, s24/v hdg), open ~490 ms, soft tail. */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
-        closeScale = 1.22f, openScale = 1.16f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.35f, rippleT = 1.2f)
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f)
     val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f,
-        closeScale = 1.18f, openScale = 1.12f, rateA = 0.35f, throwB = 0.5f, flingVs = 3.2f, flingT = 1.3f, rippleT = 1.2f)
+        closeScale = 1.28f, openScale = 1.15f, rateA = 0.35f, throwB = 0.5f, flingVs = 3.2f, flingT = 1.3f, rippleT = 1.2f)
 
     @Volatile @JvmStatic var p: P = LIVELY
     @Volatile @JvmStatic var tiltOn = false
