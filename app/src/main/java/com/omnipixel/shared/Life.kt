@@ -52,15 +52,21 @@ object Life {
         val flingVs: Float = 0f, val flingT: Float = 1f,
         /** ripple period / decay scale (1 = 300 / 130 ms) */
         val rippleT: Float = 1f,
+        /**
+         * r67: share of [stretch] on the drag card and the close (the open keeps it). The stretch follows the card's direction of
+         * travel, and the close's turns (up, then over to the slot) moved it between width and height: +-10..20 px bumps in the
+         * width's per-frame steps on a medium flick (s25/a2: bump 13 with it, 3.5 without). 0 for the smooth presets.
+         */
+        val closeStretch: Float = 1f,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
     val LIVELY66 = P("lively66", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f)
     val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f,
-        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f)
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f)
     /** Relaxed lively (default): lands with ColorOS / ICE (~450-500 ms after the card leaves full, s24/v hdg), open ~490 ms, soft tail. */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
-        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f)
+        closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f)
     val BOUNCY = P("bouncy", 0.7f, 0.55f, 0.55f, 0.08f, 2.5f, 0.11f, 95f, 165f, 1.7f, 0.025f, 0.88f, 1.2f,
         closeScale = 1.28f, openScale = 1.15f, rateA = 0.35f, throwB = 0.5f, flingVs = 3.2f, flingT = 1.3f, rippleT = 1.2f)
 
@@ -72,6 +78,10 @@ object Life {
     @Volatile @JvmStatic var noArc = false
     @Volatile @JvmStatic var noGive = false
     @Volatile @JvmStatic var noDip = false
+    /** r67 A/B: cstretch = the drag / close stretch back on for any preset. */
+    @Volatile @JvmStatic var cStretch = false
+    /** The drag card's and the close's stretch share (see [P.closeStretch]). */
+    @JvmStatic fun closeStretchK(): Float = if (cStretch) 1f else p.closeStretch
 
     val on: Boolean get() = p !== OFF
 
@@ -85,7 +95,7 @@ object Life {
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
-        noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s
+        noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s; cStretch = "cstretch" in s
     }
 
     /** Relaxed clock: [el] real ms -> curve ms, rate 1 at 0 easing to 1 / [scale] with time constant [t]. */
@@ -163,11 +173,16 @@ object Life {
         return -p.zoomGive * sin(PI.toFloat() * t / 185f).let { it * it }
     }
 
+    /** r67 A/B: the stretch amount eased on its own (off with the r66lift flag, see AppMotionHooks). */
+    @Volatile @JvmStatic var smoothS = true
+    const val S_TAU = 45f
     /** Velocity stretch: keeps a smoothed velocity per moving thing and returns the axis factors and a tilt. */
     class Stretch {
         var lx = Float.NaN; var ly = 0f; var lt = 0L; var vx = 0f; var vy = 0f
+        /** r67: the stretch itself, eased (tau [S_TAU] ms), so a change of speed (the lift's throw) reshapes the card over ~5 frames. */
+        var sm = 0f; var smT = 0L
         val out = FloatArray(3) // fx, fy, degrees
-        fun reset() { lx = Float.NaN; vx = 0f; vy = 0f }
+        fun reset() { lx = Float.NaN; vx = 0f; vy = 0f; sm = 0f; smT = 0L }
         /** [cx], [cy] screen px at [now] ms, screen width [sw]. Writes out[] and returns it. */
         fun step(cx: Float, cy: Float, now: Long, sw: Float, maxK: Float = 1f): FloatArray {
             if (!lx.isNaN() && now - lt > 120L) reset()  // (a stale state: start over)
@@ -184,7 +199,8 @@ object Life {
             val v = sqrt(vx * vx + vy * vy)
             if (noStretch || pp.stretch <= 0f || v < 1e-3f) { out[0] = 1f; out[1] = 1f } else {
                 val vs = v * 1000f / sw
-                val s = pp.stretch * maxK * (1f - exp(-vs / pp.stretchV))
+                var s = pp.stretch * maxK * (1f - exp(-vs / pp.stretchV))
+                if (smoothS) { if (smT == 0L || now - smT > 120L) sm = s else if (now > smT) sm += (s - sm) * (1f - exp(-(now - smT) / S_TAU)); if (now > smT || smT == 0L) smT = now; s = sm }
                 val ux2 = vx * vx / (v * v); val uy2 = 1f - ux2
                 // along: (1 + s), across: 1 / sqrt(1 + s) (roughly area-keeping)
                 val along = 1f + s; val across = 1f / sqrt(along)
