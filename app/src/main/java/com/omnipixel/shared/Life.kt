@@ -71,6 +71,8 @@ object Life {
          * holds still during the back swipe, then shrinks). 1 / 0 = Pixel's preview as before.
          */
         val backShare: Float = 1f, val backSmooth: Float = 0f,
+        /** r69: share of the big tile's growth that goes into its height (see [bigTileH]). */
+        val bigTileHShare: Float = 0.35f,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
@@ -78,8 +80,16 @@ object Life {
     val SOFT = P("soft", 0.88f, 0.22f, 0.22f, 0.025f, 3.5f, 0.035f, 60f, 150f, 0.55f, 0.006f, 0.95f, 0.5f,
         closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.6f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.3f, backShare = 0.25f, backSmooth = 60f)
-    /** Relaxed lively (default): lands with ColorOS / ICE (~450-500 ms after the card leaves full, s24/v hdg), open ~490 ms, soft tail. */
+    /**
+     * Relaxed lively (default). r69 (Session 27, s27/j3 vs ColorOS open_notes_flick): ColorOS's flying tile was still ~1.5x ours and
+     * reached the slot ~35 ms later (frame diff to the settled home < 8: ColorOS +356 ms after leaving full, r68g ~+320): the tile
+     * grows 65 % in width (50 % of that in height) and the close clock relaxes to 1 / 1.55 (was 0.4 / 0.35 / 1.35): +350 ms.
+     */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f)
+    /** r68g's lively exactly (Session 26's last), kept for comparison (also turns off r69's lift, open blur and dark dock changes). */
+    val LIVELY68 = P("lively68", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.4f, backShare = 0.25f, backSmooth = 60f)
     /** r67j's lively exactly (Session 25's last), kept for comparison. */
@@ -111,6 +121,7 @@ object Life {
             "bouncy" in s -> BOUNCY
             "lively66" in s -> LIVELY66
             "lively67" in s -> LIVELY67
+            "lively68" in s -> LIVELY68
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
@@ -120,13 +131,16 @@ object Life {
         backShareO = pct("bkk")?.let { it / 100f }?.coerceIn(0f, 1f)
         backSmoothO = pct("bks")?.coerceIn(0f, 150f)
         bigTileHO = pct("tbh")?.let { it / 100f }?.coerceIn(0f, 1f)
+        closeScaleO = pct("csc")?.let { it / 100f }?.coerceIn(1f, 2.5f)
     }
+    /** r69 A/B: csc<pct> = the close clock's relaxed scale (lively 135). */
+    @Volatile @JvmStatic var closeScaleO: Float? = null
     /**
      * r68b: share of the big tile's growth that goes into its height (ColorOS's tile is wider, not taller: h/w ~1.4 mid-flight
      * where ours was a ~1.9 capsule, s26/sh/a1_md_mid.jpg). tbh<pct>.
      */
     @Volatile @JvmStatic var bigTileHO: Float? = null
-    @JvmStatic fun bigTileH(k: Float): Float = 1f + (k - 1f) * (bigTileHO ?: 0.35f)
+    @JvmStatic fun bigTileH(k: Float): Float = 1f + (k - 1f) * (bigTileHO ?: p.bigTileHShare)
     /** r68 A/B overrides: tb<pct> (big tile), bkk<pct> (back preview share), bks<ms> (its follower). */
     @Volatile @JvmStatic var bigTileO: Float? = null
     @Volatile @JvmStatic var backShareO: Float? = null
@@ -156,7 +170,7 @@ object Life {
     @JvmStatic fun unwarp(c: Float, scale: Float, t: Float): Float = if (scale <= 1.0001f) c else scale * (c - (1f - 1f / scale) * t)
     const val CLOSE_WARP_T = 100f
     const val OPEN_WARP_T = 90f
-    @JvmStatic fun closeEl(el: Float): Float = if (on) warp(el, p.closeScale, CLOSE_WARP_T) else el
+    @JvmStatic fun closeEl(el: Float): Float = if (on) warp(el, closeScaleO ?: p.closeScale, CLOSE_WARP_T) else el
     @JvmStatic fun openEl(el: Float): Float = if (on) warp(el, p.openScale, OPEN_WARP_T) else el
     /** The open's real end (ms) for the curve's end [c]. */
     @JvmStatic fun openEnd(c: Float): Float = if (on) unwarp(c, p.openScale, OPEN_WARP_T) else c

@@ -847,8 +847,13 @@ object AppMotionHooks {
                     dl.removeCallbacks(prepareFaceLater); dl.postDelayed(prepareFaceLater, 500L)
                     return@after
                 }
+                // r69 (Session 27, s26/fin fod vs ColorOS open_dock_messages: the whole home, the tapped icon too, went from sharp to ~20 %
+                // sharpness in ONE frame with no pill on screen yet (Pixel's progress-0 frames), and the pill came a frame later: a blink of
+                // a blurred, empty home. ColorOS's blur steps in with its growing tile on screen. Under Life the blur's clock starts at the
+                // pill's own first frame. A/B: r68oblur.
+                val tB = if (com.omnipixel.shared.Life.on && !r68OBlur) (pillT0[l] ?: return@after) else t0
                 // (r66y: on the card's own relaxed clock, Life.openEl, so the home's blur and zoom keep pace with the card)
-                val elB = com.omnipixel.shared.Life.openEl((frameMs() - t0).toFloat()).toLong()
+                val elB = com.omnipixel.shared.Life.openEl((frameMs() - tB).toFloat()).toLong()
                 val r = Motion.openHomeBlur(elB) *
                     Motion.OPEN_HOME_BLUR_PX * dl.width.coerceAtLeast(1) / 1080f
                 setOpenBlur(dl, fv, r, Motion.openHomeZoom(elB))
@@ -1459,7 +1464,11 @@ object AppMotionHooks {
                 // a quarter of the curve's speed. Hard flicks: at least 30 ms of throw before the brake, 12 braked ~200 -> 10 px per
                 // frame within 4 frames in a simulation.)
                 st.warpT = if (st.rb > 1f) minOf(CLOSE_SPRING_T, gainMax / (2f * (st.rb - 1f)).coerceAtLeast(1e-3f)).coerceAtLeast(if (r55cRate) 30f else 50f)
-                    else CLOSE_SPRING_T / kotlin.math.sqrt(st.r0.coerceAtLeast(0.25f))
+                    else CLOSE_SPRING_T / kotlin.math.sqrt(st.r0.coerceAtLeast(0.25f)) *
+                        // r69 (s27/tr t11, j1 n21/n23/n33: a finger easing off before the lift left the card at ~0.8 of the curve's pace;
+                        // the close then sped back up onto the curve: "-72 -56 -64 -58"): under Life a slow-ish lift (r0 0.5..1) relaxes
+                        // onto the curve over twice the time, so its speed keeps falling instead of rising again. A/B: r68slow (r68lift).
+                        (if (com.omnipixel.shared.Life.on && !r68Slow && fresh && st.r0 in 0.5f..0.999f) SLOW_LIFT_K else 1f)
                 // The centre carries the finger's momentum on top of the path (same spring: offset dv t e^(-t/T)): the path's own
                 // speed at the lift is the curve's times r0.
                 val cp0 = closeCentreProg(it, it, SW, tile, target); val cp1 = closeCentreProg(it + 4f, it, SW, tile, target)
@@ -1495,17 +1504,30 @@ object AppMotionHooks {
                     val card0 = if (fresh) maxOf(-dragVel[0], 0f) else 0f
                     val vf = maxOf(rf * -cw, card0)
                     val v0 = com.omnipixel.shared.Life.throwV(if (vf <= THROW_V) vf else THROW_V + (THROW_VMAX - THROW_V) * (1f - kotlin.math.exp(-(vf - THROW_V) / (THROW_VMAX - THROW_V))), sp)
-                    if (v0 > sp * 1.08f && tauP - it > 12f) {
+                    // r69 (Session 27, s27/tr: medium flicks lifted at tau ~47-54 with the card at 7.6-9.8 px/ms, the curve's peak 6.5 at
+                    // tau ~70): the throw braked the card onto the curve's peak within 16 ms: "-108 -106 -72", "-84 -84 -64" (a 20-35 px a frame
+                    // drop right after the lift). Now the throw leaves at the card's own speed (or the throw's, whichever is faster), holds it a
+                    // little and eases onto the curve's own speed over at least [THROW_JOIN_MS] (smoothstep: no kink at either end), past the
+                    // curve's peak if need be. A/B: r68throw.
+                    val join69 = com.omnipixel.shared.Life.on && !r68Throw
+                    if (v0 > sp * 1.08f && (tauP - it > 12f || (join69 && card0 > sp * 1.08f))) {
                         // r58e: a card that reads still at a hard flick's lift was still only because Pixel had built no moving card yet
                         // (s17/r58d cold1/cold2: "-24 0 0 -28 -68": from 0 the first frame barely moved): start at least half way to the throw.
                         val card0 = maxOf(card0, THROW_START * v0)
                         val arr = FloatArray(400); var tau = it; var e = 0
+                        val vS = maxOf(v0, card0); val dJ = maxOf(THROW_JOIN_MS, tauP - it)
                         while (e < arr.size) {
                             arr[e] = tau
-                            if (tau >= tauP) break
-                            val target0 = v0 + (sp - v0) * ((tau - it) / (tauP - it)).coerceIn(0f, 1f)
-                            val s = target0 - (v0 - card0) * kotlin.math.exp(-e / throwCatchMs())
                             val c = ((pm.closeWidth(tau, SW, tile) - pm.closeWidth(tau + 1f, SW, tile))).coerceAtLeast(0.3f)
+                            val s = if (join69) {
+                                if (e >= dJ) break
+                                val x = (e / dJ).coerceIn(0f, 1f)
+                                c + (vS - c) * (1f - x * x * (3f - 2f * x)) - maxOf(0f, v0 - card0) * kotlin.math.exp(-e / throwCatchMs())
+                            } else {
+                                if (tau >= tauP) break
+                                val target0 = v0 + (sp - v0) * ((tau - it) / (tauP - it)).coerceIn(0f, 1f)
+                                target0 - (v0 - card0) * kotlin.math.exp(-e / throwCatchMs())
+                            }
                             tau += (s / c).coerceIn(0f, 8f); e++
                         }
                         if (e in 2 until arr.size) { st.throwTau = arr.copyOf(e + 1); st.rb = 1f; st.r0 = 1f }
@@ -3089,7 +3111,7 @@ object AppMotionHooks {
      * prepareFace's closeIcon returned at launcherSurface()) nor the icon's Picture (a glass icon drawn while the home is
      * hidden reads as a solid blue tile: its glyph came out as a filled square, s13/r53d) can be made then. A/B: lateface.
      */
-    private class FaceRecipe(val r: android.graphics.RectF, val v: java.lang.ref.WeakReference<android.widget.TextView>, val rgb: Int)
+    private class FaceRecipe(val r: android.graphics.RectF, val v: java.lang.ref.WeakReference<android.widget.TextView>, val rgb: Int, val solid: Boolean = false)
     @Volatile private var faceRecipe: FaceRecipe? = null
     private fun closeIcon(target: android.graphics.RectF, done: (CloseIcon) -> Unit) { runCatching {
         val fr = faceRecipe?.takeIf { !lateFace && kotlin.math.abs(it.r.centerX() - target.centerX()) < target.width() / 2f &&
@@ -3105,17 +3127,23 @@ object AppMotionHooks {
         } as? android.widget.TextView ?: run { log("icon face: nearest is not a TextView"); return }
         val d = runCatching { XposedHelpers.getObjectField(v, "mIcon") as android.graphics.drawable.Drawable }.getOrNull() ?: v.compoundDrawables.getOrNull(1)
             ?: run { log("icon face: no drawable on ${v.javaClass.simpleName}"); return }
+        // r69 (Session 27): in dark mode the dock's icons are opaque themed tiles (dark lavender ~(78,71,156) on the 7a), not the grid's
+        // glass: the face's glass tint (82 % over its own backdrop blur of the bright dock) landed lighter and settled into the icon.
+        // A dock face in night mode takes the icon's own tile colour (see makeFace). A/B: r68dock.
+        val solid = fr?.solid ?: (!r68Dock && isNight(v.context) && generateSequence(v.parent) { it.parent }.any { it.javaClass.name.contains("Hotseat") })
+        if (trace()) log("trace face night=${isNight(v.context)} solid=$solid chain=${generateSequence(v.parent) { it.parent }.take(4).joinToString(">") { it.javaClass.simpleName }} cf=${d.colorFilter} da=${d.alpha} va=${v.alpha} d=${d.javaClass.simpleName}")
         val b = target.width().toInt().coerceIn(48, 512)
         // The icon holds hardware bitmaps: record it, render on the GPU, copy back for reading.
         val pic = android.graphics.Picture()
         // A fresh copy: the flying icon's own drawable is hidden (alpha 0) while the close runs.
         run { val old = android.graphics.Rect(d.bounds); val a = d.alpha; val cf = d.colorFilter
-            d.setBounds(0, 0, b, b); d.alpha = 255; d.colorFilter = null
+            // (r69: a solid dock tile keeps the launcher's own colour filter: without it the themed tile read (58,19,130), on screen (75,69,153))
+            d.setBounds(0, 0, b, b); d.alpha = 255; if (!solid) d.colorFilter = null
             d.draw(pic.beginRecording(b, b)); pic.endRecording()
             d.alpha = a; d.colorFilter = cf; d.bounds = old }
         val tileRgb = fr?.rgb ?: faceTileRgb(v.context)
-        val parent = launcherSurface() ?: run { faceRecipe = FaceRecipe(android.graphics.RectF(target), java.lang.ref.WeakReference(v), tileRgb); if (trace()) log("trace face recipe kept"); return }
-        Thread({ runCatching { makeFace(pic, b, parent, tileRgb)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
+        val parent = launcherSurface() ?: run { faceRecipe = FaceRecipe(android.graphics.RectF(target), java.lang.ref.WeakReference(v), tileRgb, solid); if (trace()) log("trace face recipe kept"); return }
+        Thread({ runCatching { makeFace(pic, b, parent, tileRgb, solid)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
     }.onFailure { log("icon face: $it") } }
 
     /**
@@ -3132,7 +3160,7 @@ object AppMotionHooks {
             // r68 (Session 26, s26/life1d dark grid: the landed face read (85,137,206) over a slot icon of (22,70,164) in dark mode, then
             // darkened into it over ~100 ms): in dark mode Pixel's glass tile is darker and more saturated (fill ~ (31,63,190) for this
             // wallpaper). A/B: r67tile.
-            val night = !r67Tile && (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val night = !r67Tile && isNight(ctx)
             hsv[1] = if (hsv[1] < 0.08f) hsv[1] else if (night) FACE_TILE_SAT_NIGHT else FACE_TILE_SAT; hsv[2] = if (night) FACE_TILE_VAL_NIGHT else 1f
             android.graphics.Color.HSVToColor(hsv)
         }
@@ -3146,8 +3174,21 @@ object AppMotionHooks {
     private const val FACE_TILE_VAL_NIGHT = 0.74f
     /** r68 A/B: r67tile = the light-mode face tile in dark mode too. */
     @Volatile private var r67Tile = false
+    /** r69 A/B: r68oblur = the open's home blur starts with Pixel's progress-0 frames (a frame before the pill). */
+    @Volatile private var r68OBlur = false
+    /** r69 A/B: r68dock = the glass face tile on the dock in dark mode too. */
+    @Volatile private var r68Dock = false
+    /** r69: the dark dock face tile's alpha over its backdrop blur (sa<pct>). */
+    @Volatile private var solidA = 0.55f
+    // (s27/dock2: the launcher view's own context still read day after `cmd uimode night yes`; any of the configurations counts)
+    private fun isNight(ctx: android.content.Context): Boolean {
+        fun n(c: android.content.res.Configuration?) = c != null && (c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        return n(ctx.resources.configuration) || n(runCatching { ctx.applicationContext.resources.configuration }.getOrNull()) ||
+            n(android.content.res.Resources.getSystem().configuration) ||
+            runCatching { (ctx.getSystemService(android.content.Context.UI_MODE_SERVICE) as android.app.UiModeManager).nightMode == android.app.UiModeManager.MODE_NIGHT_YES }.getOrDefault(false)
+    }
 
-    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int): CloseIcon? {
+    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int, solid: Boolean = false): CloseIcon? {
         val hw = android.graphics.Bitmap.createBitmap(pic, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val ib = hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
         // The opaque tile inside the drawable (it has a transparent margin) and its corner radius.
@@ -3158,17 +3199,16 @@ object AppMotionHooks {
         val tileW = (b - 2 * l).toFloat()
         var k = 0; while (k < mid && android.graphics.Color.alpha(ib.getPixel(l + k, t + k)) < 128) k++
         val r = (k / (1f - 0.70710677f)).coerceAtMost(tileW / 2f)
-        val bg = ib.getPixel(mid, t + (tileW * 0.06f).toInt().coerceAtLeast(2))
+        var bg = ib.getPixel(mid, t + (tileW * 0.06f).toInt().coerceAtLeast(2))
         val n = 2 * b
         // This launcher's icons are "clear": a glass tile (the home behind it, blurred, lightly tinted) with an
         // opaque glyph. Keep the glyph, turn the tile into a light tint over whatever is behind the pill.
         val px = IntArray(b * b); ib.getPixels(px, 0, b, 0, 0, b, b)
-        val br = android.graphics.Color.red(bg); val bgG = android.graphics.Color.green(bg); val bb = android.graphics.Color.blue(bg)
         // r20: the landing face is the home icon itself (reference: the real, opaque icon tile lands ~1.3x); r19: a pale glass tint.
         // (r22: the tile is opaque in the bitmap; the layer's alpha is capped at FACE_LAYER_ALPHA, see applyIconFace)
         // (r38: the glass tile: [faceTileA] of the tile colour over the face layer's own backdrop blur, see oldFace)
-        val tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else if (oldFace) 1f else faceTileA) * 255).toInt()
-        val fill = if (oldFace || Motion.r19Look) bg else tileRgb
+        var tint = ((if (Motion.r19Look) com.omnipixel.shared.PillMotion.ICON_TINT else if (oldFace) 1f else faceTileA) * 255).toInt()
+        var fill = if (oldFace || Motion.r19Look) bg else tileRgb
         // Only the glyph inside the tile counts: the tile's own edge (its rim highlight / antialiasing) drew a
         // faint rounded square inside the landing stadium. Inside = the tile inset by a few px.
         val e = 0.04f * tileW; val x0 = l + e; val x1 = b - l - e; val y0 = t + e; val y1 = b - t - e; val rr = (r - e).coerceAtLeast(0f)
@@ -3177,6 +3217,22 @@ object AppMotionHooks {
             val cx = x.coerceIn(x0 + rr, x1 - rr); val cy = y.coerceIn(y0 + rr, y1 - rr)
             return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rr * rr
         }
+        // r69: a solid (dock, dark mode) tile: its colour is the commonest opaque colour inside the tile (the 6 % sample can hit a
+        // themed icon's rim, e.g. the Phone icon's light ring), drawn at [solidA] over the face's backdrop blur.
+        if (solid) {
+            val hist = HashMap<Int, Int>()
+            for (i in px.indices) { val c0 = px[i]; if (android.graphics.Color.alpha(c0) < 250 || !inside((i % b) + 0.5f, (i / b) + 0.5f)) continue
+                val q = c0 and 0xF0F0F0; hist[q] = (hist[q] ?: 0) + 1 }
+            hist.maxByOrNull { it.value }?.key?.let { q ->
+                var rs = 0L; var gs = 0L; var bs = 0L; var cn = 0L
+                for (c0 in px) if (android.graphics.Color.alpha(c0) >= 250 && (c0 and 0xF0F0F0) == q) { rs += android.graphics.Color.red(c0); gs += android.graphics.Color.green(c0); bs += android.graphics.Color.blue(c0); cn++ }
+                // (s27/dock4: drawn alone the tile is (58,19,130); on screen (~77,70,155) = ~55 % of it over the dock's frosted backdrop
+                // (~(100,125,185)): the dock icon is itself see-through. So: its colour at [solidA] over the face's own backdrop blur.)
+                if (cn > 0) { bg = android.graphics.Color.rgb((rs / cn).toInt(), (gs / cn).toInt(), (bs / cn).toInt()); fill = bg; tint = (solidA * 255).toInt() }
+            }
+            if (trace()) log("trace face solid tile ${Integer.toHexString(bg)}")
+        }
+        val br = android.graphics.Color.red(bg); val bgG = android.graphics.Color.green(bg); val bb = android.graphics.Color.blue(bg)
         // The glyph's own colour: the pixel inside the tile farthest from the tile colour.
         var glyphRgb = bg; var glyphDist = 1f
         for (i in px.indices) {
@@ -3597,6 +3653,15 @@ object AppMotionHooks {
     @Volatile private var throwCatchOverride = -1f
     private fun throwCatchMs(): Float = if (throwCatchOverride > 0f) throwCatchOverride else THROW_CATCH_MS
     private const val THROW_START = 0.5f
+    /** r69: the throw's shortest ease onto the curve's own speed (real ms). tj<ms> tunes it. */
+    private val THROW_JOIN_MS get() = throwJoinOverride ?: 70f
+    @Volatile private var throwJoinOverride: Float? = null
+    /** r69 A/B: r68throw = the throw braked onto the curve's peak (16 ms for a medium flick). */
+    @Volatile private var r68Throw = false
+    /** r69 A/B: r68slow = a slow-ish lift relaxes onto the curve at r68's pace. (r68lift = r68throw + r68slow) */
+    @Volatile private var r68Slow = false
+    private val SLOW_LIFT_K get() = slowLiftOverride ?: 2f
+    @Volatile private var slowLiftOverride: Float? = null
     @Volatile private var r57Throw = false
     @Volatile private var r57GapZoom = false
     @Volatile private var recentsLeash: android.view.SurfaceControl? = null
@@ -4074,7 +4139,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
+            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r68Dock = "r68dock" in s || "lively68" in s; solidA = s.firstOrNull { it.startsWith("sa") && it.drop(2).all { c -> c.isDigit() } && it.length > 2 }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 1f) ?: 0.55f; r68OBlur = "r68oblur" in s || "lively68" in s; r68Throw = "r68throw" in s || "r68lift" in s || "lively68" in s; r68Slow = "r68slow" in s || "r68lift" in s || "lively68" in s; slowLiftOverride = s.firstOrNull { it.startsWith("slk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.5f, 5f); throwJoinOverride = s.firstOrNull { it.startsWith("tj") }?.drop(2)?.toFloatOrNull()?.coerceIn(10f, 200f); r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }
