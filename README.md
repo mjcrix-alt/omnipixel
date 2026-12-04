@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/img/logo.png" width="160" alt="OmniPixel logo"></p>
+
 # OmniPixel
 
-ColorOS-inspired mods for a rooted Pixel, in one LSPosed/Vector module (the OmniPixel app) plus a
+Fluid, physical-feeling mods for a rooted Pixel, in one LSPosed/Vector module (the OmniPixel app) plus a
 KernelSU-format root module for safety nets.
 
 > **Status: work in progress.** The dynamic island and the lock screen are in daily use. The app
@@ -10,22 +12,21 @@ KernelSU-format root module for safety nets.
 
 ## Features
 
-- **Dynamic island (HyperCapsule).** A dynamic island inside Pixel SystemUI, in two styles: OPPO
-  (ColorOS 16 "Fluid Cloud" motion) or Classic (Hyper Island style), with Material You colours.
+- **Dynamic island (HyperCapsule).** A dynamic island inside Pixel SystemUI, in two styles: Modern
+  (everything grows out of the camera and back into it) or Classic, with Material You colours.
   Because it runs inside SystemUI, the status bar really makes room for it. Calls, music, timers,
   Live Updates, screen recording, charging and quick system pop-ups. See [Dynamic island](#dynamic-island).
-- **Lock screen and always-on display.** A ColorOS-style lock screen. See [Lock screen](#lock-screen).
+- **Lock screen and always-on display.** A redesigned lock screen. See [Lock screen](#lock-screen).
   - A custom clock, plus date, weather and the next alarm.
   - A "Now Bar" for the current activity, with a full music player.
   - Notifications on one blurred sheet. New ones spring in on the lock screen and always-on display.
   - The album art travels between the island, the lock screen player and the always-on display.
 - **Unlock animation.** When you unlock, the lock screen blurs away and every home screen icon
   flies in from around the centre, blurred at first and staggered by distance.
-- **App animations** *(unfinished)*. ColorOS-inspired app open and close for Pixel Launcher: the app
+- **App animations** *(unfinished)*. Physics-based app open and close for Pixel Launcher: the app
   flies out of its icon and fills the screen, and swiping home throws the card back into its icon
   with your finger's momentum. See [App animations](#app-animations).
-- **Photo Signatures** *(unfinished)*. Film and Leica-style looks (Leica Vibrant, DirtyArse Leica,
-  Kodachrome Fuji, Sony T200) and an optional date stamp, chosen in Pixel Camera's own settings and
+- **Photo Signatures** *(unfinished)*. Film and classic-camera looks and an optional date stamp, chosen in Pixel Camera's own settings and
   applied after HDR+. See [Photo Signatures](#photo-signatures).
 - **System font.** Optionally, Google Sans Flex as the system font, through the root module.
 
@@ -45,7 +46,7 @@ No ordinary notifications, by design.
 
 **Two styles** (Settings → HyperCapsule → Island style; switches live):
 
-- **OPPO** (default), modelled on ColorOS 16's "Fluid Cloud": everything grows out of the camera
+- **Modern** (default): everything grows out of the camera
   (a black dot first, then a stretch ~16 % past its width that relaxes) and shrinks back into it.
   Music shows the album art as a camera-sized circle and a six-bar waveform that freezes on
   pause; paused music leaves after 5 s. Content changes blur-cross-fade with a small "breath".
@@ -80,7 +81,7 @@ OmniPixel → Lock screen. Every part has its own switch.
 - **Notifications:** lock screen notifications sit on one blurred sheet as borderless rows. A new
   notification springs in from slightly smaller and higher with a soft overshoot. On the always-on
   display, its icon pops in.
-- **Unlock:** Oppo-style. The lock screen content fades and blurs away, and the home screen icons fly
+- **Unlock:** a fly-in. The lock screen content fades and blurs away, and the home screen icons fly
   in from around the centre, blurred at first and staggered by their distance from it (Pixel Launcher).
 - **Also:** blurred torch and camera buttons, a hidden fingerprint icon (the sensor still works),
   double-tap to sleep, and light haptic ticks.
@@ -122,8 +123,7 @@ Pixel Camera (`com.google.android.GoogleCamera`) must be ticked in OmniPixel's L
 Settings → Photo Signatures switches the feature (the app writes the global setting
 `omnipixel_photo_signatures` with root, because Pixel Camera can't see OmniPixel's provider).
 
-- **Where you choose:** a "Photo signature" row (swatches: Off, Leica Vibrant, DirtyArse Leica, Kodachrome
-  Fuji, Sony T200) and a "Date stamp" row (Off / Digicam / Modern) at the top of Pixel Camera's own Photo
+- **Where you choose:** a "Photo signature" row (a swatch per look, or Off) and a "Date stamp" row (Off / Digicam / Modern) at the top of Pixel Camera's own Photo
   settings sheet (bottom-left button). A dot on that button shows a signature is on; the viewfinder shows the
   name when switching.
 - **What it does to the photo:** Google's processing (HDR+, Night Sight, Super Res Zoom) is untouched. When
@@ -155,7 +155,7 @@ layer over the app's own window, so the app's rendering is untouched.
 - **Swiping into the island:** swiping home from an app that has an island activity (music, a call)
   shrinks the app into the camera, and the island grows back out.
 
-Tuned on a Pixel 7a against ColorOS 16 recordings.
+Tuned on a Pixel 7a.
 
 ## Building
 

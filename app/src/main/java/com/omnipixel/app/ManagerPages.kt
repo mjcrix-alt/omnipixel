@@ -136,7 +136,7 @@ internal val ISLAND = Page(
         Section("General", Icons.Rounded.Tune, listOf(
             SwitchItem("HyperCapsule", { "Turn the island around the camera on or off" }, { it.enabled }, { c, v -> c.copy(enabled = v) }),
             ChoiceItem("Island style", { c ->
-                if (c.oppo) "OPPO: grows out of the camera and back into it, music shows art and a waveform, tap drips the cards out"
+                if (c.oppo) "Modern: grows out of the camera and back into it, music shows art and a waveform, tap drips the cards out"
                 else "Classic: the original HyperCapsule, with small bubbles beside the pill and a card that collapses on its own"
             }, IslandStyle.entries.map { it.label to it.ordinal.toLong() }, { it.style.ordinal.toLong() },
                 { c, v -> c.copy(style = IslandStyle.entries[v.toInt()]) }),
@@ -180,7 +180,7 @@ internal val ISLAND = Page(
                 if (c.oppo) "How long the music pill stays once you pause (cards still show it for a minute)" else "How long paused media stays in the island"
             }, PAUSE_CHOICES, { it.pausedHideMs }, { c, v -> c.copy(pausedHideMs = v) }),
             ChoiceItem("Shade media player style", { "The Pixel's own media player in the notification shade, Quick Settings and lock screen" },
-                listOf("OPPO" to 1L, "Pixel" to 0L), { if (it.shadeMediaOppo) 1L else 0L }, { c, v -> c.copy(shadeMediaOppo = v == 1L) }),
+                listOf("Modern" to 1L, "Pixel" to 0L), { if (it.shadeMediaOppo) 1L else 0L }, { c, v -> c.copy(shadeMediaOppo = v == 1L) }),
             SwitchItem("Show media playing on other devices", { "E.g. a Nest speaker someone else is casting to (shown by Google Play services). Your own casting from an app still shows" },
                 { it.showRemoteMedia }, { c, v -> c.copy(showRemoteMedia = v) }),
         )),
@@ -276,7 +276,7 @@ internal val LOCK = Page(
                 { it.lockHideFingerprint }, { c, v -> c.copy(lockHideFingerprint = v) }, visible = { it.lockScreen }),
         )),
         Section("Motion", Icons.Rounded.Animation, listOf(
-            SwitchItem("Oppo-style unlock", { "The lock screen fades and blurs away in place, then your home screen flies in (needs Pixel Launcher ticked in LSPosed)" },
+            SwitchItem("Fly-in unlock", { "The lock screen fades and blurs away in place, then your home screen flies in (needs Pixel Launcher ticked in LSPosed)" },
                 { it.lockUnlockAnim }, { c, v -> c.copy(lockUnlockAnim = v) }, visible = { it.lockScreen }),
             SwitchItem("New notification motion", { "On the lock screen and always-on only: a new notification springs in at the top (the unlocked shade stays stock)" },
                 { it.lockNotifSpring }, { c, v -> c.copy(lockNotifSpring = v) }, visible = { it.lockScreen }),
@@ -307,7 +307,7 @@ internal val SIGNATURES = Page(
 )
 
 internal val APP_MOTION = Page(
-    "motion", "App animations", "ColorOS-style open and close",
+    "motion", "App animations", "Fluid open and close",
     Icons.Rounded.Animation, Illustration.APP_MOTION,
     listOf(Section("General", Icons.Rounded.Animation, listOf(
         SwitchItem("App open & close", { "The app races to the middle as a small card, then fills the screen; closing curves back into its icon (Pixel Launcher)" },
@@ -316,7 +316,7 @@ internal val APP_MOTION = Page(
             when (c.motionStyle) {
                 1 -> "Soft: the same motion, slower, with a long gentle slow-down at the end"
                 2 -> "Fluid: springier; the app grows just past full screen and settles, icons land with a little give"
-                else -> "Fast: the timing measured on ColorOS"
+                else -> "Fast: brisk, with a quick settle"
             }
         }, listOf("Fast" to 0L, "Soft" to 1L, "Fluid" to 2L), { it.motionStyle.toLong() },
             { c, v -> c.copy(motionStyle = v.toInt()) }, visible = { it.appMotion }),

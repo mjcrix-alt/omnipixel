@@ -80,7 +80,7 @@ enum class ActivityKind(val label: String, val description: String) {
 /** How the island looks and behaves. */
 enum class IslandStyle(val label: String) {
     /** ColorOS 16 "Fluid Cloud": dot-first entry, droplet cards, brackets for more activities. */
-    OPPO("OPPO"),
+    OPPO("Modern"),
     /** The original HyperCapsule: side bubbles, morphing card with auto-collapse. */
     CLASSIC("Classic"),
 }
