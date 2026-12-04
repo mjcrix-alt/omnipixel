@@ -52,6 +52,8 @@ object AodFlight {
     @Volatile var handBack = false
     /** A plan was accepted but the island couldn't fly (nothing of it on screen): the lock side shows its own cover. */
     @Volatile var failed = false
+    /** Lock side: uptime when the player's cover last drew as the circle taking over from the art (wake while holding). */
+    @Volatile var coverDrawnAt = 0L
     /** Uptime of the flight's first frame (0 = none yet). */
     @Volatile var startedAt = 0L
     @Volatile var last = "none"

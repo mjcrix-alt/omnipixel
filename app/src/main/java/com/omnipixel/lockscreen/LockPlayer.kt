@@ -681,6 +681,8 @@ fun PlayerLayer(c: IslandController) {
                     val ka = LockPlayer.aodK(0.05f, 0.6f, 0f, 0.4f)
                     // Locked from the island: the island's own art flies into the circle instead.
                     val iw = LockPlayer.islandWake && LockPlayer.waking
+                    // (This block runs in the frame the cover draws: the island lets its waiting art go after it.)
+                    if (iw) AodFlight.coverDrawnAt = SystemClock.uptimeMillis()
                     // Woken while the island's art was still flying (not yet waiting at the circle): that art fades
                     // out where it is, so the cover (never shown in this sleep) stays hidden and the bar's thumbnail
                     // takes the music back. It used to spring out of the circle as a second art beside the fading one.

@@ -922,7 +922,16 @@ private suspend fun OState.flyToAod(c: IslandController, geo: OGeo, id: String):
             c.log("aod flight: ${AodFlight.last}")
             AodFlight.holding = false
             // Woken while it waited at the circle: the player's cover is drawn over it in its place now.
-            if (aborted && AodFlight.handBack) f.gone.snapTo(1f)
+            // (Only once the cover has drawn, plus a frame: the cover is the lock screen window's, which showed its
+            // first frame one frame after this one, so snapping at once left no art at all for that frame (qa3
+            // w2c/fw_2.5 3.08 s); a fixed two-frame wait and fade left two arts as the cover moved off (w3e/fw_2.2).
+            // A wake during the hold is likely now that a fresh lock holds the art for ~2.5 s.)
+            if (aborted && AodFlight.handBack) {
+                val tw = android.os.SystemClock.uptimeMillis()
+                while (AodFlight.coverDrawnAt < tw - 30L && android.os.SystemClock.uptimeMillis() - tw < 150L) withFrameNanos { }
+                withFrameNanos { }
+                f.gone.snapTo(1f)
+            }
             else if (aborted) f.gone.animateTo(1f, tween(160, easing = LinearEasing))
             else f.gone.animateTo(1f, tween(DISSOLVE_MS, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)))
             travel.cancel(); follow.cancel()
