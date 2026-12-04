@@ -2298,7 +2298,10 @@ object AppMotionHooks {
      * vsyncs fell under 1.5 and showed the same card twice (s21/cut63d a5, a10: "-19 -12 0 -24"). There the follow filter keeps the
      * card moving, so it is bridged from 0.6 like a back swipe's. A/B: debug.omnipixel.motion=r63cut.
      */
-    private fun bridgeMinV(): Float = if (bridgeBack) 0.5f else if (!r63Cut && gap?.picked != null) 0.6f else 1.5f
+    // r66z6 (Life): any moving card is bridged. A slow release (s24/sr/a asr, the finger still going ~1 px/ms, the card ~0.3 px/ms in
+    // width) held the last drag card for 3 frames at the lift: Pixel's last builds came out of frame (dropped) and the bridge skipped
+    // the release vsyncs as "too slow", so nothing was drawn until the close's first tick. A/B: nocatch.
+    private fun bridgeMinV(): Float = if (com.omnipixel.shared.Life.on && !noCatch) 0.05f else if (bridgeBack) 0.5f else if (!r63Cut && gap?.picked != null) 0.6f else 1.5f
     private fun bridgeFrame(ft: Long, present: Long, early: Boolean = false) {
         val lockT0 = System.nanoTime()
         synchronized(closeLock) {
