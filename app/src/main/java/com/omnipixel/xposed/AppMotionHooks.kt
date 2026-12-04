@@ -1416,6 +1416,10 @@ object AppMotionHooks {
             st.blurK0 = if (homeBlurR > 0) homeBlurK else -1f
             st.zoomK0 = if (homeBlurR > 0) homeZoomZ else -1f
             st.backA = bridgeBack
+            // r71 (Session 29): the hand-off blend's start (see below): the last card on screen, its time and its speed (px/ms).
+            st.hb = if (com.omnipixel.shared.Life.on && !r70Ho && freshDrag && !bridgeBack && hbMs > 0f && w0 > 1f)
+                floatArrayOf(w0, hS0, st.cx, st.cy, dragVel[0], dragVel[0] * hS0 / w0, dragVel[1], dragVel[2]) else null
+            st.hbT = dragLastT
             // Hand-off: start at the dragged card's own speed (size and position), easing into
             // the curve's over ~30 ms, instead of the curve's speed from a standstill or a jump.
             val fresh = now - dragLastT < 50L
@@ -1537,8 +1541,20 @@ object AppMotionHooks {
             }
             if (trace()) log("trace handoff tau0=$it dragV=${dragVel.joinToString { "%.2f".format(it) }} curveVw=${"%.2f".format(cw)} dv=${"%.2f".format(st.dvw)},${"%.2f".format(st.dvx)},${"%.2f".format(st.dvy)} r0=${"%.2f".format(st.r0)} rb=${"%.2f".format(st.rb)} fling=${closeFlingV?.y} T=${"%.0f".format(st.warpT)} fresh=$fresh")
         }
+        val tau = tauAt(st, el, tau0)
+        st.tau = tau
+        val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
+        val wD = pm.closeWidth(tau, SW, tile)
+        // r71: the monotone flight (see monoHull), worked out once at the hand-off.
+        if (!st.hullTried) { st.hullTried = true
+            st.hull = if (com.omnipixel.shared.Life.mono() && !r70Ho && !st.backA) runCatching { monoHull(st, tau0, SW, tile) }.onFailure { log("hull: $it") }.getOrNull() else null
+            if (trace()) log("trace hull ${st.hull?.let { h -> "n=${h.size} min=${"%.2f".format(h.minOrNull() ?: 1f)}" } ?: "off"}") }
+        return closeStep1(o, st, now, el, tau, tau0, u, wD, SW, SH, target, ic, tile)
+    }
+    /** The close's clock: curve ms (tau) at the close's (relaxed) ms [el] from its start (r55 / r58 throw / r62e / r69). */
+    private fun tauAt(st: Traj, el: Float, tau0: Float): Float {
         val thr = st.throwTau
-        val tau = if (thr != null) {
+        return if (thr != null) {
             // r62e (owner: a hard flick "snaps home too quick"; s20 traces: a card let go ~0.9 wide reached the tile 167 ms after the
             // lift, ~185 ms after leaving full, vs ~220 for an ICE-matched flick and ~240 for ICE's own): a throw from near full size
             // runs its clock down to [hardSlow] mid-flight (rate 1 - (1 - hardSlow) 4x(1 - x), x = el / HARD_SLOW_MS: 1x at the lift, so no
@@ -1555,9 +1571,42 @@ object AppMotionHooks {
             // (rate 1 + (rb - 1)(1 + t/T)e^(-t/T) - (rb - r0)e^(-t/20): r0 at the lift, up to the finger's rb in ~20 ms, then home)
             else tau0 + el + (st.rb - 1f) * (2f * st.warpT - (2f * st.warpT + el) * kotlin.math.exp(-el / st.warpT)) -
                 (st.rb - st.r0) * flingCatchMs() * (1f - kotlin.math.exp(-el / flingCatchMs()))
-        st.tau = tau
-        val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
-        val wD = pm.closeWidth(tau, SW, tile)
+    }
+    /**
+     * r71 (Session 29, traced s29/w1): the drawn tile's width per frame was not monotone in speed mid-flight. Lively: "-51 -45 -37 -26
+     * -18 -9 -7 -6 -5 -6 -9 -10 -12 -14 -15" px a frame: the curve's hover plus the big tile's give-back (tau 175..262) slowed the tile
+     * almost to a stop at ~0.3 of the screen and then sped it up again into the slot; coloros (its tile grown over 110 ms): "-70 -59
+     * -32 -11 -18 -22 -21 ... -28". ColorOS's tile slows evenly all the way in (~3 px/ms from ~0.6 wide down to the slot). The drawn
+     * width over the flight (the close's clock, curve and big tile, sampled every 4 ms of [el] from the hand-off to the landing at
+     * Life.LAND_T0) is replaced, from its fastest point on, by its lower convex hull: the speed then only ever falls (never slows and
+     * speeds up again), it touches the real curve where that is already slowing evenly, and the tile is only ever drawn smaller, never
+     * bigger. Returns the width factor per 4 ms of el (1 = as before), or null. A/B: mono / nomono; r70ho (lively70 / coloros70) = off.
+     */
+    private fun monoHull(st: Traj, tau0: Float, SW: Float, tile: Float): FloatArray? {
+        val pm = com.omnipixel.shared.PillMotion
+        val n = 220; val F = FloatArray(n); var last = n
+        val rr = if (st.throwTau != null) 1.5f else st.r0
+        for (i in 0 until n) { val e = i * 4f; val t = tauAt(st, e, tau0)
+            F[i] = pm.closeWidth(t, SW, tile) * com.omnipixel.shared.Life.bigTileK(t, e, rr)
+            if (t >= com.omnipixel.shared.Life.LAND_T0) { last = i + 1; break } }
+        if (last < 10) return null
+        // (from the fastest point in the first 120 ms: before it the card may still be catching up with the finger's throw)
+        var ip = 0; var best = -1f
+        for (i in 1 until minOf(last - 1, 31)) { val s = F[i - 1] - F[i + 1]; if (s > best) { best = s; ip = i } }
+        val hx = IntArray(last); var m = 0
+        for (i in ip until last) {
+            while (m >= 2) { val a = hx[m - 2]; val b = hx[m - 1]
+                val cr = (b - a).toFloat() * (F[i] - F[a]) - (F[b] - F[a]) * (i - a).toFloat()
+                if (cr <= 0f) m-- else break }
+            hx[m++] = i }
+        val R = FloatArray(last) { 1f }
+        for (j in 0 until m - 1) { val a = hx[j]; val b = hx[j + 1]
+            for (i in a..b) { val h = F[a] + (F[b] - F[a]) * (i - a) / (b - a).toFloat(); R[i] = (h / F[i].coerceAtLeast(1f)).coerceIn(0.5f, 1f) } }
+        return R
+    }
+    private fun closeStep1(o: Any, st: Traj, now: Long, el: Float, tau: Float, tau0: Float, u: Float, wD: Float, SW: Float, SH: Float,
+                           target: android.graphics.RectF, ic: CloseIcon?, tile: Float): PillFrame? {
+        val pm = com.omnipixel.shared.PillMotion
         // r19: Pixel's close cut short by a touch (its transition finished, the app's window gone): the face shows at once.
         // r70 (Life coloros / ixf): ColorOS turns the app into its solid icon tile ~65..125 ms after the lift and flies home as that.
         // (a face that arrives late, mid-close, comes in over 40 ms from its arrival, never as a pop)
@@ -1630,7 +1679,7 @@ object AppMotionHooks {
             (1f + Motion.HOME_ZOOM * zHeld) / (1f + Motion.HOME_ZOOM * zNoHold)
         }
         val zcx = SW / 2f; val zcy = SH / 2f
-        val cxF = zcx + (cx - zcx) * hs; val cyF = zcy + (cy - zcy) * hs
+        var cxF = zcx + (cx - zcx) * hs; var cyF = zcy + (cy - zcy) * hs
         // The window, squeezed whole into the card (crop -> full window, non-uniform scale).
         val sx = wD * hs / SW; val sy = hD * hs / SH
         // r28: the frosted rim from ~0.9 wide (full under 0.55, like the open's) instead of 0.65 / 0.35: the reference's card edge
@@ -1644,6 +1693,7 @@ object AppMotionHooks {
         val bigK = com.omnipixel.shared.Life.bigTileK(tau, el, if (st.throwTau != null) 1.5f else st.r0)
         val bigH = com.omnipixel.shared.Life.bigTileH(bigK)
         var wF = wD * hs * bigK; var hF = hD * hs * bigH
+        st.hull?.let { R -> val x = el / 4f; if (x >= 0f && x < R.size - 1) { val i = x.toInt(); val k = R[i] + (R[i + 1] - R[i]) * (x - i); wF *= k; hF *= k } }
         // r70 (coloros): while the icon tile is in, a squarer tile (ColorOS h/w ~1.6 -> 1.45 -> 1.3 in flight) with the icon's own
         // corners (about the slot icon's radius, x ~1.2) instead of a stadium. Drawn shape only.
         val tAsp = com.omnipixel.shared.Life.tileAspect()
@@ -1653,6 +1703,19 @@ object AppMotionHooks {
             val rT = ic.radiusFrac * minOf(wD * bigR, target.width() * 1.2f)
             rScreen0 + (minOf(rT / bigR, minOf(wD, hD) / 2f) - rScreen0) * iconKNow
         } else rScreen0
+        // r71 (Session 29, the 12-20 px a frame drop two frames after a medium flick's lift): the bridge and pre card carry the last
+        // drag card on at exactly its speed, then the close braked from its very first frame (the throw's join, the relaxed clock, the
+        // big tile's growth): constant speed, then a step in deceleration. The drawn card now starts as that constant-speed card and
+        // blends into the close over [hbMs] (smootherstep: zero 1st and 2nd derivative at the start), so speed and deceleration are
+        // both continuous through the hand-off and the brake comes in over ~5 frames. A/B: r70ho (lively70 / coloros70), hb<ms>.
+        st.hb?.let { b ->
+            val tr = (now - st.hbT).toFloat()
+            if (tr in 0f..hbMs) {
+                val x = tr / hbMs; val h = 1f - x * x * x * (x * (x * 6f - 15f) + 10f)
+                wF += ((b[0] + b[4] * tr).coerceAtLeast(1f) - wF) * h; hF += ((b[1] + b[5] * tr).coerceAtLeast(1f) - hF) * h
+                cxF += (b[2] + b[6] * tr - cxF) * h; cyF += (b[3] + b[7] * tr - cyF) * h
+            } else if (tr > hbMs) st.hb = null
+        }
         // r66 (Life): the card / icon stretches along its travel with speed and relaxes as it slows; the landing icon docks
         // 1.0 -> ~1.06 -> ~0.98 -> 1.0 (the slot icon under it does the same, see below); optional tilt with sideways speed.
         var tiltDeg = 0f; var landK = 1f
@@ -1689,7 +1752,7 @@ object AppMotionHooks {
         st.frame?.let { pf -> st.prevPill = pf.pill; st.prevAt = st.frameAt }
         st.frame = frame; st.frameAt = now
         if (st.target == null) st.target = android.graphics.RectF(target)
-        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${iconKNow} face=${faces.size} at=${now % 100000} cx=${cx.toInt()}")
+        if (trace()) log("trace pillc +${el.toInt()} tau=${tau.toInt()} w=${wD.toInt()} wF=${wF.toInt()} h=${hD.toInt()} cy=${cy.toInt()} iconK=${iconKNow} face=${faces.size} at=${now % 100000} cx=${cx.toInt()}")
         closeHeldK = if (oldDepth) pm.closeBlurK(tau)
             else if (st.blurK0 < 0f) (if (oldBlurFade) pm.closeBlurFadeOld(el, 1f) else pm.closeBlurFade(el, 1f)) * (el / 60f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             else if (oldBlurFade) pm.closeBlurFadeOld(el, st.blurK0)
@@ -2387,6 +2450,10 @@ object AppMotionHooks {
         if (!Motion.appMotion || !directOn() || noThread || noBridge) return
         dragWatchFrom = android.os.SystemClock.uptimeMillis()
         endNotHome = false
+        // r71 (Session 29, coloros md: "face not prepared", the close made its face ~45 ms after the lift and the early tile came in at
+        // +69 instead of +15 ms; ColorOS is the tile ~1 frame sooner): while the app sat open the launcher had no surface, so only a recipe
+        // was kept. The swipe's first card brings the launcher back: the face is made now, during the drag. A/B: r70prep (and r70ho).
+        if (com.omnipixel.shared.Life.on && !r70Ho && !r70Prep && preparedFace == null) mainHandler.post { runCatching { prepareFace() }.onFailure { log("drag face: $it") } }
         if (eWake) { setEarlyWake(true); mainHandler.removeCallbacks(eWakeEnd); mainHandler.postDelayed(eWakeEnd, 1500L) }
         mainChoreo = android.view.Choreographer.getInstance()
         // r32: URGENT_DISPLAY (nice -8): at DISPLAY (-4) the close thread sat runnable ~1-3 ms behind ordinary (nice 0)
@@ -3117,6 +3184,8 @@ object AppMotionHooks {
 
     /** The closing app's icon, drawn for the pill's face: on a buffer twice the icon's size, filled with the tile's colour. */
     private class CloseIcon(val bitmap: android.graphics.Bitmap, val iconPx: Int, val tileFrac: Float, val radiusFrac: Float) {
+        /** r71: an opaque tile (Life.opaqueTile) rather than the glass tint (see makeFace). */
+        var opaque = false
         /** Its layer (hidden until placed), made off the main thread. */
         @Volatile var sc: android.view.SurfaceControl? = null
     }
@@ -3153,7 +3222,12 @@ object AppMotionHooks {
         // The icon holds hardware bitmaps: record it, render on the GPU, copy back for reading.
         val pic = android.graphics.Picture()
         // A fresh copy: the flying icon's own drawable is hidden (alpha 0) while the close runs.
-        run { val old = android.graphics.Rect(d.bounds); val a = d.alpha; val cf = d.colorFilter
+        // r71 (Session 29): drawn from a FRESH copy of the drawable (constantState.newDrawable): made during a swipe (r71's face at the
+        // drag's start) or at a touch, the live drawable came out as a dark filled square in the tile (s29/w2 md_rows.jpg, s28/life1 g2.jpg).
+        val fresh = if (r70Prep && r70Face) null else runCatching { d.constantState?.newDrawable(v.resources)?.mutate() }.getOrNull()
+        if (fresh != null) { fresh.setBounds(0, 0, b, b); fresh.alpha = 255; fresh.colorFilter = if (solid) d.colorFilter else null
+            fresh.draw(pic.beginRecording(b, b)); pic.endRecording() }
+        else run { val old = android.graphics.Rect(d.bounds); val a = d.alpha; val cf = d.colorFilter
             // (r69: a solid dock tile keeps the launcher's own colour filter: without it the themed tile read (58,19,130), on screen (75,69,153))
             d.setBounds(0, 0, b, b); d.alpha = 255; if (!solid) d.colorFilter = null
             d.draw(pic.beginRecording(b, b)); pic.endRecording()
@@ -3173,6 +3247,7 @@ object AppMotionHooks {
     private fun faceTileRgb(ctx: android.content.Context): Int {
         faceRgbOverride?.let { return it }
         val prim = runCatching { android.app.WallpaperManager.getInstance(ctx).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() }.getOrNull()
+        if (prim != null) wallPrim = prim
         val rgb = if (prim == null) 0xFF7CB3FF.toInt() else {
             val hsv = FloatArray(3); android.graphics.Color.colorToHSV(prim, hsv)
             // r68 (Session 26, s26/life1d dark grid: the landed face read (85,137,206) over a slot icon of (22,70,164) in dark mode, then
@@ -3186,6 +3261,8 @@ object AppMotionHooks {
         return rgb
     }
     private var loggedPal = false
+    /** r71: the wallpaper's primary colour (last read), the backdrop the opaque tile is mixed with. */
+    @Volatile private var wallPrim: Int? = null
     @Volatile private var faceRgbOverride: Int? = null
     private const val FACE_TILE_SAT = 0.5f
     private const val FACE_TILE_SAT_NIGHT = 0.84f
@@ -3237,6 +3314,16 @@ object AppMotionHooks {
         }
         // r69: a solid (dock, dark mode) tile: its colour is the commonest opaque colour inside the tile (the 6 % sample can hit a
         // themed icon's rim, e.g. the Phone icon's light ring), drawn at [solidA] over the face's backdrop blur.
+        // r71 (Session 29, coloros: ColorOS flies home as an OPAQUE coloured icon tile; ours was the launcher's light glass): the tile is
+        // drawn opaque in the colour the glass icon shows on screen (its tint over the blurred home ~ the wallpaper's primary colour),
+        // so the flying tile reads as the slot icon from its first frame. A/B: otile / nootile (coloros: on).
+        val opaque = !solid && com.omnipixel.shared.Life.opaqueTile() && !oldFace && !Motion.r19Look
+        if (opaque) {
+            val bk = wallPrim ?: 0xFF0A4C7E.toInt(); val a = faceTileA
+            fun mx(s: Int) = ((tileRgb shr s and 255) * a + (bk shr s and 255) * (1f - a)).toInt().coerceIn(0, 255)
+            fill = (0xFF shl 24) or (mx(16) shl 16) or (mx(8) shl 8) or mx(0); tint = 255
+            if (trace()) log("trace face opaque tile ${Integer.toHexString(fill)}")
+        }
         if (solid) {
             val hist = HashMap<Int, Int>()
             for (i in px.indices) { val c0 = px[i]; if (android.graphics.Color.alpha(c0) < 250 || !inside((i % b) + 0.5f, (i / b) + 0.5f)) continue
@@ -3279,7 +3366,7 @@ object AppMotionHooks {
         glyph.recycle()
         ib.recycle()
         if (!loggedFace) { loggedFace = true; log("icon face: ${b}px tile ${tileW / b} radius ${r / tileW} bg ${Integer.toHexString(bg)}") }
-        val ic = CloseIcon(face, b, tileW / b, r / tileW)
+        val ic = CloseIcon(face, b, tileW / b, r / tileW).also { it.opaque = opaque }
         if (!parent.isValid) return null
         val made = android.view.SurfaceControl.Builder().setName("OmniPixel pill icon").setParent(parent)
             .setBufferSize(n, n).setFormat(android.graphics.PixelFormat.TRANSLUCENT).setHidden(true).build()
@@ -3292,7 +3379,7 @@ object AppMotionHooks {
         ic.sc = made
         // Never left behind if the close is cut short.
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (faces.values.none { it === made } && preparedFace?.second?.sc !== made) runCatching { val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
+            if (faces.values.none { it === made } && preparedFace?.second?.sc !== made && openFaces.values.none { it.sc === made } && openFaceIc?.second?.sc !== made) runCatching { val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
         }, 3000L)
         return ic
     }
@@ -3326,6 +3413,12 @@ object AppMotionHooks {
             val dup = cur != null && cur.second !== cf && cur.second.sc?.isValid == true &&
                 kotlin.math.abs(cur.first.centerX() - r.centerX()) < 8f && kotlin.math.abs(cur.first.centerY() - r.centerY()) < 8f
             if (!r63Face && (closeSeenAt >= askedAt || dup)) {
+                // r71: asked for at the swipe's start and done just after the lift: the close that has no face yet takes it.
+                val st = if (!dup && !r70Prep && !r70Ho) tickAnim?.get()?.let { closeTraj[it] } else null
+                val tg = st?.target
+                if (st != null && st.icon == null && !st.ended && tg != null && kotlin.math.abs(tg.centerX() - r.centerX()) < tg.width() / 2f &&
+                    kotlin.math.abs(tg.centerY() - r.centerY()) < tg.height() / 2f && cf.sc?.isValid == true) {
+                    st.icon = cf; if (trace()) log("trace face prepared late: given to the close"); return@closeIcon }
                 cf.sc?.let { sc -> if (faces.values.none { it === sc }) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
                 if (trace()) log("trace face prepared too late: released")
                 return@closeIcon
@@ -3597,7 +3690,8 @@ object AppMotionHooks {
         val night = isNight(v.context)
         val src = synchronized(faceCache) { faceCache.entries.firstOrNull { (k, e) -> e.second == night &&
             kotlin.math.abs(k.centerX() - cx) < sz / 2f && kotlin.math.abs(k.centerY() - cy) < sz / 2f }?.value?.first }
-            ?: run { if (trace()) log("trace open face: none cached"); return }
+            ?.takeIf { it.opaque == (com.omnipixel.shared.Life.opaqueTile()) }
+            ?: run { if (trace()) log("trace open face: none cached"); if (!r70Face) touchFace(v, r, night); return }
         val parent = launcherSurface() ?: return
         Thread({ runCatching { val ic = CloseIcon(src.bitmap, src.iconPx, src.tileFrac, src.radiusFrac)
             ic.sc = faceSurface(src.bitmap, parent) ?: return@runCatching
@@ -3605,6 +3699,33 @@ object AppMotionHooks {
             if (prev != null && prev.second !== ic && openFaces.values.none { it === prev.second }) releaseFace(prev.second)
             if (trace()) log("trace open face ready") }.onFailure { log("open face: $it") } }, "OmniPixel icon").start()
     }
+    /**
+     * r71 (Session 29): the icon's first open since the launcher started has no cached face (r70: no icon tile on that open). Built now,
+     * at the touch, the same way the close builds its face, but from a FRESH copy of the icon's drawable (constantState.newDrawable):
+     * r70e drew the touched icon itself and got a dark filled square in the tile on grid icons (its live drawable was mid press:
+     * our press darkening and the launcher's own press state). Made on the icon thread; used if ready by the open's first frame.
+     * Not cached (the close's face replaces it). A/B: r70face (coloros70).
+     */
+    private fun touchFace(v: android.widget.TextView, r: android.graphics.RectF, night: Boolean) {
+        val d0 = runCatching { XposedHelpers.getObjectField(v, "mIcon") as android.graphics.drawable.Drawable }.getOrNull() ?: v.compoundDrawables.getOrNull(1) ?: return
+        val d = runCatching { d0.constantState?.newDrawable(v.resources)?.mutate() }.getOrNull() ?: run { if (trace()) log("trace touch face: no constant state"); return }
+        val solid = !r68Dock && night && generateSequence(v.parent) { it.parent }.any { it.javaClass.name.contains("Hotseat") }
+        val b = r.width().toInt().coerceIn(48, 512)
+        val pic = android.graphics.Picture()
+        d.setBounds(0, 0, b, b); d.alpha = 255; if (!solid) d.colorFilter = null
+        d.draw(pic.beginRecording(b, b)); pic.endRecording()
+        val tileRgb = touchTileRgb?.takeIf { it.first == night && android.os.SystemClock.uptimeMillis() - it.third < 60_000L }?.second
+            ?: faceTileRgb(v.context).also { touchTileRgb = Triple(night, it, android.os.SystemClock.uptimeMillis()) }
+        val parent = launcherSurface() ?: return
+        val rr = android.graphics.RectF(r)
+        Thread({ runCatching { val ic = makeFace(pic, b, parent, tileRgb, solid) ?: return@runCatching
+            val prev = openFaceIc; openFaceIc = rr to ic
+            if (prev != null && prev.second !== ic && openFaces.values.none { it === prev.second }) releaseFace(prev.second)
+            if (trace()) log("trace touch face ready opaque=${ic.opaque}") }.onFailure { log("touch face: $it") } }, "OmniPixel icon").start()
+    }
+    @Volatile private var touchTileRgb: Triple<Boolean, Int, Long>? = null
+    /** r71 A/B: r70face = no face built at the touch (r70). */
+    @Volatile private var r70Face = false
     /** r70: good faces (made on the close's path) by icon rect, with the night flag they were made in; the last 16. */
     private val faceCache = object : java.util.LinkedHashMap<android.graphics.RectF, Pair<CloseIcon, Boolean>>() {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<android.graphics.RectF, Pair<CloseIcon, Boolean>>?): Boolean = size > 16 }
@@ -3717,6 +3838,10 @@ object AppMotionHooks {
         @Volatile var forceFace = false
         /** r70: the early icon tile's share so far (never goes back). */
         var earlyK = 0f; var faceEl = -1f
+        /** r71: the hand-off blend (card w, h, cx, cy and their px/ms at [hbT]), null = off / done. */
+        var hb: FloatArray? = null; var hbT = 0L
+        /** r71: the monotone flight's width factor per 4 ms of el (monoHull), null = off. */
+        var hull: FloatArray? = null; var hullTried = false
         @Volatile var earlyEnded = false; @Volatile var slot: java.lang.ref.WeakReference<android.view.View>? = null
         /** r25: the slot icon has been shown again for the face to fade into. */
         var slotShown = false
@@ -3771,6 +3896,13 @@ object AppMotionHooks {
     @Volatile private var r68Throw = false
     /** r69 A/B: r68slow = a slow-ish lift relaxes onto the curve at r68's pace. (r68lift = r68throw + r68slow) */
     @Volatile private var r68Slow = false
+    /** r71 A/B: r70ho = r70's close (no monotone flight, no face made at the drag's start); hb<ms> = the hand-off blend's length (0 =
+     *  off, the default: traced s29/w1, it held the card's speed a frame or two longer and the brake came harder after). lively69 /
+     *  lively70 / coloros70 imply r70ho. */
+    @Volatile private var r70Ho = false
+    @Volatile private var hbMs = 0f
+    /** r71 A/B: r70prep = the close's face is not made at the swipe's start. */
+    @Volatile private var r70Prep = false
     private val SLOW_LIFT_K get() = slowLiftOverride ?: 2f
     @Volatile private var slowLiftOverride: Float? = null
     @Volatile private var r57Throw = false
@@ -4250,7 +4382,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r68Dock = "r68dock" in s || "lively68" in s; solidA = s.firstOrNull { it.startsWith("sa") && it.drop(2).all { c -> c.isDigit() } && it.length > 2 }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 1f) ?: 0.55f; r68OBlur = "r68oblur" in s || "lively68" in s; r68Throw = "r68throw" in s || "r68lift" in s || "lively68" in s; r68Slow = "r68slow" in s || "r68lift" in s || "lively68" in s; slowLiftOverride = s.firstOrNull { it.startsWith("slk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.5f, 5f); throwJoinOverride = s.firstOrNull { it.startsWith("tj") }?.drop(2)?.toFloatOrNull()?.coerceIn(10f, 200f); r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
+            com.omnipixel.shared.Life.setFlags(s); r70Ho = "r70ho" in s || "lively70" in s || "lively69" in s || "coloros70" in s; hbMs = s.firstOrNull { it.startsWith("hb") }?.drop(2)?.toFloatOrNull()?.coerceIn(0f, 200f) ?: 0f; r70Face = "r70face" in s || "coloros70" in s; r70Prep = "r70prep" in s; noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r68Dock = "r68dock" in s || "lively68" in s; solidA = s.firstOrNull { it.startsWith("sa") && it.drop(2).all { c -> c.isDigit() } && it.length > 2 }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 1f) ?: 0.55f; r68OBlur = "r68oblur" in s || "lively68" in s; r68Throw = "r68throw" in s || "r68lift" in s || "lively68" in s; r68Slow = "r68slow" in s || "r68lift" in s || "lively68" in s; slowLiftOverride = s.firstOrNull { it.startsWith("slk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.5f, 5f); throwJoinOverride = s.firstOrNull { it.startsWith("tj") }?.drop(2)?.toFloatOrNull()?.coerceIn(10f, 200f); r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: 16f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }

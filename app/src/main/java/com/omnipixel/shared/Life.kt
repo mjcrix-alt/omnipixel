@@ -89,6 +89,10 @@ object Life {
          * the lift where ours (the clock boosted by the finger) is ~0.3 (traced s28/t2: 679 -> 326 px in 41 ms): coloros grows it over 110 ms.
          */
         val bigTileT: Float = 240f,
+        /** r71 (Session 29): the icon tile is opaque, in the slot icon's on-screen colour, not the light glass (ColorOS's tile is opaque). */
+        val opaqueTile: Boolean = false,
+        /** r71 (Session 29): the flying tile's speed only ever falls from its fastest point to the landing (AppMotionHooks.monoHull). */
+        val mono: Boolean = false,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
@@ -103,11 +107,16 @@ object Life {
      */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
-        bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f)
+        bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true)
     /**
      * r70 (Session 28): lively's motion, plus ColorOS's early icon tile on the way home (see [P.iconXf]) and on the open ([P.openFace]).
      */
     val COLOROS = P("coloros", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.7f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 140f, opaqueTile = true, mono = true)
+    /** r70's coloros exactly (glass tile, no face on an app's first open, no hand-off blend), kept for comparison. */
+    val COLOROS70 = P("coloros70", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.7f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
         iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 110f)
@@ -145,7 +154,10 @@ object Life {
             "lively66" in s -> LIVELY66
             "lively67" in s -> LIVELY67
             "lively68" in s -> LIVELY68
+            "coloros70" in s -> COLOROS70
             "coloros" in s -> COLOROS
+            // (r71: lively70 = r70's lively: the same preset; AppMotionHooks turns the r71 hand-off blend off for it)
+            "lively70" in s -> LIVELY
             // (r70: lively69 = r69's lively, which is still the default: kept as a name for side-by-sides)
             "lively69" in s -> LIVELY
             else -> LIVELY
@@ -165,6 +177,8 @@ object Life {
         appHoldO = pct("ahold")?.let { it / 100f }?.coerceIn(0f, 0.95f)
         bigTileTO = pct("tbt")?.coerceIn(30f, 400f)
         openFaceO = if ("oface" in s) true else if ("nooface" in s) false else null
+        opaqueTileO = if ("otile" in s) true else if ("nootile" in s) false else null
+        monoO = if ("mono" in s) true else if ("nomono" in s) false else null
     }
     /** r70 A/B: ixf<ms> (early icon tile start after the lift; ixf-1 = off), ixfd<ms> (its length), tasp<pct> (tile h/w cap, 0 = none),
      *  tcorner / notcorner (icon corners on the tile), oface / nooface (icon tile on the open). Any preset. */
@@ -178,6 +192,12 @@ object Life {
     @JvmStatic fun tileAspect(): Float = if (!on) 0f else tileAspectO ?: p.tileAspect
     @JvmStatic fun tileCorner(): Boolean = on && (tileCornerO ?: p.tileCorner)
     @JvmStatic fun openFace(): Boolean = on && (openFaceO ?: p.openFace)
+    /** r71 A/B: otile / nootile (opaque icon tile). */
+    @Volatile @JvmStatic var opaqueTileO: Boolean? = null
+    @JvmStatic fun opaqueTile(): Boolean = on && (opaqueTileO ?: p.opaqueTile)
+    /** r71 A/B: mono / nomono (monotone flight). */
+    @Volatile @JvmStatic var monoO: Boolean? = null
+    @JvmStatic fun mono(): Boolean = on && (monoO ?: p.mono)
     /**
      * r70: the app under its face stays opaque until the face is this far in (0.35 before). With the early tile (coloros) the
      * cross-fade happens over a big tile on the blurred home and at 0.35 its middle frames read see-through (s28/d1 md: the app
