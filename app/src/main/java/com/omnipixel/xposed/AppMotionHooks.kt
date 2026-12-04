@@ -497,7 +497,7 @@ object AppMotionHooks {
                         XposedHelpers.callMethod(t, "setMatrix", leash, f.matrix, FloatArray(9))
                         XposedHelpers.callMethod(t, "setWindowCrop", leash, f.crop)
                         XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
-                        t.setAlpha(leash, 1f)
+                        t.setAlpha(leash, f.appA)
                         applyRim(t, leash, f)
                         if (f.icon != null) runCatching { applyIconFace(t, leash, f) }
                         // Paced like the close (see recordOffset): shown at this frame's present time, not raced.
@@ -519,7 +519,7 @@ object AppMotionHooks {
                                 XposedHelpers.callMethod(t2, "setMatrix", leash, f2.matrix, FloatArray(9))
                                 XposedHelpers.callMethod(t2, "setWindowCrop", leash, f2.crop)
                                 XposedHelpers.callMethod(t2, "setCornerRadius", leash, f2.radius)
-                                t2.setAlpha(leash, 1f)
+                                t2.setAlpha(leash, f2.appA)
                                 runCatching { applyRim(t2, leash, f2); if (f2.icon != null) applyIconFace(t2, leash, f2) }
                                 stamp(t2, des + frameIntervalNs())
                                 t2.apply()
@@ -1085,7 +1085,7 @@ object AppMotionHooks {
                 if (!Motion.appMotion) return@before
                 val v = p.thisObject as android.widget.TextView
                 when ((p.args[0] as android.view.MotionEvent).actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> { if (trace()) log("trace icon down"); pressIcon(v, true); runCatching { noteLaunchTap() } }
+                    android.view.MotionEvent.ACTION_DOWN -> { if (trace()) log("trace icon down"); pressIcon(v, true); runCatching { noteLaunchTap() }; runCatching { prepareOpenFace(v) }.onFailure { log("open face: $it") } }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> pressIcon(v, false)
                 }
             })
@@ -1559,7 +1559,11 @@ object AppMotionHooks {
         val u = (tau / pm.CLOSE_END_TAU).coerceIn(0f, 1f)
         val wD = pm.closeWidth(tau, SW, tile)
         // r19: Pixel's close cut short by a touch (its transition finished, the app's window gone): the face shows at once.
-        val iconKNow = if (st.forceFace) 1f else pm.closeIconK(tau)
+        // r70 (Life coloros / ixf): ColorOS turns the app into its solid icon tile ~65..125 ms after the lift and flies home as that.
+        // (a face that arrives late, mid-close, comes in over 40 ms from its arrival, never as a pop)
+        if (!st.forceFace && ic != null) { if (st.faceEl < 0f) st.faceEl = el.toFloat()
+            st.earlyK = maxOf(st.earlyK, minOf(com.omnipixel.shared.Life.earlyIconK(el.toFloat(), wD / SW), smooth01((el - st.faceEl) / 40f))) }
+        val iconKNow = if (st.forceFace) 1f else maxOf(pm.closeIconK(tau), st.earlyK)
         // (a hold keeps it down too: the shell's finish comes after the tap; the next launch brings it back, see homeBlur)
         // r45: taps that cut the close short (< ~130 ms after the lift) bring the shell's finish with the touch itself, which
         // resets the wallpaper token: one frame of unzoomed wallpaper (r43 note, re100/op120). The wallpaper's share now leaves
@@ -1580,6 +1584,7 @@ object AppMotionHooks {
         // A/B: debug.omnipixel.motion=oldpath.
         if (!st.pathSet) {
             st.pathSet = true
+            dropOpenFaces()
             val d = kotlin.math.hypot(target.centerX() - st.cx, target.centerY() - st.cy) / SH
             // r54 (owner: the card shrank in place, then slid to the icon as a tile: a bend in its path and speed). The centre now
             // rides the width's own progress at every distance: one straight move, arriving as the card turns into the tile.
@@ -1634,11 +1639,20 @@ object AppMotionHooks {
             else (1f - ((wD / SW - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }) * smooth01(el / 80f)) * (1f - iconKNow)
         // Shape: the card's corners, a stadium as it narrows, the icon's own rounded square at the end.
         val sq = ((1.35f - asp) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        val rScreen = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
+        val rScreen0 = pm.closeRadius(wD, hD, SW) * (1f - sq) + (ic?.radiusFrac ?: 0.3f) * wD * sq
         // r68 (Life): the flying tile stays bigger mid-flight (ColorOS); drawn size only, the clock and the path are unchanged
         val bigK = com.omnipixel.shared.Life.bigTileK(tau, el, if (st.throwTau != null) 1.5f else st.r0)
         val bigH = com.omnipixel.shared.Life.bigTileH(bigK)
         var wF = wD * hs * bigK; var hF = hD * hs * bigH
+        // r70 (coloros): while the icon tile is in, a squarer tile (ColorOS h/w ~1.6 -> 1.45 -> 1.3 in flight) with the icon's own
+        // corners (about the slot icon's radius, x ~1.2) instead of a stadium. Drawn shape only.
+        val tAsp = com.omnipixel.shared.Life.tileAspect()
+        if (tAsp > 0f && iconKNow > 0f && wF > 1f) { val a = hF / wF; if (a > tAsp) hF = wF * (a + (tAsp - a) * iconKNow) }
+        val bigR = minOf(bigK, bigH)
+        val rScreen = if (com.omnipixel.shared.Life.tileCorner() && iconKNow > 0f && ic != null) {
+            val rT = ic.radiusFrac * minOf(wD * bigR, target.width() * 1.2f)
+            rScreen0 + (minOf(rT / bigR, minOf(wD, hD) / 2f) - rScreen0) * iconKNow
+        } else rScreen0
         // r66 (Life): the card / icon stretches along its travel with speed and relaxes as it slows; the landing icon docks
         // 1.0 -> ~1.06 -> ~0.98 -> 1.0 (the slot icon under it does the same, see below); optional tilt with sideways speed.
         var tiltDeg = 0f; var landK = 1f
@@ -2015,7 +2029,7 @@ object AppMotionHooks {
                 XposedHelpers.callMethod(t, "setMatrix", leash, f.matrix, FloatArray(9))
                 XposedHelpers.callMethod(t, "setWindowCrop", leash, f.crop)
                 XposedHelpers.callMethod(t, "setCornerRadius", leash, f.radius)
-                t.setAlpha(leash, 1f)
+                t.setAlpha(leash, f.appA)
                 runCatching { applyRim(t, leash, f); if (f.icon != null) applyIconFace(t, leash, f) }
                 stamp(t, if (noDesired) 0L else present + (target - now) * 1_000_000L)
                 t.apply()
@@ -2110,6 +2124,7 @@ object AppMotionHooks {
     @Volatile private var noPreGap = false
     private fun startGap() {
         trace()
+        dropOpenFaces()
         if (noGap || noThread) return
         val now = android.os.SystemClock.uptimeMillis()
         // r55d: cut before the open's first pill frame: the gap starts from that first frame's geometry, at rest.
@@ -3031,6 +3046,8 @@ object AppMotionHooks {
         var faceOnBlur = false
         /** r38: share of the face's backdrop blur (off before the slot icon shows under it: it blurred the slot's glyph). */
         var faceBlurK = 1f
+        /** r70: the app's own alpha on the open (under the open's icon face). */
+        var appA = 1f
     }
 
     /** The frosted glass rim (reference: the pill's edge is a blurred, smeared band): 4 blur strips on the app's leash. */
@@ -3143,7 +3160,8 @@ object AppMotionHooks {
             d.alpha = a; d.colorFilter = cf; d.bounds = old }
         val tileRgb = fr?.rgb ?: faceTileRgb(v.context)
         val parent = launcherSurface() ?: run { faceRecipe = FaceRecipe(android.graphics.RectF(target), java.lang.ref.WeakReference(v), tileRgb, solid); if (trace()) log("trace face recipe kept"); return }
-        Thread({ runCatching { makeFace(pic, b, parent, tileRgb, solid)?.let(done) }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
+        val night = isNight(v.context); val tg = android.graphics.RectF(target)
+        Thread({ runCatching { makeFace(pic, b, parent, tileRgb, solid)?.let { cacheFace(tg, it, night); done(it) } }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
     }.onFailure { log("icon face: $it") } }
 
     /**
@@ -3447,7 +3465,7 @@ object AppMotionHooks {
             return PillFrame(leash, android.graphics.Matrix().apply { setScale(0.001f, 0.001f); postTranslate(icon.centerX(), icon.centerY()) },
                 android.graphics.Rect(0, 0, win.width(), win.height()), 0f, prepareRim = true)
         }
-        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { lastOpenIcon = android.graphics.RectF(icon); openSeenAt = android.os.SystemClock.uptimeMillis(); if (!lateFace) { mainHandler.removeCallbacks(prepareFaceLater); val ok = mainHandler.postDelayed(prepareFaceLater, 650L); if (trace()) log("trace prepareFace posted ok=$ok") }; runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
+        val t0 = if (onTick) tickT0 else pillT0.getOrPut(l) { pickOpenFace(l, icon); lastOpenIcon = android.graphics.RectF(icon); openSeenAt = android.os.SystemClock.uptimeMillis(); if (!lateFace) { mainHandler.removeCallbacks(prepareFaceLater); val ok = mainHandler.postDelayed(prepareFaceLater, 650L); if (trace()) log("trace prepareFace posted ok=$ok") }; runCatching { startReopen(l, icon, now) }.onFailure { log("reopen: $it") }; now }
         // The first pill frame stays on screen for two frames (the launcher's pipeline deepens by one as
         // the home blur starts) and every later one shows a frame late: run the clock one frame ahead.
         // The first pill frame stays up for two frames and later ones show ~1 frame late: the clock gains
@@ -3536,13 +3554,104 @@ object AppMotionHooks {
         val rs0 = if (pm.r55Shape) com.omnipixel.shared.PillMotion.softMin(w / 2f, card + (endR - card) * (k * k * (3 - 2 * k)), 0.03f * W)
             else { val rc = W * pm.openCorner(w / W, el); minOf(w / 2f, rc + (endR - rc) * (k * k * (3 - 2 * k))) }
         // (a reopen starts with the face's own corners: its rounded square, not a stadium)
-        val rs = if (ro != null) rs0 + (ro.rFrac * w - rs0) * faceD else rs0
+        // r70 (Life coloros, oface): the open starts as the icon's tile (its art scaled with the card, the app hidden under it) and the
+        // app fades in over it from ~0.3 of the screen wide, the icon gone by about half way (ColorOS open_notes / OPEN_ICON_STOP_CLIP 0.5).
+        val oface = if (ro == null) openFaces[l]?.takeIf { it.sc?.isValid == true } else null
+        val ofK = if (oface != null) 1f - smooth01((wp - OPEN_FACE_FROM) / (OPEN_FACE_TO - OPEN_FACE_FROM)) else 0f
+        if (oface != null && ofK <= 0f && openFaces.remove(l) != null) (leash as? android.view.SurfaceControl)?.let { sc -> val r = android.graphics.RectF(icon); mainHandler.post { keepOpenFace(sc, oface, r) } }
+        val rs1 = if (ro != null) rs0 + (ro.rFrac * w - rs0) * faceD else rs0
+        val rs = if (oface != null && ofK > 0f && com.omnipixel.shared.Life.tileCorner())
+            rs1 + (minOf(oface.radiusFrac * minOf(w, icon.width() * 1.2f), minOf(w, h) / 2f) - rs1) * ofK else rs1
         val rLayer = (rs / xf.r).coerceAtMost(minOf(xf.crop.width(), xf.crop.height()) / 2f)
         if (u >= 1f) (leash as? android.view.SurfaceControl)?.let { sc -> android.os.Handler(android.os.Looper.getMainLooper()).post { removeRim(sc) } }
         val rim = if (u >= 1f) 0f else 1f - ((wp - 0.55f) / 0.35f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         if (trace()) log("trace pill${if (onTick) "t" else ""} +${now - t0} prog=$prog w=${w.toInt()} h=${h.toInt()} cy=${cy.toInt()} r=${rs.toInt()} endR=${endR.toInt()}")
-        val face = if (ro != null && faceK > 0.001f && !ro.faceGone) ro.ic else null
-        return PillFrame(leash, m, xf.crop, rLayer, sx, sy, rim, face, faceK, pr, rs)
+        if (oface != null && ofK > 0f) { faceK = ofK }
+        val face = if (oface != null && ofK > 0f) oface else if (ro != null && faceK > 0.001f && !ro.faceGone) ro.ic else null
+        return PillFrame(leash, m, xf.crop, rLayer, sx, sy, rim, face, faceK, pr, rs).also { if (oface != null && ofK > 0f) it.appA = appUnderFace(ofK) }
+    }
+    /** r70: open face share from / to (size progress icon -> full). */
+    private const val OPEN_FACE_FROM = 0.10f
+    private const val OPEN_FACE_TO = 0.55f
+    /** r70: the tapped icon's face, built at the touch (see [prepareOpenFace]), and the open it was given to (by launch listener). */
+    @Volatile private var openFaceIc: Pair<android.graphics.RectF, CloseIcon>? = null
+    private val openFaces = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, CloseIcon>())
+    private fun releaseFace(ic: CloseIcon?) { val sc = ic?.sc ?: return
+        if (faces.values.none { it === sc } && preparedFace?.second?.sc !== sc) runCatching { val t = android.view.SurfaceControl.Transaction(); if (sc.isValid) t.reparent(sc, null); t.apply(); sc.release() } }
+    /** r70 (Life openFace): at an icon's touch-down, its face for the open (made on the icon thread; ready well before the launch). */
+    private fun prepareOpenFace(v: android.widget.TextView) {
+        trace()
+        if (!Motion.appMotion || !com.omnipixel.shared.Life.openFace()) return
+        val d = v.compoundDrawables.getOrNull(1) ?: return
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
+        val sz = d.bounds.width().toFloat().coerceAtLeast(8f)
+        val cx = loc[0] + v.width / 2f; val cy = loc[1] + v.paddingTop + d.bounds.height() / 2f
+        val r = android.graphics.RectF(cx - sz / 2f, cy - sz / 2f, cx + sz / 2f, cy + sz / 2f)
+        val old = openFaceIc
+        if (old != null && kotlin.math.abs(old.first.centerX() - cx) < 8f && kotlin.math.abs(old.first.centerY() - cy) < 8f &&
+            old.second.sc?.isValid == true && faces.values.none { it === old.second.sc } && openFaces.values.none { it === old.second }) return
+        openFaceIc = null
+        if (old != null && openFaces.values.none { it === old.second }) releaseFace(old.second)
+        // (from a face the close path made for this icon earlier: drawn at the touch, the pressed glass icon came out as a dark filled
+        // square inside the tile (s28/life1 grid, g2.jpg). No cached face yet (the app's first open since SystemUI started): no open face.)
+        val night = isNight(v.context)
+        val src = synchronized(faceCache) { faceCache.entries.firstOrNull { (k, e) -> e.second == night &&
+            kotlin.math.abs(k.centerX() - cx) < sz / 2f && kotlin.math.abs(k.centerY() - cy) < sz / 2f }?.value?.first }
+            ?: run { if (trace()) log("trace open face: none cached"); return }
+        val parent = launcherSurface() ?: return
+        Thread({ runCatching { val ic = CloseIcon(src.bitmap, src.iconPx, src.tileFrac, src.radiusFrac)
+            ic.sc = faceSurface(src.bitmap, parent) ?: return@runCatching
+            val prev = openFaceIc; openFaceIc = android.graphics.RectF(r) to ic
+            if (prev != null && prev.second !== ic && openFaces.values.none { it === prev.second }) releaseFace(prev.second)
+            if (trace()) log("trace open face ready") }.onFailure { log("open face: $it") } }, "OmniPixel icon").start()
+    }
+    /** r70: good faces (made on the close's path) by icon rect, with the night flag they were made in; the last 16. */
+    private val faceCache = object : java.util.LinkedHashMap<android.graphics.RectF, Pair<CloseIcon, Boolean>>() {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<android.graphics.RectF, Pair<CloseIcon, Boolean>>?): Boolean = size > 16 }
+    private fun cacheFace(r: android.graphics.RectF, ic: CloseIcon, night: Boolean) { synchronized(faceCache) {
+        faceCache.keys.filter { kotlin.math.abs(it.centerX() - r.centerX()) < r.width() / 2f && kotlin.math.abs(it.centerY() - r.centerY()) < r.height() / 2f }.forEach { faceCache.remove(it) }
+        faceCache[android.graphics.RectF(r)] = ic to night } }
+    /** r70: a new face layer (hidden) showing [face] (an n x n face bitmap); released after 3 s unless in use. */
+    private fun faceSurface(face: android.graphics.Bitmap, parent: android.view.SurfaceControl): android.view.SurfaceControl? {
+        if (!parent.isValid) return null
+        val n = face.width
+        val made = android.view.SurfaceControl.Builder().setName("OmniPixel pill icon").setParent(parent)
+            .setBufferSize(n, n).setFormat(android.graphics.PixelFormat.TRANSLUCENT).setHidden(true).build()
+        val surface = android.view.Surface(made)
+        try { val cv = surface.lockHardwareCanvas(); cv.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR); cv.drawBitmap(face, 0f, 0f, null); surface.unlockCanvasAndPost(cv) }
+        finally { surface.release() }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (faces.values.none { it === made } && preparedFace?.second?.sc !== made && openFaces.values.none { it.sc === made })
+                runCatching { if (openFaceIc?.second?.sc === made) openFaceIc = null; val t = android.view.SurfaceControl.Transaction(); if (made.isValid) t.reparent(made, null); t.apply(); made.release() }
+        }, 3000L)
+        return made
+    }
+    /** r70: the open's first pill frame takes the touch's face if it is this icon's and ready (never a face popping in mid-open). */
+    private fun pickOpenFace(l: Any, icon: android.graphics.RectF) {
+        if (!com.omnipixel.shared.Life.openFace()) return
+        val of = openFaceIc ?: run { if (trace()) log("trace open face not ready"); return }
+        if (of.second.sc?.isValid != true || faces.values.any { it === of.second.sc }) return
+        if (kotlin.math.abs(of.first.centerX() - icon.centerX()) > icon.width() * 0.6f || kotlin.math.abs(of.first.centerY() - icon.centerY()) > icon.height() * 0.6f) {
+            if (trace()) log("trace open face elsewhere ${of.first} vs $icon"); return }
+        openFaceIc = null
+        openFaces[l] = of.second
+        if (trace()) log("trace open face used")
+    }
+    /**
+     * r70: the open's face, done, is released. (Handing it on as the close's prepared face (hidden, then shown again by the close)
+     * left the close with no visible face at all: s28/t3 F vs N. The close's face is prepared as before, 650 ms after the open.)
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun keepOpenFace(leash: android.view.SurfaceControl, ic: CloseIcon, r: android.graphics.RectF) { synchronized(closeLock) {
+        val sc = ic.sc ?: return
+        if (faces[leash] === sc) faces.remove(leash)
+        releaseFace(ic)
+    } }
+    /** r70: a close / cut starting: no open face stays up (it would sit frozen until its 2.5 s watchdog). */
+    private fun dropOpenFaces() {
+        if (openFaces.isEmpty()) return
+        val all = synchronized(openFaces) { openFaces.values.toList().also { openFaces.clear() } }
+        mainHandler.post { for (ic in all) { val sc = ic.sc ?: continue; faces.entries.filter { it.value === sc }.map { it.key }.forEach { removeIconFace(it) }; releaseFace(ic) } }
     }
     private const val REOPEN_TAU = 40f
     /** r66y (Life): the first drag card actually drawn (frame ms), for its catch-up onto the finger. */
@@ -3606,6 +3715,8 @@ object AppMotionHooks {
         var pathSet = false; var pathL = 0f; var pathW0 = 0f; var pathW1 = 0f
         /** r19: Pixel's close was ended early (the face flies on by itself) and the home icon it lands on, hidden till then. */
         @Volatile var forceFace = false
+        /** r70: the early icon tile's share so far (never goes back). */
+        var earlyK = 0f; var faceEl = -1f
         @Volatile var earlyEnded = false; @Volatile var slot: java.lang.ref.WeakReference<android.view.View>? = null
         /** r25: the slot icon has been shown again for the face to fade into. */
         var slotShown = false
@@ -4061,7 +4172,7 @@ object AppMotionHooks {
     @Volatile private var faceTileA = FACE_TILE_A
     @Volatile private var faceBlurPx = FACE_BLUR_PX
     /** The closing app's alpha under its face at [iconK] (r38: held at 1 until the face is ~1/3 in). */
-    private fun appUnderFace(iconK: Float): Float = if (oldFace) 1f - iconK else 1f - smooth01((iconK - 0.35f) / 0.65f)
+    private fun appUnderFace(iconK: Float): Float = if (oldFace) 1f - iconK else { val a = com.omnipixel.shared.Life.appHold(); 1f - smooth01((iconK - a) / (1f - a)) }
     // r44: the home blur now clears on Ice Universe's schedule (0 at tau ~365, Motion.BLUR_TAU2); its tile hands over to the
     // slot icon as the blur ends (ICE 0.648-0.658 s = tau ~341-351). The slot is under the home blur: shown later, and the face
     // fades once the home is sharp. (A/B r43close: r25-r43 timings.)

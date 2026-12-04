@@ -73,6 +73,22 @@ object Life {
         val backShare: Float = 1f, val backSmooth: Float = 0f,
         /** r69: share of the big tile's growth that goes into its height (see [bigTileH]). */
         val bigTileHShare: Float = 0.35f,
+        /**
+         * r70 (Session 28, ColorOS open_notes_flick frame by frame, s28/cos/notes_close_sheet.jpg): ColorOS's app content turns into
+         * the icon art (its colour, the glyph scaled with the tile) from ~+65 ms after the card leaves full screen and is a pure solid
+         * icon tile by ~+125 ms (the card still ~0.5 of the screen wide, a tall rounded rect h/w ~1.6 -> 1.45 -> 1.3 as it flies), and
+         * flies home as that tile. [iconXf] = ms after the lift the face starts (< 0: off, the face turns in near the slot as before),
+         * over [iconXfDur] ms, never while the card is wider than ~0.75 of the screen. [tileAspect]: while the face is in, the tile's
+         * h/w is at most this. [tileCorner]: while the face is in, the corners are the icon's own radius (x ~1.2 the slot), not a stadium.
+         */
+        val iconXf: Float = -1f, val iconXfDur: Float = 60f, val tileAspect: Float = 0f, val tileCorner: Boolean = false,
+        /** r70: the open shows the icon tile first and the app fades in over it (ColorOS: pure icon to ~+36 ms after the launch, gone by half). */
+        val openFace: Boolean = false,
+        /**
+         * r70: the big tile's growth time (ms of real time from the lift). ColorOS's tile is still ~0.5 of the screen wide ~50 ms after
+         * the lift where ours (the clock boosted by the finger) is ~0.3 (traced s28/t2: 679 -> 326 px in 41 ms): coloros grows it over 110 ms.
+         */
+        val bigTileT: Float = 240f,
     )
     val OFF = P("r65f", 0f, 0f, 0f, 0f, 3f, 0f, 70f, 150f, 0f, 0f, 1f, 0f)
     /** r66x / r66y's first lively (Session 24, first owner look: "i see an improvement"), kept for comparison. */
@@ -88,6 +104,13 @@ object Life {
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.65f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f)
+    /**
+     * r70 (Session 28): lively's motion, plus ColorOS's early icon tile on the way home (see [P.iconXf]) and on the open ([P.openFace]).
+     */
+    val COLOROS = P("coloros", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.7f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 110f)
     /** r68g's lively exactly (Session 26's last), kept for comparison (also turns off r69's lift, open blur and dark dock changes). */
     val LIVELY68 = P("lively68", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.35f, openScale = 1.18f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
@@ -122,16 +145,55 @@ object Life {
             "lively66" in s -> LIVELY66
             "lively67" in s -> LIVELY67
             "lively68" in s -> LIVELY68
+            "coloros" in s -> COLOROS
+            // (r70: lively69 = r69's lively, which is still the default: kept as a name for side-by-sides)
+            "lively69" in s -> LIVELY
             else -> LIVELY
         }
         tiltOn = "tilt" in s; noStretch = "nostretch" in s; noRipple = "noripple" in s; noLand = "noland" in s
         noArc = "noarc" in s; noGive = "nogive" in s; noDip = "nodip" in s; cStretch = "cstretch" in s
         fun pct(pre: String) = s.firstOrNull { it.startsWith(pre) }?.drop(pre.length)?.toFloatOrNull()
-        bigTileO = s.firstOrNull { it.startsWith("tb") && !it.startsWith("tbh") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f)
+        bigTileO = s.firstOrNull { it.startsWith("tb") && !it.startsWith("tbh") && !it.startsWith("tbt") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1f)
         backShareO = pct("bkk")?.let { it / 100f }?.coerceIn(0f, 1f)
         backSmoothO = pct("bks")?.coerceIn(0f, 150f)
         bigTileHO = pct("tbh")?.let { it / 100f }?.coerceIn(0f, 1f)
         closeScaleO = pct("csc")?.let { it / 100f }?.coerceIn(1f, 2.5f)
+        iconXfO = s.firstOrNull { it.startsWith("ixf") && !it.startsWith("ixfd") }?.drop(3)?.toFloatOrNull()
+        iconXfDurO = pct("ixfd")?.coerceIn(10f, 300f)
+        tileAspectO = pct("tasp")?.let { it / 100f }
+        tileCornerO = if ("tcorner" in s) true else if ("notcorner" in s) false else null
+        appHoldO = pct("ahold")?.let { it / 100f }?.coerceIn(0f, 0.95f)
+        bigTileTO = pct("tbt")?.coerceIn(30f, 400f)
+        openFaceO = if ("oface" in s) true else if ("nooface" in s) false else null
+    }
+    /** r70 A/B: ixf<ms> (early icon tile start after the lift; ixf-1 = off), ixfd<ms> (its length), tasp<pct> (tile h/w cap, 0 = none),
+     *  tcorner / notcorner (icon corners on the tile), oface / nooface (icon tile on the open). Any preset. */
+    @Volatile @JvmStatic var iconXfO: Float? = null
+    @Volatile @JvmStatic var iconXfDurO: Float? = null
+    @Volatile @JvmStatic var tileAspectO: Float? = null
+    @Volatile @JvmStatic var tileCornerO: Boolean? = null
+    @Volatile @JvmStatic var openFaceO: Boolean? = null
+    /** r70 A/B: tbt<ms> = the big tile's growth time. */
+    @Volatile @JvmStatic var bigTileTO: Float? = null
+    @JvmStatic fun tileAspect(): Float = if (!on) 0f else tileAspectO ?: p.tileAspect
+    @JvmStatic fun tileCorner(): Boolean = on && (tileCornerO ?: p.tileCorner)
+    @JvmStatic fun openFace(): Boolean = on && (openFaceO ?: p.openFace)
+    /**
+     * r70: the app under its face stays opaque until the face is this far in (0.35 before). With the early tile (coloros) the
+     * cross-fade happens over a big tile on the blurred home and at 0.35 its middle frames read see-through (s28/d1 md: the app
+     * half gone under a 0.79-alpha glass face). appHold<pct> overrides.
+     */
+    @JvmStatic fun appHold(): Float = appHoldO ?: if (on && (iconXfO ?: p.iconXf) >= 0f) 0.6f else 0.35f
+    @Volatile @JvmStatic var appHoldO: Float? = null
+    /**
+     * r70: the early icon tile's share (0..1) [el] ms after the lift for a card [wFrac] of the screen wide (0 = off / not yet).
+     */
+    @JvmStatic fun earlyIconK(el: Float, wFrac: Float): Float {
+        if (!on) return 0f
+        val t0 = iconXfO ?: p.iconXf
+        if (t0 < 0f) return 0f
+        val d = iconXfDurO ?: p.iconXfDur
+        return sm((el - t0) / d) * sm((0.78f - wFrac) / 0.2f)
     }
     /** r69 A/B: csc<pct> = the close clock's relaxed scale (lively 135). */
     @Volatile @JvmStatic var closeScaleO: Float? = null
@@ -157,7 +219,7 @@ object Life {
     @JvmStatic fun bigTileK(tau: Float, el: Float, r0: Float): Float {
         val b = if (!on) 0f else bigTileO ?: p.bigTile
         if (b <= 0f) return 1f
-        return 1f + b * sm((r0 - 0.3f) / 0.7f) * sm(el / 240f) * (1f - sm((tau - 175f) / 87f))
+        return 1f + b * sm((r0 - 0.3f) / 0.7f) * sm(el / (bigTileTO ?: p.bigTileT)) * (1f - sm((tau - 175f) / 87f))
     }
 
     /** Relaxed clock: [el] real ms -> curve ms, rate 1 at 0 easing to 1 / [scale] with time constant [t]. */
