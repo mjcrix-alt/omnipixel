@@ -85,7 +85,10 @@ object Motion {
      * (size 0.50 -> 0.80), like ColorOS's dock launches (blur from ~+105 ms).
      */
     val openBlur = Interpolator { t ->
-        val k = ((openSize.getInterpolation(t) - 0.50f) / 0.30f).coerceIn(0f, 1f)
+        // r73 (Session 31, Life.softOpenBlur): Pixel's own launch blur waits until the app has covered most of the home (size 0.70 ->
+        // 0.95): with it on from 0.50 the home was heavily blurred ~50 ms after the pill showed (ColorOS: still light there).
+        val soft = Life.softOpenBlur()
+        val k = ((openSize.getInterpolation(t) - (if (soft) 0.70f else 0.50f)) / (if (soft) 0.25f else 0.30f)).coerceIn(0f, 1f)
         k * k * (3f - 2f * k)
     }
 
@@ -100,6 +103,7 @@ object Motion {
             return k * k * (3f - 2f * k)
         }
         if (oldOpenBlur) return OPEN_BLUR.getInterpolation((ms / OPEN_BLUR_MS).coerceIn(0f, 1f))
+        if (Life.softOpenBlur()) return (Life.softBlurK() * OPEN_BLUR_SOFT.getInterpolation((ms / (OPEN_BLUR_SOFT_MS * Life.softBlurT())).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         if (r43Open) return OPEN_BLUR2.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
         return OPEN_BLUR3.getInterpolation((ms / OPEN_BLUR2_MS).coerceIn(0f, 1f))
     }
@@ -111,6 +115,17 @@ object Motion {
      * comes 1 or 2 frames after the launch's first progress-0 frame. A/B: debug.omnipixel.motion=r43open.
      */
     @Volatile @JvmStatic var r43Open = false
+    /**
+     * r73 (Session 31, blur31.py, ColorOS open_notes_flick from its tile's first frame: home sigma 4 @0, 8 @16, 12 @36, 16 @48, 20 @63,
+     * 30 @85 ms, no dim; open_dock_messages ~1-2 for 24 ms, 12 @37; r72 16 @12, 24 @22, 44 @44, 60+ @55): ColorOS's home stays lightly
+     * blurred (icons readable) while its card grows and the blur builds steadily over ~150 ms. Times are from the pill's first frame
+     * (shown ~a frame later). Life.softOpenBlur (sob / nosob); sbk<pct> scales it, sbt<pct> stretches its time.
+     */
+    private const val OPEN_BLUR_SOFT_MS = 220f
+    private val OPEN_BLUR_SOFT = TableCurve(listOf(0f to 0f, 8f to 0.05f, 24f to 0.09f, 40f to 0.13f, 56f to 0.18f, 76f to 0.26f,
+        100f to 0.38f, 130f to 0.58f, 165f to 0.82f, 220f to 1f), OPEN_BLUR_SOFT_MS)
+    private const val OPEN_ZOOM_SOFT_MS = 300f
+    private val OPEN_ZOOM_SOFT = TableCurve(listOf(0f to 0f, 30f to 0.03f, 100f to 0.15f, 150f to 0.36f, 200f to 0.7f, 250f to 0.93f, 300f to 1f), OPEN_ZOOM_SOFT_MS)
     private val OPEN_BLUR3 = TableCurve(listOf(0f to 0f, 8f to 0.19f, 26f to 0.23f, 42f to 0.29f, 58f to 0.36f, 74f to 0.45f, 100f to 0.56f,
         135f to 0.78f, 180f to 1f), OPEN_BLUR2_MS)
     /**
@@ -140,7 +155,8 @@ object Motion {
     const val HOME_ZOOM = 0.30f
     private const val OPEN_ZOOM_MS = 300f
     private val OPEN_ZOOM = TableCurve(listOf(0f to 0f, 30f to 0.13f, 100f to 0.33f, 150f to 0.47f, 200f to 0.75f, 250f to 0.93f, 300f to 1f), OPEN_ZOOM_MS)
-    fun openHomeZoom(ms: Long): Float = OPEN_ZOOM.getInterpolation((ms / OPEN_ZOOM_MS).coerceIn(0f, 1f))
+    fun openHomeZoom(ms: Long): Float = if (Life.softOpenZoom()) OPEN_ZOOM_SOFT.getInterpolation((ms / (OPEN_ZOOM_SOFT_MS * Life.softBlurT())).coerceIn(0f, 1f))
+        else OPEN_ZOOM.getInterpolation((ms / OPEN_ZOOM_MS).coerceIn(0f, 1f))
     private const val CLOSE_ZOOM_MS = 190f
     private val CLOSE_ZOOM = TableCurve(listOf(0f to 1f, 30f to 1f, 47f to 0.8f, 63f to 0.73f, 81f to 0.53f, 99f to 0.4f, 113f to 0.27f,
         130f to 0.2f, 148f to 0.07f, 170f to 0.015f, 190f to 0f), CLOSE_ZOOM_MS)

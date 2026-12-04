@@ -1087,7 +1087,7 @@ object AppMotionHooks {
                 if (!Motion.appMotion) return@before
                 val v = p.thisObject as android.widget.TextView
                 when ((p.args[0] as android.view.MotionEvent).actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> { if (trace()) log("trace icon down"); pressIcon(v, true); runCatching { noteLaunchTap() }; runCatching { prepareOpenFace(v) }.onFailure { log("open face: $it") } }
+                    android.view.MotionEvent.ACTION_DOWN -> { iconDownAt = android.os.SystemClock.uptimeMillis(); if (trace()) log("trace icon down"); pressIcon(v, true); runCatching { noteLaunchTap() }; runCatching { prepareOpenFace(v) }.onFailure { log("open face: $it") } }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> pressIcon(v, false)
                 }
             })
@@ -1800,6 +1800,7 @@ object AppMotionHooks {
         }
         if (tau >= pm.CLOSE_END_TAU && !st.ended) {
             st.ended = true; flyingClose = false; wallCapTarget = 1f
+            if (com.omnipixel.shared.Life.screenCol()) mainHandler.post { mainHandler.removeCallbacks(screenSample); mainHandler.postDelayed(screenSample, 900L) }
             if (eWake) { mainHandler.removeCallbacks(eWakeEnd); mainHandler.postDelayed(eWakeEnd, 250L + LAND_TAIL) }
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(rims) { rims.keys.toList() }.forEach { removeRim(it) }; faces.keys.toList().forEach { removeIconFace(it) }; st.slot?.get()?.let { v -> v.alpha = 1f; if (st.slotK != 1f) settleSlot(v); labelIn(v) } }, if (oldLand) 60L else 60L + LAND_TAIL)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -3238,7 +3239,8 @@ object AppMotionHooks {
         val tileRgb = fr?.rgb ?: faceTileRgb(v.context)
         val parent = launcherSurface() ?: run { faceRecipe = FaceRecipe(android.graphics.RectF(target), java.lang.ref.WeakReference(v), tileRgb, solid, dock); if (trace()) log("trace face recipe kept"); return }
         val night = isNight(v.context); val tg = android.graphics.RectF(target)
-        Thread({ runCatching { makeFace(pic, b, parent, tileRgb, solid, dock)?.let { cacheFace(tg, it, night); done(it) } }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
+        val scr = screenColFor(tg, night)
+        Thread({ runCatching { makeFace(pic, b, parent, tileRgb, solid, dock, scr)?.let { cacheFace(tg, it, night); done(it) } }.onFailure { log("icon face: $it") } }, "OmniPixel icon").start()
     }.onFailure { log("icon face: $it") } }
 
     /**
@@ -3297,9 +3299,97 @@ object AppMotionHooks {
         return if (cn > 0) android.graphics.Color.rgb((rs / cn).toInt(), (gs / cn).toInt(), (bs / cn).toInt()) else null
     }
     @Volatile private var iconColRaw = false
+    /**
+     * r73 (Session 31, Life.screenCol): the home icons' on-screen tile colours. ~0.9 s after a close has landed (the home idle, no icon
+     * touched, nothing flying) the display is captured once (android.window.ScreenCapture, API 37; the launcher holds
+     * READ_FRAME_BUFFER) and every grid icon's tile is sampled on a ring between its glyph and its edge (commonest 4-bit colour, then
+     * its mean). The themed grid icons are glass over the wallpaper here, so neither the drawable (lavender) nor the wallpaper estimate
+     * is what lands; this is. Kept per icon rect and light / dark mode; a capture that overlapped a touch or a close is dropped.
+     */
+    private class ScrCol(val r: android.graphics.RectF, val rgb: Int, val night: Boolean)
+    private val scrCols = ArrayList<ScrCol>()
+    @Volatile private var iconDownAt = 0L
+    /** r73 A/B: iscrraw = the sampled on-screen colour as the fill, without the face layer's alpha compensation. */
+    @Volatile private var scrRaw = false
+    /** r73e: the backdrop share in the compensation (scb<pct>, 35). */
+    @Volatile private var scrBk = 0.35f
+    private var loggedScr = false
+    private val screenSample = Runnable { runCatching { sampleScreen() }.onFailure { log("screen colour: $it") } }
+    private fun screenColFor(r: android.graphics.RectF, night: Boolean): Int? {
+        if (!com.omnipixel.shared.Life.screenCol()) return null
+        return synchronized(scrCols) { scrCols.lastOrNull { it.night == night && kotlin.math.abs(it.r.centerX() - r.centerX()) < r.width() / 2f &&
+            kotlin.math.abs(it.r.centerY() - r.centerY()) < r.height() / 2f }?.rgb }
+    }
+    private fun sampleScreen() {
+        if (!Motion.appMotion || !com.omnipixel.shared.Life.screenCol()) return
+        val t0 = android.os.SystemClock.uptimeMillis()
+        if (flyingClose || openBlurOn || t0 - lastCloseFrame < 500L || t0 - iconDownAt < 900L) return
+        val icons = homeIcons().filterIsInstance<android.widget.TextView>().filter { v -> v.isShown && v.alpha > 0.99f &&
+            generateSequence(v.parent) { it.parent }.none { it.javaClass.name.contains("Hotseat") } }
+        if (icons.isEmpty()) return
+        val ctx = icons[0].context; val night = isNight(ctx)
+        val rects = icons.mapNotNull { v -> val d = v.compoundDrawables.getOrNull(1) ?: return@mapNotNull null
+            val loc = IntArray(2); v.getLocationOnScreen(loc); val sz = d.bounds.width().toFloat(); if (sz < 16f) return@mapNotNull null
+            val cx = loc[0] + v.width / 2f; val cy = loc[1] + v.paddingTop + d.bounds.height() / 2f
+            android.graphics.RectF(cx - sz / 2f, cy - sz / 2f, cx + sz / 2f, cy + sz / 2f) }
+        val disp = runCatching { ctx.display?.displayId }.getOrNull() ?: 0
+        val pb = Class.forName("android.window.ScreenCapture\$ScreenCaptureParams\$Builder").getConstructor(Int::class.javaPrimitiveType).newInstance(disp)
+        val params = pb.javaClass.getMethod("build").invoke(pb)
+        val cap = Class.forName("android.window.ScreenCapture").getMethod("capture", params.javaClass, java.util.concurrent.Executor::class.java, android.os.OutcomeReceiver::class.java)
+        val ex = java.util.concurrent.Executor { r -> Thread(r, "OmniPixel screen").start() }
+        cap.invoke(null, params, ex, object : android.os.OutcomeReceiver<Any, Throwable> {
+            override fun onResult(res: Any) { runCatching {
+                val hb = res.javaClass.getMethod("getHardwareBuffer").invoke(res) as android.hardware.HardwareBuffer
+                val cs = res.javaClass.getMethod("getColorSpace").invoke(res) as? android.graphics.ColorSpace
+                val bmp = try { android.graphics.Bitmap.wrapHardwareBuffer(hb, cs)?.copy(android.graphics.Bitmap.Config.ARGB_8888, false) } finally { hb.close() } ?: return@runCatching
+                val t1 = android.os.SystemClock.uptimeMillis()
+                if (iconDownAt >= t0 || lastCloseFrame >= t0 || flyingClose || openBlurOn) { log("screen colour: dropped (home not idle)"); bmp.recycle(); return@runCatching }
+                val out = ArrayList<ScrCol>()
+                for (r in rects) {
+                    val hist = HashMap<Int, IntArray>()
+                    val n = 24
+                    for (j in 0 until n) for (i in 0 until n) {
+                        val u = (i + 0.5f) / n * 2f - 1f; val w = (j + 0.5f) / n * 2f - 1f
+                        val m = maxOf(kotlin.math.abs(u), kotlin.math.abs(w))
+                        if (m < 0.58f || m > 0.82f || (kotlin.math.abs(u) > 0.6f && kotlin.math.abs(w) > 0.6f)) continue
+                        val x = (r.centerX() + u * r.width() / 2f).toInt(); val y = (r.centerY() + w * r.height() / 2f).toInt()
+                        if (x < 0 || y < 0 || x >= bmp.width || y >= bmp.height) continue
+                        val c = bmp.getPixel(x, y); val q = c and 0xF0F0F0
+                        val a = hist.getOrPut(q) { IntArray(4) }; a[0]++; a[1] += android.graphics.Color.red(c); a[2] += android.graphics.Color.green(c); a[3] += android.graphics.Color.blue(c)
+                    }
+                    val best = hist.values.maxByOrNull { it[0] } ?: continue
+                    if (best[0] < 6) continue
+                    // (r73b, s31/a2: used as is the tile landed ~15 luma DARKER than the icon: the face layer is drawn at FACE_LAYER_ALPHA
+                    // (0.79, touch occlusion) over the wallpaper behind the hidden slot. So the fill is S' = (S - (1 - a) B) / a, B = the
+                    // wallpaper around the icon (above and beside it, clear of the label).)
+                    var bn = 0; var br = 0; var bg = 0; var bb = 0
+                    for (j in 0 until 32) for (i in 0 until 32) {
+                        val u = (i + 0.5f) / 32f * 3.2f - 1.6f; val w = (j + 0.5f) / 32f * 3.2f - 1.6f
+                        val m = maxOf(kotlin.math.abs(u), kotlin.math.abs(w)); if (m < 1.15f || m > 1.5f || w > 0.3f) continue
+                        val x = (r.centerX() + u * r.width() / 2f).toInt(); val y = (r.centerY() + w * r.height() / 2f).toInt()
+                        if (x < 0 || y < 0 || x >= bmp.width || y >= bmp.height) continue
+                        val c = bmp.getPixel(x, y); bn++; br += android.graphics.Color.red(c); bg += android.graphics.Color.green(c); bb += android.graphics.Color.blue(c)
+                    }
+                    val sr = best[1] / best[0]; val sg = best[2] / best[0]; val sb = best[3] / best[0]
+                    val a = if (scrRaw || bn < 8) 1f else FACE_LAYER_ALPHA
+                    // (r73e, s31/a3: with B = the wallpaper ring the tile still landed ~12 luma darker than the icon (the home under the face
+                    // is still blurred and darker than the clear wallpaper beside the icon): B is taken at scrBk (35 %) of the ring.)
+                    fun comp(sv: Int, bv: Int) = ((sv - (1f - a) * scrBk * bv / bn.coerceAtLeast(1)) / a).toInt().coerceIn(0, 255)
+                    out.add(ScrCol(r, android.graphics.Color.rgb(comp(sr, br), comp(sg, bg), comp(sb, bb)), night))
+                }
+                bmp.recycle()
+                synchronized(scrCols) { for (c in out) { scrCols.removeAll { kotlin.math.abs(it.r.centerX() - c.r.centerX()) < c.r.width() / 2f &&
+                    kotlin.math.abs(it.r.centerY() - c.r.centerY()) < c.r.height() / 2f && it.night == c.night }; scrCols.add(c) }
+                    while (scrCols.size > 64) scrCols.removeAt(0) }
+                log("screen colour: ${out.size} icons in ${t1 - t0} ms" + if (!loggedScr || trace()) " " + out.joinToString(" ") { "${it.r.centerX().toInt()},${it.r.centerY().toInt()}=${Integer.toHexString(it.rgb)}" } else "")
+                loggedScr = true
+            }.onFailure { log("screen colour: $it") } }
+            override fun onError(error: Throwable) { log("screen colour: capture failed $error") }
+        })
+    }
     @Volatile private var iconColMix = false
 
-    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int, solid: Boolean = false, dock: Boolean = false): CloseIcon? {
+    private fun makeFace(pic: android.graphics.Picture, b: Int, parent: android.view.SurfaceControl, tileRgb: Int, solid: Boolean = false, dock: Boolean = false, scr: Int? = null): CloseIcon? {
         val hw = android.graphics.Bitmap.createBitmap(pic, b, b, android.graphics.Bitmap.Config.ARGB_8888)
         val ib = hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
         // The opaque tile inside the drawable (it has a transparent margin) and its corner radius.
@@ -3347,9 +3437,12 @@ object AppMotionHooks {
                 val hsv = FloatArray(3); android.graphics.Color.colorToHSV(dom, hsv)
                 if (dock || hsv[1] > 0.25f || iconColRaw) { src = dom; raw = true } else if (iconColMix) src = dom
             }
+            // r73 (Session 31, Life.screenCol: iscr / noiscr; coloros): a themed glass grid icon's tile takes the colour the icon really
+            // shows on screen, sampled from a display capture of the idle home (see sampleScreen); r72's wallpaper estimate otherwise.
+            if (scr != null && !dock && !(raw && !iconColRaw)) { src = scr; raw = true }
             fun mx(s: Int) = if (raw) (src shr s and 255) else ((src shr s and 255) * a + (bk shr s and 255) * (1f - a)).toInt().coerceIn(0, 255)
             fill = (0xFF shl 24) or (mx(16) shl 16) or (mx(8) shl 8) or mx(0); tint = 255
-            if (trace() || dom != null) log("face opaque tile ${Integer.toHexString(fill)} (drawable ${dom?.let { Integer.toHexString(it) }}, dock=$dock, as is=$raw, wallpaper tile ${Integer.toHexString(tileRgb)})")
+            if (trace() || dom != null) log("face opaque tile ${Integer.toHexString(fill)} (drawable ${dom?.let { Integer.toHexString(it) }}, screen ${scr?.let { Integer.toHexString(it) }}, dock=$dock, as is=$raw, wallpaper tile ${Integer.toHexString(tileRgb)})")
         }
         if (solid) {
             val hist = HashMap<Int, Int>()
@@ -3745,8 +3838,8 @@ object AppMotionHooks {
         val tileRgb = touchTileRgb?.takeIf { it.first == night && android.os.SystemClock.uptimeMillis() - it.third < 60_000L }?.second
             ?: faceTileRgb(v.context).also { touchTileRgb = Triple(night, it, android.os.SystemClock.uptimeMillis()) }
         val parent = launcherSurface() ?: return
-        val rr = android.graphics.RectF(r)
-        Thread({ runCatching { val ic = makeFace(pic, b, parent, tileRgb, solid, dock) ?: return@runCatching
+        val rr = android.graphics.RectF(r); val scr = screenColFor(rr, night)
+        Thread({ runCatching { val ic = makeFace(pic, b, parent, tileRgb, solid, dock, scr) ?: return@runCatching
             val prev = openFaceIc; openFaceIc = rr to ic
             if (prev != null && prev.second !== ic && openFaces.values.none { it === prev.second }) releaseFace(prev.second)
             if (trace()) log("trace touch face ready opaque=${ic.opaque}") }.onFailure { log("touch face: $it") } }, "OmniPixel icon").start()
@@ -4498,7 +4591,7 @@ object AppMotionHooks {
             com.omnipixel.shared.PillMotion.softTail = "r56tail" !in s
             r57Throw = "r57throw" in s; r57GapZoom = "r57gapzoom" in s; r58Cut = "r58cut" in s; r58Tick = "r58tick" in s; showSide = "showside" in s; throwCatchOverride = s.firstOrNull { it.startsWith("tq") }?.drop(2)?.toFloatOrNull()?.coerceIn(4f, 120f) ?: -1f; flingCatchOverride = s.firstOrNull { it.startsWith("fq") }?.drop(2)?.toFloatOrNull()?.coerceIn(5f, 120f) ?: -1f; gridLagOverride = s.firstOrNull { it.startsWith("cg") }?.drop(2)?.toLongOrNull()?.coerceIn(0L, 40L) ?: -1L
             pushScale = s.firstOrNull { it.startsWith("pk") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 4f) ?: 1f
-            com.omnipixel.shared.Life.setFlags(s); r70Ho = "r70ho" in s || "lively70" in s || "lively69" in s || "coloros70" in s; hbMs = s.firstOrNull { it.startsWith("hb") }?.drop(2)?.toFloatOrNull()?.coerceIn(0f, 200f) ?: 0f; r70Face = "r70face" in s || "coloros70" in s; r70Prep = "r70prep" in s; iconColRaw = "icolraw" in s; iconColMix = "icolmix" in s; noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r68Dock = "r68dock" in s || "lively68" in s; solidA = s.firstOrNull { it.startsWith("sa") && it.drop(2).all { c -> c.isDigit() } && it.length > 2 }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 1f) ?: 0.55f; r68OBlur = "r68oblur" in s || "lively68" in s; r68Throw = "r68throw" in s || "r68lift" in s || "lively68" in s; r68Slow = "r68slow" in s || "r68lift" in s || "lively68" in s; slowLiftOverride = s.firstOrNull { it.startsWith("slk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.5f, 5f); throwJoinOverride = s.firstOrNull { it.startsWith("tj") }?.drop(2)?.toFloatOrNull()?.coerceIn(10f, 200f); r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: -1f
+            com.omnipixel.shared.Life.setFlags(s); r70Ho = "r70ho" in s || "lively70" in s || "lively69" in s || "coloros70" in s; hbMs = s.firstOrNull { it.startsWith("hb") }?.drop(2)?.toFloatOrNull()?.coerceIn(0f, 200f) ?: 0f; r70Face = "r70face" in s || "coloros70" in s; r70Prep = "r70prep" in s; iconColRaw = "icolraw" in s; scrRaw = "iscrraw" in s; scrBk = s.firstOrNull { it.startsWith("scb") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.35f; iconColMix = "icolmix" in s; noCatch = "nocatch" in s; eWake = "ewake" in s; r67Qs = "r67qs" in s; r67Tile = "r67tile" in s; r68Dock = "r68dock" in s || "lively68" in s; solidA = s.firstOrNull { it.startsWith("sa") && it.drop(2).all { c -> c.isDigit() } && it.length > 2 }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 1f) ?: 0.55f; r68OBlur = "r68oblur" in s || "lively68" in s; r68Throw = "r68throw" in s || "r68lift" in s || "lively68" in s; r68Slow = "r68slow" in s || "r68lift" in s || "lively68" in s; slowLiftOverride = s.firstOrNull { it.startsWith("slk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.5f, 5f); throwJoinOverride = s.firstOrNull { it.startsWith("tj") }?.drop(2)?.toFloatOrNull()?.coerceIn(10f, 200f); r66Lift = "r66lift" in s; catchFromPx = "cfpx" in s; com.omnipixel.shared.Life.smoothS = !r66Lift; dsmMs = s.firstOrNull { it.startsWith("dsm") }?.drop(3)?.toFloatOrNull()?.coerceIn(0f, 80f) ?: -1f
             com.omnipixel.shared.PillMotion.setContentFlags(s); r64Close = "r64close" in s; r64Drag = "r64drag" in s; r65dDrag = "r65ddrag" in s; dragShrink = s.firstOrNull { it.startsWith("dsh") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.2f, 3f) ?: 1.24f; dragBottomK = s.firstOrNull { it.startsWith("dyk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.75f; dragSideK = s.firstOrNull { it.startsWith("dxk") }?.drop(3)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0f, 1.5f) ?: 0.5f; flingTp = s.firstOrNull { it.startsWith("ctp") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 30f; flingTv = s.firstOrNull { it.startsWith("ctv") }?.drop(3)?.toFloatOrNull()?.coerceIn(5f, 300f) ?: 50f; r61Qs = "r61qs" in s; r62Stale = "r62stale" in s; r62Icon = "r62icon" in s; r63Cut = "r63cut" in s; r63Face = "r63face" in s; r63Pre = "r63i" in s; r63Prio = "r63prio" in s; hardSlow = s.firstOrNull { it.startsWith("hs") }?.drop(2)?.toFloatOrNull()?.let { it / 100f }?.coerceIn(0.4f, 1f) ?: 0.75f
             r60Cut = "r60cut" in s; r60Lift = "r60lift" in s; r61bCut = "r61bcut" in s; r60Rate = "r60rate" in s; r60Open2 = "r60open2" in s; r61Recents = "r61recents" in s; r60Pick = "r60pick" in s; finAhead = s.firstOrNull { it.startsWith("fa") }?.drop(2)?.toIntOrNull()?.coerceIn(0, 3) ?: -1; shellCommitMs = s.firstOrNull { it.startsWith("cm") }?.drop(2)?.toLongOrNull()?.coerceIn(-10L, 10L) ?: 6L
         }

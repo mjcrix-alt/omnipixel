@@ -107,6 +107,13 @@ object Life {
          * finger no longer snaps the card small before the lift ("more relaxed even when my finger is fast"); dsm<ms> overrides.
          */
         val dragSmooth: Float = 16f,
+        /**
+         * r73 (Session 31): the open's home blur stays light while the card grows and builds over ~150 ms (ColorOS: icons still readable
+         * ~80 ms in), and the home's zoom starts gently with it (Motion.OPEN_BLUR_SOFT / OPEN_ZOOM_SOFT). sob / nosob, sobz / nosobz.
+         */
+        val softOpenBlur: Boolean = false,
+        /** r73 (Session 31): the opaque tile of a themed glass grid icon takes the icon's on-screen colour (AppMotionHooks.sampleScreen). iscr / noiscr. */
+        val screenCol: Boolean = false,
         // (r72: lively / coloros also relax the open's clock to 1 / 1.55 (was 1.18): ColorOS's open (open_dock_messages) reaches near full
         //  ~200 ms after its onset with a long soft tail, r71's in ~130 ms; s30/od_osc.jpg. osc<pct> overrides.)
     )
@@ -123,11 +130,22 @@ object Life {
      */
     val LIVELY = P("lively", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
-        bigTile = 0.85f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 50f, bigTileT = 160f)
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 80f, bigTileT = 110f, softOpenBlur = true)
     /**
      * r70 (Session 28): lively's motion, plus ColorOS's early icon tile on the way home (see [P.iconXf]) and on the open ([P.openFace]).
      */
     val COLOROS = P("coloros", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 1f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
+        iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 110f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 80f, softOpenBlur = true, screenCol = true)
+    // (r73, Session 31, s31/a2 wt30 at 0..140 ms after leaving full: r72 1022 878 748 649 576 511 461 427, ColorOS ~1050 950 850 750 672 625
+    //  550 480; dsm80 + tb100 + tbt110 1030 917 807 729 680 630 585 541 / 1022 889 783 701 654 603 556 510, width dips 0-4, landing
+    //  unchanged (+333..345 ms): lively and coloros fly the bigger card.)
+    /** r72's lively and coloros exactly (Session 30's last), kept for comparison. */
+    val LIVELY72 = P("lively72", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
+        closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
+        bigTile = 0.85f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f, mono = true, recentsHold = true, dragSmooth = 50f, bigTileT = 160f)
+    val COLOROS72 = P("coloros72", 0.8f, 0.38f, 0.38f, 0.05f, 3f, 0.065f, 68f, 150f, 1f, 0.014f, 0.92f, 0.8f,
         closeScale = 1.55f, openScale = 1.55f, rateA = 0.3f, throwB = 0.4f, flingVs = 2.8f, flingT = 1.4f, rippleT = 1.25f, closeStretch = 0f,
         bigTile = 0.9f, backShare = 0.25f, backSmooth = 60f, bigTileHShare = 0.5f,
         iconXf = 15f, iconXfDur = 50f, tileAspect = 1.5f, tileCorner = true, openFace = true, bigTileT = 140f, opaqueTile = true, mono = true, recentsHold = true, iconCol = true, dragSmooth = 50f)
@@ -181,6 +199,8 @@ object Life {
             "coloros70" in s -> COLOROS70
             "coloros71" in s -> COLOROS71
             "lively71" in s -> LIVELY71
+            "lively72" in s -> LIVELY72
+            "coloros72" in s -> COLOROS72
             "coloros" in s -> COLOROS
             // (r71: lively70 = r70's lively: the same preset; AppMotionHooks turns the r71 hand-off blend off for it)
             "lively70" in s -> LIVELY71
@@ -208,6 +228,11 @@ object Life {
         monoO = if ("mono" in s) true else if ("nomono" in s) false else null
         recentsHoldO = if ("rhold" in s) true else if ("norhold" in s) false else null
         iconColO = if ("icol" in s) true else if ("noicol" in s) false else null
+        screenColO = if ("iscr" in s) true else if ("noiscr" in s) false else null
+        softBlurO = if ("sob" in s) true else if ("nosob" in s) false else null
+        softZoomO = if ("sobz" in s) true else if ("nosobz" in s) false else null
+        softBlurKO = pct("sbk")?.let { it / 100f }?.coerceIn(0.2f, 3f)
+        softBlurTO = pct("sbt")?.let { it / 100f }?.coerceIn(0.4f, 3f)
     }
     /** r70 A/B: ixf<ms> (early icon tile start after the lift; ixf-1 = off), ixfd<ms> (its length), tasp<pct> (tile h/w cap, 0 = none),
      *  tcorner / notcorner (icon corners on the tile), oface / nooface (icon tile on the open). Any preset. */
@@ -232,6 +257,17 @@ object Life {
     @JvmStatic fun recentsHold(): Boolean = on && (recentsHoldO ?: p.recentsHold)
     @Volatile @JvmStatic var iconColO: Boolean? = null
     @JvmStatic fun iconCol(): Boolean = on && (iconColO ?: p.iconCol)
+    /** r73 A/B: sob / nosob (soft open blur), sobz / nosobz (its gentle home zoom; follows sob), sbk<pct> / sbt<pct> (its scale / time). */
+    @Volatile @JvmStatic var softBlurO: Boolean? = null
+    @Volatile @JvmStatic var softZoomO: Boolean? = null
+    @Volatile @JvmStatic var softBlurKO: Float? = null
+    @Volatile @JvmStatic var softBlurTO: Float? = null
+    @Volatile @JvmStatic var screenColO: Boolean? = null
+    @JvmStatic fun screenCol(): Boolean = on && opaqueTile() && (screenColO ?: p.screenCol)
+    @JvmStatic fun softOpenBlur(): Boolean = on && (softBlurO ?: p.softOpenBlur)
+    @JvmStatic fun softOpenZoom(): Boolean = on && (softZoomO ?: softOpenBlur())
+    @JvmStatic fun softBlurK(): Float = softBlurKO ?: 1f
+    @JvmStatic fun softBlurT(): Float = softBlurTO ?: 1f
     /**
      * r70: the app under its face stays opaque until the face is this far in (0.35 before). With the early tile (coloros) the
      * cross-fade happens over a big tile on the blurred home and at 0.35 its middle frames read see-through (s28/d1 md: the app
